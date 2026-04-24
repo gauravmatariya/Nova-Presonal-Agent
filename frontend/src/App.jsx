@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { getReply, QUICK_COMMANDS } from './data/replies.js';
 import { executeAction } from './data/actions.js';
 import { askBrain, clearMemory } from './services/brain.js';
@@ -376,97 +376,72 @@ export default function App() {
   const h = new Date().getHours();
   const greeting = h < 12 ? 'Good morning — systems ready.' : h < 17 ? 'Good afternoon. Standing by.' : 'Good evening. How can I help?';
 
-  // ── speak ─────────────────────────────────────────────────────
-  // Keeps TTS short: for action confirmations, strip first emoji+text
-  // so JARVIS doesn't read out the whole formatted status block.
+  // ── speak: short TTS ──────────────────────────────────────────
   function speak(text) {
     if (!text) return;
     window.speechSynthesis.cancel();
-    // Strip lines that are just emoji+URL or debug info for TTS
     const ttsText = text
       .split('\n')
-      .filter(l => {
-        const t = l.trim();
-        return t && !t.startsWith('http') && !t.startsWith('📋') && !t.startsWith('💡') && !t.startsWith('🔗');
-      })
+      .filter(l => { const s = l.trim(); return s && !s.startsWith('http') && !s.startsWith('📋') && !s.startsWith('💡') && !s.startsWith('🔗'); })
       .join(' ')
-      .replace(/✅\s*/g, '')
-      .replace(/⚠️\s*/g, '')
-      .replace(/📤\s*/g, '')
-      .replace(/⌨️\s*/g, '')
-      .trim()
-      .slice(0, 160); // cap TTS length
-
+      .replace(/✅\s*/g, '').replace(/⚠️\s*/g, '').replace(/📤\s*/g, '').replace(/⌨️\s*/g, '')
+      .trim().slice(0, 160);
     if (!ttsText) return;
     const utterance = new SpeechSynthesisUtterance(ttsText);
     const voices = window.speechSynthesis.getVoices();
     const voice = voices.find(v => v.name.includes('Samantha') || v.name.includes('Google UK English Female') || v.lang === 'en-GB' || v.lang === 'en-US');
     if (voice) utterance.voice = voice;
-    utterance.rate  = 1.05;
+    utterance.rate    = 1.05;
     utterance.onstart = () => setIsSpeaking(true);
     utterance.onend   = () => setIsSpeaking(false);
     utterance.onerror = () => setIsSpeaking(false);
     window.speechSynthesis.speak(utterance);
   }
 
-  // ── processCommand — non-blocking core ───────────────────────
-  // Runs one command asynchronously. Voice engine is already back in
-  // STANDBY before this runs (wakeWord.js v2 sets phase on onend).
+  // ── processCommand: always releases lock ────────────────────
   async function processCommand(rawText) {
     const t = rawText.trim();
-    if (!t) return;
+    if (!t) { processingRef.current = false; runQueue(); return; }
 
     window.speechSynthesis.cancel();
     setIsSpeaking(false);
-
     const msgId = Date.now();
-    setMsgs(p => [...p, { id: msgId, role: 'user', text: t, time: ts() }]);
-    setLog(p  => [...p, { id: msgId + 1, icon: '💬', text: t, time: ts(), type: 'active' }]);
+    setMsgs(p => [...p, { id: msgId,     role: 'user',   text: t, time: ts() }]);
+    setLog(p  => [...p, { id: msgId + 1, icon: '💬',        text: t, time: ts(), type: 'active' }]);
     setVal('');
     setTyping(true);
 
-    // Arm stuck watchdog — if processCommand hangs >15s, clear typing
     clearTimeout(stuckTimer.current);
     stuckTimer.current = setTimeout(() => {
-      setTyping(false);
-      processingRef.current = false;
-      runQueue();
-    }, 15_000);
+      setTyping(false); processingRef.current = false; runQueue();
+    }, 12_000);
 
-    try {
-      // ── Action path ────────────────────────────────────────────
-      const action = await executeAction(t);
+    let released = false;
+    function release(delay = 500) {
+      if (released) return; released = true;
       clearTimeout(stuckTimer.current);
+      setTimeout(() => { processingRef.current = false; runQueue(); }, delay);
+    }
 
-      if (action.isAction) {
-        const displayText = action.text
-          .split('\n')
-          .filter(l => {
-            const s = l.trim();
-            return s && !s.startsWith('Auto-send') && !s.startsWith('💡 Press') && !s.startsWith('👆');
-          })
-          .join('\n')
-          .trim();
-
+    // ── Action path ─────────────────────────────────────────────
+    try {
+      const action = await executeAction(t);
+      if (action?.isAction) {
+        const raw = action.text || '';
+        const displayText = raw.split('\n')
+          .filter(l => { const s = l.trim(); return s && !s.startsWith('Auto-send') && !s.startsWith('💡 Press') && !s.startsWith('👆'); })
+          .join('\n').trim() || raw;
         setTimeout(() => {
           setTyping(false);
           setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: displayText, time: ts() }]);
           setLog(p  => [...p, { id: msgId + 3, icon: action.success ? '✅' : '⚠️', text: action.success ? 'Done' : 'Failed', time: ts(), type: action.success ? 'ok' : 'active' }]);
-          speak(displayText);
-          // Release queue slot after a short gap
-          setTimeout(() => {
-            processingRef.current = false;
-            runQueue();
-          }, 600);
-        }, 300);
+          speak(displayText); release(600);
+        }, 250);
         return;
       }
-    } catch (e) {
-      console.warn('Action error:', e);
-    }
+    } catch (err) { console.warn('[JARVIS] Action error:', err); }
 
-    // ── Chat path ──────────────────────────────────────────────
-    clearTimeout(stuckTimer.current);
+    // ── Chat / brain path ────────────────────────────────────────
     try {
       const brainReply = await askBrain(t);
       const replyText  = brainReply ?? getReply(t);
@@ -474,48 +449,39 @@ export default function App() {
         setTyping(false);
         setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: replyText, time: ts() }]);
         setLog(p  => [...p, { id: msgId + 3, icon: '🤖', text: 'Reply', time: ts(), type: 'ok' }]);
-        speak(replyText);
-        setTimeout(() => { processingRef.current = false; runQueue(); }, 600);
-      }, 300);
+        speak(replyText); release(500);
+      }, 250);
     } catch {
       const reply = getReply(t);
       setTimeout(() => {
         setTyping(false);
         setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: reply, time: ts() }]);
         setLog(p  => [...p, { id: msgId + 3, icon: '🤖', text: 'Reply', time: ts(), type: 'ok' }]);
-        speak(reply);
-        setTimeout(() => { processingRef.current = false; runQueue(); }, 600);
-      }, 300);
+        speak(reply); release(500);
+      }, 250);
     }
   }
 
-  // ── Command Queue runner ──────────────────────────────────────
+  // ── Queue runner ──────────────────────────────────────────────
   function runQueue() {
-    if (processingRef.current) return;   // busy
-    if (cmdQueueRef.current.length === 0) return;
+    if (processingRef.current) return;
     const next = cmdQueueRef.current.shift();
+    if (!next) return;
     processingRef.current = true;
     processCommand(next);
   }
 
-  // ── Public send — pushes to queue ────────────────────────────
-  // Called by: text input Enter, quick chips, wake word engine
+  // ── send: entry point — splits "then" into queue ─────────────
   const send = (text) => {
     const t = (text || val).trim();
     if (!t) return;
     setVal('');
-    // Sequential commands: "open Chrome, then open YouTube"
-    // Split on ", then" or " then " boundaries
-    const parts = t
-      .split(/,?\s+then\s+/i)
-      .map(p => p.trim())
-      .filter(Boolean);
+    const parts = t.split(/,?\s+then\s+/i).map(p => p.trim()).filter(Boolean);
     cmdQueueRef.current.push(...parts);
     runQueue();
   };
 
-  // Always keep sendRef current (read by async wake word callbacks)
-  useEffect(() => { sendRef.current = send; });
+  useLayoutEffect(() => { sendRef.current = send; });
 
   // ── Wake Word Engine Setup ────────────────────────────────────
   useEffect(() => {
@@ -525,12 +491,7 @@ export default function App() {
         setIsListening(p === WAKE_PHASE.LISTENING || p === WAKE_PHASE.WAKING);
       },
       onWake: () => setVal(''),
-      onCommand: (transcript) => {
-        // Engine is already back in STANDBY (v2 behaviour)
-        // Just push to queue — non-blocking
-        setVal(transcript);
-        sendRef.current?.(transcript);
-      },
+      onCommand: (transcript) => { sendRef.current?.(transcript); },
       onInterim: (partial) => setVal(partial),
       onError: (errCode) => {
         if (errCode === 'not-allowed') console.warn('[JARVIS] Mic denied — voice disabled');

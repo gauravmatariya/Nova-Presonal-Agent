@@ -1,112 +1,134 @@
 /**
- * JARVIS Wake Word Engine v2 — Stability Rebuild
+ * JARVIS Wake Word Engine v3 — Precision Rebuild
  * ────────────────────────────────────────────────────────────────
- * Continuously listens in lightweight standby for "Jarvis".
- * When detected → captures command → dispatches → returns to standby.
  *
- * Key improvements in v2:
- *   - Stuck-state watchdog: auto-resets if LISTENING > 8s with no command
- *   - Processing lock: engine stays in STANDBY during command execution;
- *     new wake words are queued (not dropped) if a command is running
- *   - forceStandby(): public hard-reset for external callers
- *   - Debounced activation: prevents double-wake on "Jarvis Jarvis"
- *   - No-speech recovery: rapid restart instead of going OFF
- *   - Clean abort on every phase transition — no zombie recognizers
+ * Five-state machine:
+ *   OFF → STANDBY → WAKING → LISTENING → EXECUTING → STANDBY
  *
- * Phase state machine:
- *   OFF → STANDBY → WAKING → LISTENING → (dispatch command) → STANDBY
- *                                    ↗ watchdog auto-reset ↗
+ * Key design principles:
+ *   1. STANDBY is always-on: short-burst sessions with instant restart
+ *   2. Commands are dispatched NON-BLOCKING: engine returns to STANDBY
+ *      before the caller ever processes the command
+ *   3. Every state transition kills the previous recognizer first
+ *   4. Confidence filtering: ignores results below threshold
+ *   5. 3-second stuck-state watchdog (tunable)
+ *   6. Visibility-aware: restarts when tab regains focus
+ *   7. Debounce prevents double-wake
+ *   8. Manual listen always works via triggerManualListen()
  */
 
-// Wake words — any of these trigger activation
+// ── Constants ────────────────────────────────────────────────────
 const WAKE_WORDS = ['jarvis', 'hey jarvis', 'ok jarvis', 'hi jarvis', 'hello jarvis'];
 
+const STANDBY_GAP_MS     = 80;    // ms between standby restarts (smaller = faster response)
+const WAKING_FLASH_MS    = 400;   // visual "WAKING" pulse duration before command capture
+const STUCK_MS           = 3000;  // auto-reset if stuck in LISTENING/WAKING > 3s
+const DEBOUNCE_MS        = 1200;  // min time between consecutive wake events
+const POST_CMD_GRACE_MS  = 300;   // delay before restarting standby after command dispatch
+const MIN_CONFIDENCE     = 0.0;   // minimum speech confidence (0 = accept all, raise to filter noise)
+const MIN_CMD_CHARS      = 2;     // ignore commands shorter than this (filters "um", "uh")
+
+// ── Phase enum ────────────────────────────────────────────────────
 export const WAKE_PHASE = {
   OFF:       'off',
   STANDBY:   'standby',
   WAKING:    'waking',
   LISTENING: 'listening',
+  EXECUTING: 'executing',
 };
 
-// Timing constants
-const STANDBY_RESTART_MS  = 150;   // gap between standby sessions
-const WAKING_DURATION_MS  = 500;   // visual "WAKING" moment
-const STUCK_WATCHDOG_MS   = 8000;  // max time in LISTENING before auto-reset
-const DEBOUNCE_WAKE_MS    = 1500;  // min time between activations
-const PROCESSING_GRACE_MS = 500;   // extra delay before restarting after command
-
-function makeSpeechRec({ continuous = false, interim = false } = {}) {
+// ── Helpers ───────────────────────────────────────────────────────
+function makeSR(opts = {}) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return null;
-  const r = new SR();
-  r.continuous      = continuous;
-  r.interimResults  = interim;
-  r.lang            = 'en-US';
-  r.maxAlternatives = 3;
+  const r          = new SR();
+  r.continuous     = opts.continuous ?? false;
+  r.interimResults = opts.interim    ?? false;
+  r.lang           = 'en-US';
+  r.maxAlternatives = opts.alts ?? 2;
   return r;
 }
 
-function killRec(r) {
+function kill(r) {
   if (!r) return;
-  try { r.onresult = null; r.onerror = null; r.onend = null; r.abort(); } catch { /* ignore */ }
+  r.onresult = null;
+  r.onerror  = null;
+  r.onend    = null;
+  r.onspeechend = null;
+  try { r.abort(); } catch { /* ignore */ }
 }
 
-export function createWakeWordEngine({
-  onWake,
-  onCommand,
-  onPhaseChange,
-  onInterim,
-  onError,
-}) {
-  const isSupported = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+function hasWakeWord(text) {
+  const t = text.toLowerCase().trim();
+  return WAKE_WORDS.some(w => t.includes(w));
+}
 
-  let phase        = WAKE_PHASE.OFF;
-  let rec          = null;
-  let schedTimer   = null;   // standby reschedule
-  let watchdog     = null;   // stuck-state reset
-  let blocked      = false;  // mic permission denied
-  let lastWakeTime = 0;      // debounce
+// ── Engine factory ────────────────────────────────────────────────
+export function createWakeWordEngine({ onWake, onCommand, onPhaseChange, onInterim, onError }) {
+  const supported = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 
-  // ── Phase management ─────────────────────────────────────────
-  function setPhase(p) {
-    phase = p;
+  // Mutable engine state — all in one object for clarity
+  const S = {
+    phase:       WAKE_PHASE.OFF,
+    rec:         null,
+    schedTimer:  null,
+    watchdog:    null,
+    lastWake:    0,
+    blocked:     false,
+    started:     false,  // has engine.start() been called?
+  };
+
+  // ── Internal helpers ──────────────────────────────────────────
+  function phase(p) {
+    S.phase = p;
     onPhaseChange?.(p);
   }
 
-  function clearAll() {
-    clearTimeout(schedTimer);
-    clearTimeout(watchdog);
-    schedTimer = null;
-    watchdog   = null;
-    killRec(rec);
-    rec = null;
+  function clearTimers() {
+    clearTimeout(S.schedTimer);
+    clearTimeout(S.watchdog);
+    S.schedTimer = null;
+    S.watchdog   = null;
   }
 
-  // ── Stuck-state watchdog ──────────────────────────────────────
-  function armWatchdog() {
-    clearTimeout(watchdog);
-    watchdog = setTimeout(() => {
-      if (phase === WAKE_PHASE.LISTENING || phase === WAKE_PHASE.WAKING) {
-        console.warn('[JARVIS] Watchdog: stuck in', phase, '— force-resetting to standby');
+  function abortRec() {
+    kill(S.rec);
+    S.rec = null;
+  }
+
+  function reset() {
+    clearTimers();
+    abortRec();
+  }
+
+  // Arm or re-arm the stuck-state watchdog
+  function armWatchdog(ms = STUCK_MS) {
+    clearTimeout(S.watchdog);
+    S.watchdog = setTimeout(() => {
+      if (S.phase === WAKE_PHASE.LISTENING || S.phase === WAKE_PHASE.WAKING) {
+        console.warn('[JARVIS] Watchdog fired — stuck in', S.phase, '→ forcing standby');
         forceStandby();
       }
-    }, STUCK_WATCHDOG_MS);
+    }, ms);
   }
 
-  // ── Standby Loop ──────────────────────────────────────────────
-  function startStandby() {
-    if (phase !== WAKE_PHASE.STANDBY || blocked) return;
-    killRec(rec);
-    rec = null;
+  // ── STANDBY LOOP ─────────────────────────────────────────────
+  // Short-burst approach: start() → hear something → end() → start()
+  // Chrome allows this indefinitely; no zombie sessions accumulate.
+  function standby() {
+    if (S.phase !== WAKE_PHASE.STANDBY || S.blocked) return;
+    abortRec();
 
-    const r = makeSpeechRec({ continuous: false, interim: false });
+    const r = makeSR({ continuous: false, interim: false, alts: 3 });
     if (!r) return;
 
     r.onresult = (e) => {
       for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (!e.results[i].isFinal) continue;
         for (let j = 0; j < e.results[i].length; j++) {
-          const t = e.results[i][j].transcript.toLowerCase().trim();
-          if (WAKE_WORDS.some(w => t.includes(w))) {
+          const conf = e.results[i][j].confidence ?? 1;
+          const text = e.results[i][j].transcript;
+          if (conf >= MIN_CONFIDENCE && hasWakeWord(text)) {
             activate();
             return;
           }
@@ -116,154 +138,184 @@ export function createWakeWordEngine({
 
     r.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        blocked = true;
-        setPhase(WAKE_PHASE.OFF);
+        S.blocked = true;
+        phase(WAKE_PHASE.OFF);
         onError?.(e.error);
         return;
       }
-      // no-speech, aborted, network → just restart
-      if (phase === WAKE_PHASE.STANDBY) scheduleStandby();
+      // no-speech / aborted / network — just restart loop
+      if (S.phase === WAKE_PHASE.STANDBY) schedStandby();
     };
 
     r.onend = () => {
-      if (phase === WAKE_PHASE.STANDBY) scheduleStandby();
+      if (S.phase === WAKE_PHASE.STANDBY) schedStandby();
     };
 
-    rec = r;
-    try { r.start(); } catch { scheduleStandby(); }
+    S.rec = r;
+    try { r.start(); } catch { schedStandby(200); }
   }
 
-  function scheduleStandby(delay = STANDBY_RESTART_MS) {
-    clearTimeout(schedTimer);
-    schedTimer = setTimeout(startStandby, delay);
+  function schedStandby(delay = STANDBY_GAP_MS) {
+    clearTimeout(S.schedTimer);
+    S.schedTimer = setTimeout(standby, delay);
   }
 
-  // ── Activation ────────────────────────────────────────────────
+  // ── ACTIVATION ───────────────────────────────────────────────
   function activate() {
-    if (phase !== WAKE_PHASE.STANDBY) return;
+    if (S.phase !== WAKE_PHASE.STANDBY) return;
 
-    // Debounce: ignore if we just woke
+    // Debounce: ignore if activated too recently
     const now = Date.now();
-    if (now - lastWakeTime < DEBOUNCE_WAKE_MS) {
-      scheduleStandby();
+    if (now - S.lastWake < DEBOUNCE_MS) {
+      schedStandby();
       return;
     }
-    lastWakeTime = now;
+    S.lastWake = now;
 
-    clearAll();
-    setPhase(WAKE_PHASE.WAKING);
+    reset();
+    phase(WAKE_PHASE.WAKING);
     onWake?.();
-    armWatchdog();
+    armWatchdog(WAKING_FLASH_MS + 500); // give extra time for waking flash
 
-    schedTimer = setTimeout(() => {
-      if (phase === WAKE_PHASE.WAKING) startCommandListening();
-    }, WAKING_DURATION_MS);
+    S.schedTimer = setTimeout(() => {
+      if (S.phase === WAKE_PHASE.WAKING) listen();
+    }, WAKING_FLASH_MS);
   }
 
-  // ── Command Listening ─────────────────────────────────────────
-  function startCommandListening() {
-    setPhase(WAKE_PHASE.LISTENING);
-    armWatchdog(); // reset watchdog for LISTENING phase
+  // ── COMMAND LISTENING ────────────────────────────────────────
+  function listen() {
+    phase(WAKE_PHASE.LISTENING);
+    armWatchdog(STUCK_MS);
+    abortRec();
 
-    const r = makeSpeechRec({ continuous: false, interim: true });
-    if (!r) { returnToStandby(); return; }
+    const r = makeSR({ continuous: false, interim: true, alts: 1 });
+    if (!r) { toStandby(); return; }
 
-    let finalTranscript   = '';
-    let interimTranscript = '';
-    let commandDispatched = false; // prevent double-dispatch
+    let final   = '';
+    let interim = '';
+    let done    = false; // guard against double-dispatch
 
     r.onresult = (e) => {
-      interimTranscript = '';
+      interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
+        const seg = e.results[i][0].transcript;
         if (e.results[i].isFinal) {
-          finalTranscript += t + ' ';
+          final += seg + ' ';
         } else {
-          interimTranscript += t;
+          interim += seg;
         }
       }
-      onInterim?.(finalTranscript + interimTranscript);
+      onInterim?.(final + interim);
     };
 
     r.onerror = (e) => {
+      clearTimeout(S.watchdog);
       if (e.error === 'not-allowed') {
-        blocked = true;
-        clearAll();
-        setPhase(WAKE_PHASE.OFF);
+        S.blocked = true;
+        reset();
+        phase(WAKE_PHASE.OFF);
         onError?.(e.error);
         return;
       }
-      // no-speech / aborted → back to standby
-      if (!commandDispatched) returnToStandby();
+      if (!done) toStandby();
     };
 
     r.onend = () => {
-      clearTimeout(watchdog);
-      if (commandDispatched) return; // already handled
-      commandDispatched = true;
+      clearTimeout(S.watchdog);
+      if (done) return;
+      done = true;
 
-      const cmd = finalTranscript.trim();
-      if (cmd) {
-        // Set phase to STANDBY immediately so new wake words can be picked up
-        // while the command is being processed (non-blocking dispatch)
-        setPhase(WAKE_PHASE.STANDBY);
-        onCommand?.(cmd);           // caller processes command asynchronously
-        scheduleStandby(PROCESSING_GRACE_MS); // restart standby after brief grace
+      const cmd = final.trim();
+
+      // Filter noise: too short, or only the wake word with nothing after
+      const cleanCmd = cmd
+        .replace(/^(hey |ok |hi |hello )?jarvis[,\s]*/i, '')
+        .trim();
+
+      if (cleanCmd.length >= MIN_CMD_CHARS) {
+        // ── NON-BLOCKING DISPATCH ────────────────────────────────
+        // Return to STANDBY *before* calling onCommand so the engine
+        // can pick up the next wake word immediately while the caller
+        // processes this command asynchronously.
+        phase(WAKE_PHASE.STANDBY);
+        onCommand?.(cleanCmd);
+        schedStandby(POST_CMD_GRACE_MS);
+      } else if (cmd.length >= MIN_CMD_CHARS) {
+        // Full transcript had content but cleanCmd didn't — dispatch raw
+        phase(WAKE_PHASE.STANDBY);
+        onCommand?.(cmd);
+        schedStandby(POST_CMD_GRACE_MS);
       } else {
-        returnToStandby();
+        // Nothing useful heard
+        toStandby();
       }
     };
 
-    rec = r;
-    try { r.start(); } catch { returnToStandby(); }
+    S.rec = r;
+    try { r.start(); } catch { toStandby(); }
   }
 
-  // ── Return to standby ─────────────────────────────────────────
-  function returnToStandby() {
-    clearAll();
-    if (phase === WAKE_PHASE.OFF) return;
-    setPhase(WAKE_PHASE.STANDBY);
-    scheduleStandby();
+  // ── RETURN TO STANDBY ────────────────────────────────────────
+  function toStandby(delay = STANDBY_GAP_MS) {
+    reset();
+    if (S.phase === WAKE_PHASE.OFF) return;
+    phase(WAKE_PHASE.STANDBY);
+    schedStandby(delay);
   }
 
-  // ── Hard reset — call from App when you know engine is stuck ──
+  // ── HARD RESET — public, always works ────────────────────────
   function forceStandby() {
-    clearAll();
-    if (blocked) return;
-    phase = WAKE_PHASE.STANDBY;    // bypass setPhase guard
+    reset();
+    if (S.blocked) return;
+    // Bypass setPhase guard — directly mutate then notify
+    S.phase = WAKE_PHASE.STANDBY;
     onPhaseChange?.(WAKE_PHASE.STANDBY);
-    scheduleStandby(300);
+    schedStandby(200);
   }
 
-  // ── Manual Trigger (mic button) ───────────────────────────────
+  // ── MANUAL LISTEN (mic button) ───────────────────────────────
   function triggerManualListen() {
-    if (blocked) return;
-    clearAll();
-    if (phase !== WAKE_PHASE.OFF) {
-      setPhase(WAKE_PHASE.STANDBY); // ensure correct phase before command listen
-      startCommandListening();
+    if (S.blocked || !S.started) return;
+    reset();
+    // Force STANDBY first so startCommandListening guard passes
+    S.phase = WAKE_PHASE.STANDBY;
+    onPhaseChange?.(WAKE_PHASE.STANDBY);
+    listen();
+  }
+
+  // ── VISIBILITY RECOVERY ──────────────────────────────────────
+  // Chrome pauses Web Speech when tab is hidden. Resume on focus.
+  function onVisible() {
+    if (document.visibilityState === 'visible' && S.started && !S.blocked) {
+      if (S.phase === WAKE_PHASE.STANDBY || S.phase === WAKE_PHASE.OFF) {
+        forceStandby();
+      }
     }
   }
 
-  // ── Public API ────────────────────────────────────────────────
+  // ── PUBLIC API ────────────────────────────────────────────────
   return {
-    isSupported,
+    isSupported: supported,
 
     start() {
-      if (!isSupported || blocked) return false;
-      setPhase(WAKE_PHASE.STANDBY);
-      scheduleStandby();
+      if (!supported || S.blocked) return false;
+      S.started = true;
+      phase(WAKE_PHASE.STANDBY);
+      schedStandby(STANDBY_GAP_MS);
+      document.addEventListener('visibilitychange', onVisible);
       return true;
     },
 
     stop() {
-      clearAll();
-      setPhase(WAKE_PHASE.OFF);
+      S.started = false;
+      reset();
+      phase(WAKE_PHASE.OFF);
+      document.removeEventListener('visibilitychange', onVisible);
     },
 
-    getPhase:           () => phase,
-    isBlocked:          () => blocked,
-    returnToStandby,
+    getPhase:           () => S.phase,
+    isBlocked:          () => S.blocked,
+    returnToStandby:    toStandby,
     forceStandby,
     triggerManualListen,
   };
