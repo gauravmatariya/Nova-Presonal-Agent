@@ -1,0 +1,65 @@
+{
+  // ── JARVIS Workspace Settings ──────────────────────────────────────
+  // Scopes VS Code analysis to actual project source files only.
+  // node_modules, dist, venv, and generated outputs are excluded.
+
+  // ── File & Search Exclusions ───────────────────────────────────────
+  "files.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/.cache": true,
+    "**/__pycache__": true,
+    "**/*.pyc": true,
+    "**/venv": true,
+    "**/.git": true
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/venv": true,
+    "**/__pycache__": true,
+    "**/package-lock.json": true
+  },
+
+  // ── Pyrefly (Meta Python type checker) ────────────────────────────
+  // Pyrefly creates phantom /__pyrefly_virtual__/inmemory/*.py files by
+  // extracting docstring text and parsing it as Python — causing hundreds
+  // of false "parse error" and "Could not find name" Problems panel entries.
+  // Disabled here; Pylance (below) handles all Python analysis.
+  "pyrefly.enable": false,
+  "pyrefly.diagnosticsEnabled": false,
+  "pyrefly.disableTypeErrors": true,
+  "pyrefly.disableLanguageFeatures": false,
+
+  // ── Python / Pylance ───────────────────────────────────────────────
+  "python.defaultInterpreterPath": "${workspaceFolder}/backend/venv/bin/python",
+  "python.languageServer": "Pylance",
+  "python.analysis.typeCheckingMode": "off",
+  "python.analysis.extraPaths": ["${workspaceFolder}/backend"],
+  "python.analysis.exclude": [
+    "**/venv/**",
+    "**/__pycache__/**",
+    "**/node_modules/**"
+  ],
+  "python.analysis.ignore": [
+    "**/venv/**",
+    "**/__pycache__/**"
+  ],
+
+  // ── JavaScript / ESLint ────────────────────────────────────────────
+  "javascript.preferences.importModuleSpecifierEnding": "auto",
+  "js/ts.implicitProjectConfig.checkJs": false,
+  "typescript.validate.enable": false,
+  "eslint.workingDirectories": ["frontend"],
+  "eslint.validate": ["javascript", "javascriptreact"],
+  "eslint.options": {
+    "overrideConfigFile": "frontend/eslint.config.js"
+  },
+
+  // ── Editor ────────────────────────────────────────────────────────
+  "editor.formatOnSave": false,
+  "editor.codeActionsOnSave": {
+    "source.fixAll.eslint": "explicit"
+  }
+}
+

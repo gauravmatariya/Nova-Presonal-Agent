@@ -1,0 +1,79 @@
+{
+  "version": "2.0.0",
+  "description": "JARVIS Platform Configuration — change settings here, no code changes needed",
+
+  "brain": {
+    "provider": "local",
+    "_providers": ["local", "ollama", "openai", "anthropic", "gemini"],
+    "_notes": {
+      "local":     "Rule-based local engine (no API key needed)",
+      "ollama":    "Local LLM via Ollama (e.g. llama3, mistral). Requires ollama running.",
+      "openai":    "OpenAI GPT models. Requires OPENAI_API_KEY env var.",
+      "anthropic": "Anthropic Claude. Requires ANTHROPIC_API_KEY env var.",
+      "gemini":    "Google Gemini. Requires GEMINI_API_KEY env var."
+    },
+    "model": "local",
+    "system_prompt": "You are JARVIS, a concise and intelligent AI assistant. Be direct, helpful, and natural. Never pretend to have capabilities you don't have. Keep replies under 3 sentences unless more detail is specifically needed.",
+    "max_history": 10,
+    "temperature": 0.7
+  },
+
+  "memory": {
+    "provider": "sqlite",
+    "_providers": ["in_memory", "sqlite", "redis"],
+    "db_path": "jarvis_memory.db",
+    "max_messages": 100,
+    "enabled": true
+  },
+
+  "voice": {
+    "tts": {
+      "provider": "browser",
+      "_providers": ["browser", "elevenlabs", "openai", "macos_say"],
+      "voice_name": "Samantha",
+      "rate": 1.0,
+      "pitch": 1.0
+    },
+    "stt": {
+      "provider": "browser",
+      "_providers": ["browser", "whisper"],
+      "language": "en-US",
+      "continuous": false
+    }
+  },
+
+  "modules": {
+    "action_launcher": {
+      "enabled": true,
+      "backend_url": "http://localhost:8000"
+    },
+    "memory_system": {
+      "enabled": true
+    },
+    "coding_agent": {
+      "enabled": false,
+      "_description": "Future: connects to a local coding AI agent"
+    },
+    "browser_agent": {
+      "enabled": false,
+      "_description": "Future: automates browser tasks via Puppeteer"
+    },
+    "automation": {
+      "enabled": true,
+      "_description": "macOS system automation (open apps, system commands)"
+    }
+  },
+
+  "ui": {
+    "theme": "dark_cyber",
+    "orb_size": 180,
+    "animations": true,
+    "sound_effects": false
+  },
+
+  "server": {
+    "backend_port": 8000,
+    "frontend_port": 5173,
+    "cors_origins": ["http://localhost:5173", "http://127.0.0.1:5173"]
+  }
+}
