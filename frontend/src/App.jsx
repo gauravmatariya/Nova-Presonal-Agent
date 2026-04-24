@@ -408,9 +408,17 @@ export default function App() {
       if (action.isAction) {
         setTimeout(() => {
           setTyping(false);
-          setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: action.text, time: ts() }]);
-          setLog(p => [...p, { id: msgId + 3, icon: action.success ? '✅' : '⚠️', text: action.success ? 'Action executed' : 'Action failed', time: ts(), type: action.success ? 'ok' : 'active' }]);
-          speak(action.text);
+          // Use short text only — strip verbose debug lines
+          const displayText = action.text
+            .split('\n')
+            .filter(l => !l.startsWith('⚠️ Auto-send') && !l.startsWith('Auto-send') && !l.startsWith('💡 Press') && !l.startsWith('👆'))
+            .join('\n')
+            .trim();
+          setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: displayText, time: ts() }]);
+          setLog(p => [...p, { id: msgId + 3, icon: action.success ? '✅' : '⚠️', text: action.success ? 'Done' : 'Failed', time: ts(), type: action.success ? 'ok' : 'active' }]);
+          speak(displayText);
+          // Ensure we return to standby even if speak() fires instantly
+          setTimeout(() => engineRef.current?.returnToStandby(), 1200);
         }, 400);
         return;
       }
