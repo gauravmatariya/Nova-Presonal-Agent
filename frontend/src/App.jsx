@@ -366,93 +366,156 @@ export default function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [wakePhase, setWakePhase] = useState(WAKE_PHASE.OFF);
   const { status: backendStatus, brainInfo, recheck } = useBackendStatus();
-  const chatRef = useRef();
-  const engineRef = useRef(null);    // wake word engine instance
-  const sendRef = useRef(null);
+  const chatRef      = useRef();
+  const engineRef    = useRef(null);   // wake word engine
+  const sendRef      = useRef(null);   // always-current send fn
+  const cmdQueueRef  = useRef([]);     // command queue
+  const processingRef= useRef(false);  // one command at a time
+  const stuckTimer   = useRef(null);   // processing-stuck watchdog
 
   const h = new Date().getHours();
   const greeting = h < 12 ? 'Good morning — systems ready.' : h < 17 ? 'Good afternoon. Standing by.' : 'Good evening. How can I help?';
 
-  // ── speak: must be declared before send() which calls it ─────
+  // ── speak ─────────────────────────────────────────────────────
+  // Keeps TTS short: for action confirmations, strip first emoji+text
+  // so JARVIS doesn't read out the whole formatted status block.
   function speak(text) {
+    if (!text) return;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    // Strip lines that are just emoji+URL or debug info for TTS
+    const ttsText = text
+      .split('\n')
+      .filter(l => {
+        const t = l.trim();
+        return t && !t.startsWith('http') && !t.startsWith('📋') && !t.startsWith('💡') && !t.startsWith('🔗');
+      })
+      .join(' ')
+      .replace(/✅\s*/g, '')
+      .replace(/⚠️\s*/g, '')
+      .replace(/📤\s*/g, '')
+      .replace(/⌨️\s*/g, '')
+      .trim()
+      .slice(0, 160); // cap TTS length
+
+    if (!ttsText) return;
+    const utterance = new SpeechSynthesisUtterance(ttsText);
     const voices = window.speechSynthesis.getVoices();
-    const preferredVoice = voices.find(v => v.name.includes('Samantha') || v.name.includes('Google UK English Female') || v.lang === 'en-GB' || v.lang === 'en-US');
-    if (preferredVoice) utterance.voice = preferredVoice;
+    const voice = voices.find(v => v.name.includes('Samantha') || v.name.includes('Google UK English Female') || v.lang === 'en-GB' || v.lang === 'en-US');
+    if (voice) utterance.voice = voice;
+    utterance.rate  = 1.05;
     utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend   = () => {
-      setIsSpeaking(false);
-      setTimeout(() => engineRef.current?.returnToStandby(), 400);
-    };
-    utterance.onerror = () => {
-      setIsSpeaking(false);
-      setTimeout(() => engineRef.current?.returnToStandby(), 400);
-    };
+    utterance.onend   = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
     window.speechSynthesis.speak(utterance);
   }
 
-  const send = async (text) => {
-    const t = text || val; if (!t.trim() || typing) return;
+  // ── processCommand — non-blocking core ───────────────────────
+  // Runs one command asynchronously. Voice engine is already back in
+  // STANDBY before this runs (wakeWord.js v2 sets phase on onend).
+  async function processCommand(rawText) {
+    const t = rawText.trim();
+    if (!t) return;
+
     window.speechSynthesis.cancel();
     setIsSpeaking(false);
-    // Use Date.now() — valid here because this runs inside an async event handler, NOT during render
-    const msgId = Date.now();
-    setMsgs(p => [...p, { id: msgId, role: 'user', text: t.trim(), time: ts() }]);
-    setLog(p => [...p, { id: msgId + 1, icon: '💬', text: t.trim(), time: ts(), type: 'active' }]);
-    setVal(''); setTyping(true);
 
-    // ── Action Launcher: check for executable commands first ──
+    const msgId = Date.now();
+    setMsgs(p => [...p, { id: msgId, role: 'user', text: t, time: ts() }]);
+    setLog(p  => [...p, { id: msgId + 1, icon: '💬', text: t, time: ts(), type: 'active' }]);
+    setVal('');
+    setTyping(true);
+
+    // Arm stuck watchdog — if processCommand hangs >15s, clear typing
+    clearTimeout(stuckTimer.current);
+    stuckTimer.current = setTimeout(() => {
+      setTyping(false);
+      processingRef.current = false;
+      runQueue();
+    }, 15_000);
+
     try {
+      // ── Action path ────────────────────────────────────────────
       const action = await executeAction(t);
+      clearTimeout(stuckTimer.current);
+
       if (action.isAction) {
+        const displayText = action.text
+          .split('\n')
+          .filter(l => {
+            const s = l.trim();
+            return s && !s.startsWith('Auto-send') && !s.startsWith('💡 Press') && !s.startsWith('👆');
+          })
+          .join('\n')
+          .trim();
+
         setTimeout(() => {
           setTyping(false);
-          // Use short text only — strip verbose debug lines
-          const displayText = action.text
-            .split('\n')
-            .filter(l => !l.startsWith('⚠️ Auto-send') && !l.startsWith('Auto-send') && !l.startsWith('💡 Press') && !l.startsWith('👆'))
-            .join('\n')
-            .trim();
           setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: displayText, time: ts() }]);
-          setLog(p => [...p, { id: msgId + 3, icon: action.success ? '✅' : '⚠️', text: action.success ? 'Done' : 'Failed', time: ts(), type: action.success ? 'ok' : 'active' }]);
+          setLog(p  => [...p, { id: msgId + 3, icon: action.success ? '✅' : '⚠️', text: action.success ? 'Done' : 'Failed', time: ts(), type: action.success ? 'ok' : 'active' }]);
           speak(displayText);
-          // Ensure we return to standby even if speak() fires instantly
-          setTimeout(() => engineRef.current?.returnToStandby(), 1200);
-        }, 400);
+          // Release queue slot after a short gap
+          setTimeout(() => {
+            processingRef.current = false;
+            runQueue();
+          }, 600);
+        }, 300);
         return;
       }
     } catch (e) {
-      console.warn('Action launcher error:', e);
+      console.warn('Action error:', e);
     }
 
-    // ── Normal chat flow: brain service → local fallback ──
+    // ── Chat path ──────────────────────────────────────────────
+    clearTimeout(stuckTimer.current);
     try {
       const brainReply = await askBrain(t);
-      const replyText = brainReply ?? getReply(t);
-      const source = brainReply ? 'AI' : 'local';
+      const replyText  = brainReply ?? getReply(t);
       setTimeout(() => {
         setTyping(false);
         setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: replyText, time: ts() }]);
-        setLog(p => [...p, { id: msgId + 3, icon: '🤖', text: source === 'AI' ? 'AI reply' : 'Local reply', time: ts(), type: 'ok' }]);
+        setLog(p  => [...p, { id: msgId + 3, icon: '🤖', text: 'Reply', time: ts(), type: 'ok' }]);
         speak(replyText);
-      }, 400);
+        setTimeout(() => { processingRef.current = false; runQueue(); }, 600);
+      }, 300);
     } catch {
-      // Brain service failed — use local reply
+      const reply = getReply(t);
       setTimeout(() => {
-        const reply = getReply(t);
         setTyping(false);
         setMsgs(p => [...p, { id: msgId + 2, role: 'jarvis', text: reply, time: ts() }]);
-        setLog(p => [...p, { id: msgId + 3, icon: '🤖', text: 'Local reply', time: ts(), type: 'ok' }]);
+        setLog(p  => [...p, { id: msgId + 3, icon: '🤖', text: 'Reply', time: ts(), type: 'ok' }]);
         speak(reply);
-      }, 400);
+        setTimeout(() => { processingRef.current = false; runQueue(); }, 600);
+      }, 300);
     }
+  }
+
+  // ── Command Queue runner ──────────────────────────────────────
+  function runQueue() {
+    if (processingRef.current) return;   // busy
+    if (cmdQueueRef.current.length === 0) return;
+    const next = cmdQueueRef.current.shift();
+    processingRef.current = true;
+    processCommand(next);
+  }
+
+  // ── Public send — pushes to queue ────────────────────────────
+  // Called by: text input Enter, quick chips, wake word engine
+  const send = (text) => {
+    const t = (text || val).trim();
+    if (!t) return;
+    setVal('');
+    // Sequential commands: "open Chrome, then open YouTube"
+    // Split on ", then" or " then " boundaries
+    const parts = t
+      .split(/,?\s+then\s+/i)
+      .map(p => p.trim())
+      .filter(Boolean);
+    cmdQueueRef.current.push(...parts);
+    runQueue();
   };
 
-  // Keep sendRef pointing to latest send — no dep array is intentional:
-  // this ref is read by the wake word engine (async callback), not React render.
+  // Always keep sendRef current (read by async wake word callbacks)
   useEffect(() => { sendRef.current = send; });
-
 
   // ── Wake Word Engine Setup ────────────────────────────────────
   useEffect(() => {
@@ -461,42 +524,30 @@ export default function App() {
         setWakePhase(p);
         setIsListening(p === WAKE_PHASE.LISTENING || p === WAKE_PHASE.WAKING);
       },
-      onWake: () => {
-        // Brief flash — orb transitions to listening state
-        setVal('');
-      },
+      onWake: () => setVal(''),
       onCommand: (transcript) => {
-        // Wake word captured a command — send it
+        // Engine is already back in STANDBY (v2 behaviour)
+        // Just push to queue — non-blocking
         setVal(transcript);
-        setTimeout(() => sendRef.current?.(transcript), 50);
+        sendRef.current?.(transcript);
       },
-      onInterim: (partial) => {
-        setVal(partial); // show live transcript in input
-      },
+      onInterim: (partial) => setVal(partial),
       onError: (errCode) => {
-        if (errCode === 'not-allowed') {
-          console.warn('Mic permission denied — wake word disabled');
-        }
+        if (errCode === 'not-allowed') console.warn('[JARVIS] Mic denied — voice disabled');
       },
     });
     engineRef.current = engine;
 
-    // Auto-start wake word if browser supports it
-    // Small delay so browser is fully ready
-    const t = setTimeout(() => engine.start(), 1200);
-    return () => {
-      clearTimeout(t);
-      engine.stop();
-    };
+    const t = setTimeout(() => engine.start(), 1000);
+    return () => { clearTimeout(t); engine.stop(); };
   }, []);
 
-  // ── Manual mic button — delegates to wake engine ─────────────
+  // ── Manual mic button ─────────────────────────────────────────
   const toggleListen = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
     if (isListening) {
-      // Stop current listening, return to standby
-      engine.returnToStandby();
+      engine.forceStandby();
     } else {
       setVal('');
       engine.triggerManualListen();
