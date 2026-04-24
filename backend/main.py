@@ -46,6 +46,7 @@ from modules.agent import (
     get_site_search_url,
     parse_multi_step,
 )
+from modules.agents.browser import get_ai_browser_agent, AI_TOOL_CONFIGS
 
 # ════════════════════════════════════════════════════════════════
 # LOGGING — structured JSON
@@ -816,126 +817,99 @@ def orchestrate_endpoint(req: OrchestrateRequest):
 
 
 # ════════════════════════════════════════════════════════════════
-# CHATGPT SEND — Open + Auto-Submit via macOS JXA
+# CHATGPT SEND — Open + Auto-Submit via AIBrowserAgent (layered JXA)
 # ════════════════════════════════════════════════════════════════
 
 class ChatGPTSendRequest(BaseModel):
     prompt: str
-    tool: Optional[str] = "chatgpt"
+    tool: Optional[str] = "chatgpt"  # chatgpt | claude | gemini | codex | …
 
 @app.post("/api/chatgpt-send", tags=["browser"])
 async def chatgpt_send_endpoint(req: ChatGPTSendRequest):
     """
-    Open ChatGPT with a prompt and automatically submit it.
+    Open an AI tool with a prompt and automatically submit it.
 
-    Steps:
-      1. Open https://chatgpt.com/?q=<prompt> via macOS 'open'
-      2. Wait 4.5s for page load and ?q= population
-      3. Use JXA (JavaScript for Automation) to click Send or press Enter
-      4. Falls back gracefully — at minimum, the page is open with text pre-filled
+    Delegates to AIBrowserAgent which runs a layered submit strategy:
+      1. Click visible Send button (data-testid / aria-label)
+      2. form.requestSubmit()
+      3. Enter keydown event on the textarea
+      4. Confirm via DOM polling (user bubble / streaming indicator)
+      5. Retry with re-focus + Enter if unconfirmed
+
+    Supported tools: chatgpt (default), claude, gemini, codex, perplexity, grok, copilot
     """
-    import asyncio
-    import urllib.parse
-    import tempfile
-    import subprocess
-    import os
-
     prompt = req.prompt.strip()
-    encoded = urllib.parse.quote_plus(prompt)
-    url = f"https://chatgpt.com/?q={encoded}"
+    tool   = (req.tool or "chatgpt").lower().strip()
 
-    # Step 1: Open in default browser
-    open_result = subprocess.run(["open", url], capture_output=True, text=True, timeout=5)
-    if open_result.returncode != 0:
-        return {"success": False, "message": f"Could not open browser: {open_result.stderr}"}
+    if not prompt:
+        return {"success": False, "sent": False, "message": "Prompt cannot be empty."}
 
-    logger.info("ChatGPT send: URL opened, waiting for page load…")
+    logger.info(f"chatgpt-send: tool={tool!r} prompt={prompt[:60]!r}")
+    agent = get_ai_browser_agent()
+    result = await agent.send_prompt(tool, prompt)
 
-    # Step 2: Wait for React hydration + ?q= population
-    await asyncio.sleep(4.5)
-
-    # Step 3: JXA automation — click Send button or dispatch Enter
-    js_payload = (
-        "(function(){"
-        "var btn=document.querySelector('[data-testid=\"send-button\"]')"
-        "  ||document.querySelector('button[aria-label*=\"Send\"]')"
-        "  ||document.querySelector('button[aria-label*=\"send\"]')"
-        "  ||document.querySelector('form button[type=\"submit\"]');"
-        "if(btn&&!btn.disabled){btn.click();return 'btn-clicked';}"
-        "var ta=document.querySelector('#prompt-textarea')"
-        "  ||document.querySelector('[contenteditable=\"true\"]')"
-        "  ||document.querySelector('textarea');"
-        "if(ta){"
-        "  ta.focus();"
-        "  var ev=new KeyboardEvent('keydown',{"
-        "    key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true"
-        "  });"
-        "  ta.dispatchEvent(ev);"
-        "  var form=ta.closest('form');"
-        "  if(form&&form.requestSubmit)form.requestSubmit();"
-        "  return 'enter-dispatched';"
-        "}"
-        "return 'not-found';"
-        "})()"
+    logger.info(
+        f"chatgpt-send result: sent={result.get('sent')} "
+        f"confirmed={result.get('confirmed')} "
+        f"automation={result.get('automation')!r}"
     )
+    return result
 
-    jxa_script = f"""
-function run() {{
-  var js = {repr(js_payload)};
-  try {{
-    var chrome = Application("Google Chrome");
-    if (chrome.running()) {{
-      return "chrome:" + chrome.windows[0].activeTab.execute({{javascript: js}});
-    }}
-  }} catch(e) {{}}
-  try {{
-    var arc = Application("Arc");
-    if (arc.running()) {{
-      return "arc:" + arc.windows[0].activeTab.execute({{javascript: js}});
-    }}
-  }} catch(e) {{}}
-  try {{
-    var safari = Application("Safari");
-    if (safari.running()) {{
-      return "safari:" + safari.windows[0].currentTab.doJavaScript(js);
-    }}
-  }} catch(e) {{}}
-  return "no-browser";
-}}
-"""
 
-    automation_result = "skipped"
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode='w', suffix='.js', delete=False, prefix='jarvis_jxa_'
-        ) as f:
-            f.write(jxa_script)
-            tmp_path = f.name
+# ════════════════════════════════════════════════════════════════
+# AI SEND — Generic endpoint for any AI tool (Claude, Gemini, etc.)
+# ════════════════════════════════════════════════════════════════
 
-        jxa_run = subprocess.run(
-            ["osascript", "-l", "JavaScript", tmp_path],
-            capture_output=True, text=True, timeout=12
-        )
-        os.unlink(tmp_path)
-        automation_result = jxa_run.stdout.strip() or jxa_run.stderr.strip() or "empty"
-        logger.info(f"ChatGPT JXA result: {automation_result}")
+class AISendRequest(BaseModel):
+    tool: str   # chatgpt | claude | gemini | codex | perplexity | grok | copilot
+    prompt: str
 
-    except subprocess.TimeoutExpired:
-        automation_result = "jxa-timeout"
-    except Exception as e:
-        automation_result = f"jxa-error:{e}"
-        logger.warning(f"ChatGPT JXA error: {e}")
+@app.post("/api/ai-send", tags=["browser"])
+async def ai_send_endpoint(req: AISendRequest):
+    """
+    Generic AI tool send endpoint.
 
-    sent = any(k in automation_result for k in ("btn-clicked", "enter-dispatched"))
+    Same layered JXA automation as /api/chatgpt-send but accepts any
+    supported AI tool key.
 
+    Example:
+      POST /api/ai-send  { "tool": "claude", "prompt": "Explain recursion" }
+      POST /api/ai-send  { "tool": "gemini", "prompt": "Write hello world in Rust" }
+    """
+    tool   = req.tool.lower().strip()
+    prompt = req.prompt.strip()
+
+    if not prompt:
+        return {"success": False, "sent": False, "message": "Prompt cannot be empty."}
+
+    agent = get_ai_browser_agent()
+
+    if tool not in AI_TOOL_CONFIGS:
+        return {
+            "success": False,
+            "sent": False,
+            "message": f"Unknown tool '{tool}'. Supported: {', '.join(AI_TOOL_CONFIGS)}",
+            "supported_tools": list(AI_TOOL_CONFIGS.keys()),
+        }
+
+    logger.info(f"ai-send: tool={tool!r} prompt={prompt[:60]!r}")
+    result = await agent.send_prompt(tool, prompt)
+    logger.info(
+        f"ai-send result: sent={result.get('sent')} "
+        f"confirmed={result.get('confirmed')} "
+        f"automation={result.get('automation')!r}"
+    )
+    return result
+
+
+@app.get("/api/ai-tools", tags=["browser"])
+def list_ai_tools():
+    """List all AI tools supported by the send endpoint."""
+    agent = get_ai_browser_agent()
     return {
-        "success": True,
-        "sent": sent,
-        "automation": automation_result,
-        "url": url,
-        "message": (
-            "ChatGPT opened and message sent automatically."
-            if sent else
-            f"ChatGPT opened with prompt pre-filled. Auto-send: {automation_result}"
-        ),
+        "tools": {
+            k: v["name"] for k, v in AI_TOOL_CONFIGS.items()
+        },
+        "submit_strategy": agent.status()["submit_strategy"],
+        "browsers_tried": agent.status()["browsers_tried"],
     }
