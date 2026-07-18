@@ -1,5 +1,5 @@
 /**
- * JARVIS Backend Status Service
+ * NOVA Backend Status Service
  * ──────────────────────────────
  * Polls the backend health endpoint and exposes a React hook.
  * Used by the header status badge and the action launcher.
@@ -7,9 +7,9 @@
 
 import { useState, useEffect, useCallback } from 'react';
 
-const BACKEND = 'http://localhost:8000';
-const POLL_INTERVAL_MS  = 8_000;  // poll every 8s when online
-const RETRY_INTERVAL_MS = 4_000;  // retry faster when offline
+const BACKEND = 'http://127.0.0.1:8000';
+const POLL_INTERVAL_MS  = 15_000; // PERF: poll every 15s when online (was 8s)
+const RETRY_INTERVAL_MS = 6_000;  // PERF: retry every 6s when offline (was 4s)
 const TIMEOUT_MS        = 2_000;
 
 export const STATUS = {

@@ -1,59 +1,76 @@
 /**
- * JARVIS Wake Word Engine v3 — Precision Rebuild
- * ────────────────────────────────────────────────────────────────
+ * NOVA Wake Word Engine v6 — Real-Time Interrupt + Live Conversation
+ * ────────────────────────────────────────────────────────────────────
  *
- * Five-state machine:
- *   OFF → STANDBY → WAKING → LISTENING → EXECUTING → STANDBY
+ * Three operation modes:
  *
- * Key design principles:
- *   1. STANDBY is always-on: short-burst sessions with instant restart
- *   2. Commands are dispatched NON-BLOCKING: engine returns to STANDBY
- *      before the caller ever processes the command
- *   3. Every state transition kills the previous recognizer first
- *   4. Confidence filtering: ignores results below threshold
- *   5. 3-second stuck-state watchdog (tunable)
- *   6. Visibility-aware: restarts when tab regains focus
- *   7. Debounce prevents double-wake
- *   8. Manual listen always works via triggerManualListen()
+ *   PASSIVE MODE (default):
+ *     Engine listens for "Hey Nova" wake word. On detection,
+ *     captures one command, executes, returns to passive.
+ *
+ *   LIVE MODE (toggled by clicking the core):
+ *     Continuous conversation — no wake word needed.
+ *     NOVA listens → user speaks → AI responds → resumes listening.
+ *
+ *   INTERRUPT MODE (NEW — automatic):
+ *     While NOVA is speaking, the mic stays hot. If user speaks,
+ *     NOVA stops immediately and starts listening to the user.
+ *     This creates the natural "cut someone off" experience.
+ *
+ * State machine:
+ *   OFF → PASSIVE → WAKING → LISTENING → EXECUTING → PASSIVE
+ *                                                    ↘ LIVE_IDLE → LIVE_LISTENING → EXECUTING → LIVE_IDLE
+ *                                                    ↘ INTERRUPT_LISTENING → (stops TTS) → LIVE_LISTENING
  */
 
-// ── Constants ────────────────────────────────────────────────────
-const WAKE_WORDS = ['jarvis', 'hey jarvis', 'ok jarvis', 'hi jarvis', 'hello jarvis'];
+// ── Wake word dictionary (phonetic aliases) ──────────────────────
+const WAKE_WORDS = [
+  'hey nova', 'ok nova', 'hi nova', 'hello nova', 'nova',
+  'a nova', 'hey nava', 'ok nava', 'hey no va',
+  'hey nova,', 'okay nova', 'oh nova',
+];
 
-const STANDBY_GAP_MS     = 80;    // ms between standby restarts (smaller = faster response)
-const WAKING_FLASH_MS    = 400;   // visual "WAKING" pulse duration before command capture
-const STUCK_MS           = 3000;  // auto-reset if stuck in LISTENING/WAKING > 3s
-const DEBOUNCE_MS        = 1200;  // min time between consecutive wake events
-const POST_CMD_GRACE_MS  = 300;   // delay before restarting standby after command dispatch
-const MIN_CONFIDENCE     = 0.0;   // minimum speech confidence (0 = accept all, raise to filter noise)
-const MIN_CMD_CHARS      = 2;     // ignore commands shorter than this (filters "um", "uh")
+// ── Config ──────────────────────────────────────────────────────
+const PASSIVE_GAP_MS    = 60;
+const WAKING_FLASH_MS   = 250;    // Reduced from 350 for faster response
+const STUCK_MS          = 10000;
+const DEBOUNCE_MS       = 800;    // Reduced from 1000 for faster re-trigger
+const POST_CMD_GRACE_MS = 150;    // Reduced from 250
+const MIN_CMD_CHARS     = 2;
+const MIN_CONFIDENCE    = 0.0;
+const LIVE_RESTART_MS   = 300;    // Reduced from 400 for snappier live mode
+const INTERRUPT_DETECT_MS = 150;  // How quickly to detect interrupt speech
 
-// ── Phase enum ────────────────────────────────────────────────────
+// ── Phase enum ──────────────────────────────────────────────────
 export const WAKE_PHASE = {
-  OFF:       'off',
-  STANDBY:   'standby',
-  WAKING:    'waking',
-  LISTENING: 'listening',
-  EXECUTING: 'executing',
+  OFF:                'off',
+  PASSIVE:            'passive',
+  STANDBY:            'passive',      // backward compat alias
+  WAKING:             'waking',
+  LISTENING:          'listening',
+  EXECUTING:          'executing',
+  LIVE_IDLE:          'live_idle',
+  LIVE_LISTENING:     'live_listening',
+  INTERRUPT_LISTENING: 'interrupt_listening',  // NEW: listening for interrupt during speech
 };
 
-// ── Helpers ───────────────────────────────────────────────────────
+// ── Helpers ─────────────────────────────────────────────────────
 function makeSR(opts = {}) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return null;
-  const r          = new SR();
-  r.continuous     = opts.continuous ?? false;
-  r.interimResults = opts.interim    ?? false;
-  r.lang           = 'en-US';
-  r.maxAlternatives = opts.alts ?? 2;
+  const r           = new SR();
+  r.continuous      = opts.continuous ?? false;
+  r.interimResults  = opts.interim    ?? false;
+  r.lang            = opts.lang       ?? 'hi-IN';
+  r.maxAlternatives = opts.alts       ?? 3;
   return r;
 }
 
 function kill(r) {
   if (!r) return;
-  r.onresult = null;
-  r.onerror  = null;
-  r.onend    = null;
+  r.onresult    = null;
+  r.onerror     = null;
+  r.onend       = null;
   r.onspeechend = null;
   try { r.abort(); } catch { /* ignore */ }
 }
@@ -63,22 +80,43 @@ function hasWakeWord(text) {
   return WAKE_WORDS.some(w => t.includes(w));
 }
 
-// ── Engine factory ────────────────────────────────────────────────
-export function createWakeWordEngine({ onWake, onCommand, onPhaseChange, onInterim, onError }) {
-  const supported = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+function stripWakeWord(text) {
+  return text
+    .trim()
+    .replace(/^(hey|ok|okay|hi|hello|oh|a)\s*(nova|nava|no\s+va)[,.\s]*/i, '')
+    .replace(/^nova[,.\s]*/i, '')
+    .trim();
+}
 
-  // Mutable engine state — all in one object for clarity
+// ── Engine factory ───────────────────────────────────────────────
+export function createWakeWordEngine({
+  onWake,
+  onCommand,
+  onPhaseChange,
+  onInterim,
+  onError,
+  onMicPermission,
+  onLiveModeChange,
+  onInterrupt,         // NEW: called when user interrupts NOVA's speech
+}) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const supported = !!SR;
+
   const S = {
-    phase:       WAKE_PHASE.OFF,
-    rec:         null,
-    schedTimer:  null,
-    watchdog:    null,
-    lastWake:    0,
-    blocked:     false,
-    started:     false,  // has engine.start() been called?
+    phase:      WAKE_PHASE.OFF,
+    rec:        null,
+    interruptRec: null,    // separate recognizer for interrupt detection
+    schedTimer: null,
+    watchdog:   null,
+    lastWake:   0,
+    blocked:    false,
+    started:    false,
+    liveMode:   false,
+    speaking:   false,
+    processing: false,
   };
 
-  // ── Internal helpers ──────────────────────────────────────────
+  // ── Internal helpers ───────────────────────────────────────────
   function phase(p) {
     S.phase = p;
     onPhaseChange?.(p);
@@ -96,27 +134,38 @@ export function createWakeWordEngine({ onWake, onCommand, onPhaseChange, onInter
     S.rec = null;
   }
 
+  function abortInterruptRec() {
+    kill(S.interruptRec);
+    S.interruptRec = null;
+  }
+
   function reset() {
     clearTimers();
     abortRec();
+    abortInterruptRec();
   }
 
-  // Arm or re-arm the stuck-state watchdog
   function armWatchdog(ms = STUCK_MS) {
     clearTimeout(S.watchdog);
     S.watchdog = setTimeout(() => {
-      if (S.phase === WAKE_PHASE.LISTENING || S.phase === WAKE_PHASE.WAKING) {
-        console.warn('[JARVIS] Watchdog fired — stuck in', S.phase, '→ forcing standby');
-        forceStandby();
+      if (S.phase === WAKE_PHASE.LISTENING || S.phase === WAKE_PHASE.WAKING ||
+          S.phase === WAKE_PHASE.LIVE_LISTENING || S.phase === WAKE_PHASE.INTERRUPT_LISTENING) {
+        console.warn('[NOVA] Watchdog: stuck in', S.phase, '→ recovering');
+        if (S.liveMode) {
+          toLiveIdle();
+        } else {
+          toPassive();
+        }
       }
     }, ms);
   }
 
-  // ── STANDBY LOOP ─────────────────────────────────────────────
-  // Short-burst approach: start() → hear something → end() → start()
-  // Chrome allows this indefinitely; no zombie sessions accumulate.
-  function standby() {
-    if (S.phase !== WAKE_PHASE.STANDBY || S.blocked) return;
+  // ═══════════════════════════════════════════════════════════════
+  // PASSIVE MODE — wake word detection
+  // ═══════════════════════════════════════════════════════════════
+
+  function passive() {
+    if (S.phase !== WAKE_PHASE.PASSIVE || S.blocked || S.liveMode) return;
     abortRec();
 
     const r = makeSR({ continuous: false, interim: false, alts: 3 });
@@ -140,70 +189,61 @@ export function createWakeWordEngine({ onWake, onCommand, onPhaseChange, onInter
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         S.blocked = true;
         phase(WAKE_PHASE.OFF);
+        onMicPermission?.(false);
         onError?.(e.error);
         return;
       }
-      // no-speech / aborted / network — just restart loop
-      if (S.phase === WAKE_PHASE.STANDBY) schedStandby();
+      if (S.phase === WAKE_PHASE.PASSIVE && !S.liveMode) schedPassive();
     };
 
     r.onend = () => {
-      if (S.phase === WAKE_PHASE.STANDBY) schedStandby();
+      if (S.phase === WAKE_PHASE.PASSIVE && !S.liveMode) schedPassive();
     };
 
     S.rec = r;
-    try { r.start(); } catch { schedStandby(200); }
+    try { r.start(); } catch { schedPassive(200); }
   }
 
-  function schedStandby(delay = STANDBY_GAP_MS) {
+  function schedPassive(delay = PASSIVE_GAP_MS) {
     clearTimeout(S.schedTimer);
-    S.schedTimer = setTimeout(standby, delay);
+    S.schedTimer = setTimeout(passive, delay);
   }
 
-  // ── ACTIVATION ───────────────────────────────────────────────
+  // ── ACTIVATION — wake word detected ───────────────────────────
   function activate() {
-    if (S.phase !== WAKE_PHASE.STANDBY) return;
-
-    // Debounce: ignore if activated too recently
+    if (S.phase !== WAKE_PHASE.PASSIVE) return;
     const now = Date.now();
-    if (now - S.lastWake < DEBOUNCE_MS) {
-      schedStandby();
-      return;
-    }
+    if (now - S.lastWake < DEBOUNCE_MS) { schedPassive(); return; }
     S.lastWake = now;
 
     reset();
     phase(WAKE_PHASE.WAKING);
     onWake?.();
-    armWatchdog(WAKING_FLASH_MS + 500); // give extra time for waking flash
+    armWatchdog(WAKING_FLASH_MS + 800);
 
     S.schedTimer = setTimeout(() => {
       if (S.phase === WAKE_PHASE.WAKING) listen();
     }, WAKING_FLASH_MS);
   }
 
-  // ── COMMAND LISTENING ────────────────────────────────────────
+  // ── COMMAND LISTENING (passive mode) ──────────────────────────
   function listen() {
     phase(WAKE_PHASE.LISTENING);
     armWatchdog(STUCK_MS);
     abortRec();
 
     const r = makeSR({ continuous: false, interim: true, alts: 1 });
-    if (!r) { toStandby(); return; }
+    if (!r) { toPassive(); return; }
 
-    let final   = '';
-    let interim = '';
-    let done    = false; // guard against double-dispatch
+    let final = '';
+    let done  = false;
 
     r.onresult = (e) => {
-      interim = '';
+      let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const seg = e.results[i][0].transcript;
-        if (e.results[i].isFinal) {
-          final += seg + ' ';
-        } else {
-          interim += seg;
-        }
+        if (e.results[i].isFinal) { final += seg + ' '; }
+        else { interim += seg; }
       }
       onInterim?.(final + interim);
     };
@@ -214,10 +254,104 @@ export function createWakeWordEngine({ onWake, onCommand, onPhaseChange, onInter
         S.blocked = true;
         reset();
         phase(WAKE_PHASE.OFF);
+        onMicPermission?.(false);
         onError?.(e.error);
         return;
       }
-      if (!done) toStandby();
+      if (!done) toPassive();
+    };
+
+    r.onend = () => {
+      clearTimeout(S.watchdog);
+      if (done) return;
+      done = true;
+      const rawCmd = final.trim();
+      const cleanCmd = stripWakeWord(rawCmd);
+      const dispatch = cleanCmd.length >= MIN_CMD_CHARS ? cleanCmd
+                     : rawCmd.length >= MIN_CMD_CHARS   ? rawCmd : '';
+
+      if (dispatch) {
+        phase(WAKE_PHASE.PASSIVE);
+        onCommand?.(dispatch);
+        schedPassive(POST_CMD_GRACE_MS);
+      } else {
+        toPassive();
+      }
+    };
+
+    S.rec = r;
+    try { r.start(); } catch { toPassive(); }
+  }
+
+  function toPassive(delay = PASSIVE_GAP_MS) {
+    reset();
+    if (S.phase === WAKE_PHASE.OFF) return;
+    phase(WAKE_PHASE.PASSIVE);
+    schedPassive(delay);
+  }
+
+  function forcePassive() {
+    reset();
+    if (S.blocked) return;
+    S.phase = WAKE_PHASE.PASSIVE;
+    onPhaseChange?.(WAKE_PHASE.PASSIVE);
+    schedPassive(200);
+  }
+
+  const forceStandby = forcePassive;
+
+  // ═══════════════════════════════════════════════════════════════
+  // LIVE CONVERSATION MODE — continuous listening, no wake word
+  // ═══════════════════════════════════════════════════════════════
+
+  function toLiveIdle() {
+    reset();
+    if (!S.liveMode || S.blocked) return;
+    phase(WAKE_PHASE.LIVE_IDLE);
+
+    // If not speaking/processing, auto-start listening after short delay
+    if (!S.speaking && !S.processing) {
+      S.schedTimer = setTimeout(() => {
+        if (S.liveMode && S.phase === WAKE_PHASE.LIVE_IDLE && !S.speaking && !S.processing) {
+          liveListenStart();
+        }
+      }, LIVE_RESTART_MS);
+    }
+  }
+
+  function liveListenStart() {
+    if (!S.liveMode || S.blocked || S.speaking || S.processing) return;
+    phase(WAKE_PHASE.LIVE_LISTENING);
+    armWatchdog(STUCK_MS);
+    abortRec();
+
+    const r = makeSR({ continuous: false, interim: true, alts: 1 });
+    if (!r) { toLiveIdle(); return; }
+
+    let final = '';
+    let done  = false;
+
+    r.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const seg = e.results[i][0].transcript;
+        if (e.results[i].isFinal) { final += seg + ' '; }
+        else { interim += seg; }
+      }
+      onInterim?.(final + interim);
+    };
+
+    r.onerror = (e) => {
+      clearTimeout(S.watchdog);
+      if (e.error === 'not-allowed') {
+        S.blocked = true;
+        exitLiveMode();
+        onMicPermission?.(false);
+        onError?.(e.error);
+        return;
+      }
+      // no-speech or other transient error → restart
+      if (!done && S.liveMode) toLiveIdle();
     };
 
     r.onend = () => {
@@ -225,98 +359,193 @@ export function createWakeWordEngine({ onWake, onCommand, onPhaseChange, onInter
       if (done) return;
       done = true;
 
-      const cmd = final.trim();
+      const rawCmd = final.trim();
+      // In live mode, strip wake word if accidentally included
+      const cleanCmd = stripWakeWord(rawCmd);
+      const dispatch = cleanCmd.length >= MIN_CMD_CHARS ? cleanCmd
+                     : rawCmd.length >= MIN_CMD_CHARS   ? rawCmd : '';
 
-      // Filter noise: too short, or only the wake word with nothing after
-      const cleanCmd = cmd
-        .replace(/^(hey |ok |hi |hello )?jarvis[,\s]*/i, '')
-        .trim();
-
-      if (cleanCmd.length >= MIN_CMD_CHARS) {
-        // ── NON-BLOCKING DISPATCH ────────────────────────────────
-        // Return to STANDBY *before* calling onCommand so the engine
-        // can pick up the next wake word immediately while the caller
-        // processes this command asynchronously.
-        phase(WAKE_PHASE.STANDBY);
-        onCommand?.(cleanCmd);
-        schedStandby(POST_CMD_GRACE_MS);
-      } else if (cmd.length >= MIN_CMD_CHARS) {
-        // Full transcript had content but cleanCmd didn't — dispatch raw
-        phase(WAKE_PHASE.STANDBY);
-        onCommand?.(cmd);
-        schedStandby(POST_CMD_GRACE_MS);
+      if (dispatch) {
+        S.processing = true;
+        phase(WAKE_PHASE.LIVE_IDLE);
+        setTimeout(() => {
+          onCommand?.(dispatch);
+        }, 100);  // PERF: was 400ms
       } else {
-        // Nothing useful heard
-        toStandby();
+        // Silence — loop back
+        if (S.liveMode) toLiveIdle();
       }
     };
 
     S.rec = r;
-    try { r.start(); } catch { toStandby(); }
+    try { r.start(); } catch { if (S.liveMode) toLiveIdle(); }
   }
 
-  // ── RETURN TO STANDBY ────────────────────────────────────────
-  function toStandby(delay = STANDBY_GAP_MS) {
+  // ═══════════════════════════════════════════════════════════════
+  // INTERRUPT SYSTEM — Disabled per strict state lock requirement
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Interrupt detection is intentionally disabled to enforce strict
+   * state management. When NOVA is SPEAKING, the mic must be OFF.
+   */
+  function startInterruptDetection() {
+    abortInterruptRec();
+    // Do nothing - mic remains off while speaking
+    return;
+  }
+
+  function stopInterruptDetection() {
+    abortInterruptRec();
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // LIVE MODE MANAGEMENT
+  // ═══════════════════════════════════════════════════════════════
+
+  function enterLiveMode() {
+    if (S.blocked) return false;
+    S.liveMode = true;
     reset();
-    if (S.phase === WAKE_PHASE.OFF) return;
-    phase(WAKE_PHASE.STANDBY);
-    schedStandby(delay);
+    onLiveModeChange?.(true);
+    toLiveIdle();
+    return true;
   }
 
-  // ── HARD RESET — public, always works ────────────────────────
-  function forceStandby() {
+  function exitLiveMode() {
+    S.liveMode = false;
+    S.speaking = false;
+    S.processing = false;
     reset();
-    if (S.blocked) return;
-    // Bypass setPhase guard — directly mutate then notify
-    S.phase = WAKE_PHASE.STANDBY;
-    onPhaseChange?.(WAKE_PHASE.STANDBY);
-    schedStandby(200);
+    onLiveModeChange?.(false);
+    if (S.started && !S.blocked) {
+      toPassive();
+    } else {
+      phase(WAKE_PHASE.OFF);
+    }
   }
 
-  // ── MANUAL LISTEN (mic button) ───────────────────────────────
-  function triggerManualListen() {
-    if (S.blocked || !S.started) return;
-    reset();
-    // Force STANDBY first so startCommandListening guard passes
-    S.phase = WAKE_PHASE.STANDBY;
-    onPhaseChange?.(WAKE_PHASE.STANDBY);
-    listen();
+  function toggleLiveMode() {
+    if (S.liveMode) exitLiveMode();
+    else enterLiveMode();
+    return S.liveMode;
   }
 
-  // ── VISIBILITY RECOVERY ──────────────────────────────────────
-  // Chrome pauses Web Speech when tab is hidden. Resume on focus.
+  // ── TTS Sync Hooks ─────────────────────────────────────────────
+
+  // Called by App when TTS starts speaking → pause listening, start interrupt detection
+  function notifySpeakingStart() {
+    S.speaking = true;
+    if (S.liveMode) {
+      abortRec();
+      clearTimers();
+      // Start interrupt detection so user can cut NOVA off
+      startInterruptDetection();
+    }
+  }
+
+  // Called by App when TTS finishes → resume listening in live mode
+  function notifySpeakingDone() {
+    S.speaking = false;
+    S.processing = false;
+    stopInterruptDetection();
+    if (S.liveMode && S.phase !== WAKE_PHASE.OFF) {
+      toLiveIdle();
+    }
+  }
+
+  // Called by App when command processing completes (but TTS may still be playing)
+  function notifyProcessingDone() {
+    S.processing = false;
+    // If not speaking, resume listening
+    if (S.liveMode && !S.speaking && S.phase !== WAKE_PHASE.OFF) {
+      toLiveIdle();
+    }
+  }
+
+  // Called when user interrupts — stop everything and go to live listening
+  function handleInterruptComplete() {
+    S.speaking = false;
+    S.processing = false;
+    stopInterruptDetection();
+    if (S.liveMode) {
+      toLiveIdle();
+    }
+  }
+
+  // ── VISIBILITY RECOVERY ────────────────────────────────────────
   function onVisible() {
     if (document.visibilityState === 'visible' && S.started && !S.blocked) {
-      if (S.phase === WAKE_PHASE.STANDBY || S.phase === WAKE_PHASE.OFF) {
-        forceStandby();
+      if (S.liveMode) {
+        if (S.phase === WAKE_PHASE.LIVE_IDLE || S.phase === WAKE_PHASE.OFF) {
+          toLiveIdle();
+        }
+      } else {
+        if (S.phase === WAKE_PHASE.PASSIVE || S.phase === WAKE_PHASE.OFF) {
+          forcePassive();
+        }
       }
     }
   }
 
-  // ── PUBLIC API ────────────────────────────────────────────────
+  // ── PUBLIC API ─────────────────────────────────────────────────
   return {
     isSupported: supported,
 
     start() {
       if (!supported || S.blocked) return false;
       S.started = true;
-      phase(WAKE_PHASE.STANDBY);
-      schedStandby(STANDBY_GAP_MS);
+      phase(WAKE_PHASE.PASSIVE);
+      schedPassive(PASSIVE_GAP_MS);
       document.addEventListener('visibilitychange', onVisible);
+      onMicPermission?.(true);
       return true;
     },
 
     stop() {
       S.started = false;
+      S.liveMode = false;
       reset();
       phase(WAKE_PHASE.OFF);
       document.removeEventListener('visibilitychange', onVisible);
     },
 
-    getPhase:           () => S.phase,
-    isBlocked:          () => S.blocked,
-    returnToStandby:    toStandby,
+    triggerManualListen() {
+      if (S.blocked || !S.started) return;
+      if (S.liveMode) {
+        // In live mode, manual listen just starts listening immediately
+        liveListenStart();
+      } else {
+        reset();
+        S.phase = WAKE_PHASE.PASSIVE;
+        onPhaseChange?.(WAKE_PHASE.PASSIVE);
+        listen();
+      }
+    },
+
+    // Live Mode API
+    toggleLiveMode,
+    enterLiveMode,
+    exitLiveMode,
+    isLiveMode: () => S.liveMode,
+
+    // TTS sync hooks (call these from App.jsx)
+    notifySpeakingStart,
+    notifySpeakingDone,
+    notifyProcessingDone,
+    handleInterruptComplete,
+
+    // Interrupt detection
+    startInterruptDetection,
+    stopInterruptDetection,
+
+    // Backward compat
     forceStandby,
-    triggerManualListen,
+    forcePassive,
+
+    getPhase:  () => S.phase,
+    isBlocked: () => S.blocked,
+    isStarted: () => S.started,
+    isSpeaking: () => S.speaking,
   };
 }

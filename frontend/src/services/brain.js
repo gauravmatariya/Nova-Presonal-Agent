@@ -1,17 +1,33 @@
 /**
- * JARVIS Brain Service — Frontend Client
- * ────────────────────────────────────────
- * Sends messages to the backend brain.
- * Falls back gracefully to the local reply engine if backend is down.
+ * NOVA Brain Service v3 — Streaming + Interrupt-Aware
+ * ────────────────────────────────────────────────────────────────────
+ * Supports two modes:
+ *   1. askBrain()       — classic full-response (fallback)
+ *   2. askBrainStream() — SSE streaming, sentence-by-sentence
  *
- * To connect a real AI: start the backend and change brain.provider
- * in jarvis.config.json from "local" to "ollama", "openai", etc.
+ * The streaming path lets the frontend start TTS on the FIRST
+ * sentence while the backend is still generating the rest.
+ * AbortController support enables instant cancellation on interrupt.
+ *
+ * Features:
+ *   - Streaming chat with SSE (Server-Sent Events)
+ *   - Cancelable requests via AbortController
+ *   - Emotion / context / suggestion intelligence passthrough
+ *   - Graceful fallback to classic endpoint
  */
 
-const BACKEND = 'http://localhost:8000';
+const BACKEND = 'http://127.0.0.1:8000';
 let _available = null;
 let _availableCheckedAt = 0;
-const CACHE_MS = 10_000; // re-check backend every 10s
+const CACHE_MS = 5_000;  // Fast reconnection — check every 5s
+
+// ── Last response intelligence data (accessible to UI) ───────────
+let _lastEmotion = null;
+let _lastContext = null;
+let _lastSuggestion = null;
+
+// ── Active stream abort controller ──────────────────────────────
+let _activeAbort = null;
 
 /**
  * Check if backend brain is available (with caching).
@@ -22,7 +38,7 @@ async function isBrainAvailable() {
     return _available;
   }
   try {
-    const res = await fetch(`${BACKEND}/`, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(`${BACKEND}/`, { signal: AbortSignal.timeout(1000) });
     _available = res.ok;
   } catch {
     _available = false;
@@ -32,7 +48,132 @@ async function isBrainAvailable() {
 }
 
 /**
- * Ask the brain a question.
+ * Abort any in-flight brain request (streaming or classic).
+ * Called when user interrupts NOVA while she's speaking/thinking.
+ */
+export function abortBrainRequest() {
+  if (_activeAbort) {
+    _activeAbort.abort();
+    _activeAbort = null;
+    console.log('[NOVA Brain] Request aborted (user interrupt)');
+  }
+}
+
+/**
+ * Streaming chat via SSE — sentence-by-sentence delivery.
+ *
+ * @param {string} message         - User's message
+ * @param {object} callbacks       - Event handlers
+ * @param {function} callbacks.onSentence  - (text, index, total) => void
+ * @param {function} callbacks.onEmotion   - (emotionData) => void
+ * @param {function} callbacks.onContext   - (contextData) => void
+ * @param {function} callbacks.onActions   - (actionsArray) => void
+ * @param {function} callbacks.onDone      - (fullText) => void
+ * @param {function} callbacks.onError     - (errorMessage) => void
+ * @param {string} sessionId       - Session ID for memory context
+ * @returns {Promise<boolean>}     - true if stream completed, false if fallback needed
+ */
+export async function askBrainStream(message, callbacks = {}, sessionId = 'default') {
+  const available = await isBrainAvailable();
+  if (!available) return false;
+
+  // Abort any previous in-flight request
+  abortBrainRequest();
+
+  const abort = new AbortController();
+  _activeAbort = abort;
+
+  try {
+    const res = await fetch(`${BACKEND}/api/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, session_id: sessionId }),
+      signal: abort.signal,
+    });
+
+    if (!res.ok) {
+      // Non-200 — fallback to classic
+      console.warn(`[NOVA Brain] Stream endpoint ${res.status}, falling back`);
+      return false;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+
+      // Parse SSE lines
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || ''; // keep incomplete line
+
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const jsonStr = line.slice(6).trim();
+        if (!jsonStr) continue;
+
+        try {
+          const event = JSON.parse(jsonStr);
+
+          switch (event.type) {
+            case 'sentence':
+              callbacks.onSentence?.(event.text, event.index, event.total);
+              break;
+
+            case 'emotion':
+              _lastEmotion = event.emotion;
+              callbacks.onEmotion?.(event.emotion);
+              break;
+
+            case 'context':
+              _lastContext = event.context;
+              _lastSuggestion = event.context?.suggestion || null;
+              callbacks.onContext?.(event.context);
+              break;
+
+            case 'actions':
+              callbacks.onActions?.(event.actions);
+              if (event.actions?.length > 0) {
+                console.log('[NOVA] AI executed actions:', event.actions);
+              }
+              break;
+
+            case 'done':
+              callbacks.onDone?.(event.full_text);
+              break;
+
+            case 'error':
+              console.warn('[NOVA Brain] Stream error:', event.message);
+              callbacks.onError?.(event.message);
+              return false;
+          }
+        } catch (parseErr) {
+          // Ignore JSON parse errors on partial data
+        }
+      }
+    }
+
+    _activeAbort = null;
+    return true;
+
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      console.log('[NOVA Brain] Stream aborted (interrupt)');
+      return true; // intentional abort, not an error
+    }
+    console.warn('[NOVA Brain] Stream failed:', err.message);
+    _activeAbort = null;
+    return false;
+  }
+}
+
+/**
+ * Classic (non-streaming) chat — full response in one request.
+ * Used as fallback when streaming is unavailable.
  *
  * @param {string} message       - User's message
  * @param {string} sessionId     - Session ID for memory context
@@ -40,21 +181,72 @@ async function isBrainAvailable() {
  */
 export async function askBrain(message, sessionId = 'default') {
   const available = await isBrainAvailable();
-  if (!available) return null; // caller uses local fallback
+  if (!available) return null;
 
+  // Abort any previous request
+  abortBrainRequest();
+
+  // Try up to 2 times with a short delay between retries
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      await new Promise(r => setTimeout(r, 500));
+      console.log('[NOVA Brain] Retrying classic request...');
+    }
+
+    const abort = new AbortController();
+    _activeAbort = abort;
+
+    try {
+      const res = await fetch(`${BACKEND}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, session_id: sessionId }),
+        signal: abort.signal,
+      });
+
+      if (!res.ok) continue;
+
+      const data = await res.json();
+
+      // Store intelligence data for UI access
+      if (data.emotion) {
+        _lastEmotion = data.emotion;
+      }
+      if (data.context) {
+        _lastContext = data.context;
+        _lastSuggestion = data.context.suggestion || null;
+      }
+
+      // If the AI executed actions, log them
+      if (data.actions && data.actions.length > 0) {
+        console.log('[NOVA] AI executed actions:', data.actions);
+      }
+
+      _activeAbort = null;
+      return data.reply || null;
+    } catch (err) {
+      if (err.name === 'AbortError') return null;
+      console.warn(`[NOVA Brain] Classic attempt ${attempt + 1} failed:`, err.message);
+      continue;
+    }
+  }
+
+  _activeAbort = null;
+  return null;
+}
+
+/**
+ * Get the smart greeting from backend (personalized, time-aware).
+ * Falls back to a local greeting if backend is unavailable.
+ */
+export async function getSmartGreeting() {
   try {
-    const res = await fetch(`${BACKEND}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, session_id: sessionId }),
-      signal: AbortSignal.timeout(15_000),
+    const res = await fetch(`${BACKEND}/api/intelligence/greeting`, {
+      signal: AbortSignal.timeout(3000),
     });
-
-    if (res.status === 501) return null; // Local brain → use frontend engine
     if (!res.ok) return null;
-
     const data = await res.json();
-    return data.reply || null;
+    return data.greeting || null;
   } catch {
     return null;
   }
@@ -82,7 +274,33 @@ export async function clearMemory(sessionId = 'default') {
       method: 'DELETE',
       signal: AbortSignal.timeout(3000),
     });
+    // Reset local intelligence state
+    _lastEmotion = null;
+    _lastContext = null;
+    _lastSuggestion = null;
   } catch {
     // Silently ignore — memory will clear on next backend restart anyway
   }
+}
+
+/**
+ * Access last detected emotion from chat response.
+ * @returns {{ detected: string, confidence: number, response_style: string } | null}
+ */
+export function getLastEmotion() { return _lastEmotion; }
+
+/**
+ * Access last context summary from chat response.
+ * @returns {{ message_count: number, topic: string, suggestion: string } | null}
+ */
+export function getLastContext() { return _lastContext; }
+
+/**
+ * Access last proactive suggestion (if any).
+ * @returns {string|null}
+ */
+export function getLastSuggestion() {
+  const s = _lastSuggestion;
+  _lastSuggestion = null; // consume once
+  return s;
 }

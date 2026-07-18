@@ -1,5 +1,5 @@
 """
-JARVIS AI Browser Agent
+NOVA AI Browser Agent
 ═══════════════════════════════════════════════════════════════════
 Modular agent that opens AI tools and auto-submits prompts.
 
@@ -37,7 +37,7 @@ import tempfile
 import subprocess
 import urllib.parse
 
-logger = logging.getLogger("jarvis.agents.browser")
+logger = logging.getLogger("nova.agents.browser")
 
 
 # ── Tool Configurations ──────────────────────────────────────────
@@ -243,7 +243,7 @@ async def _run_jxa(jxa_script: str, timeout: int = 12) -> str:
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode='w', suffix='.js', delete=False, prefix='jarvis_jxa_'
+            mode='w', suffix='.js', delete=False, prefix='nova_jxa_'
         ) as f:
             f.write(jxa_script)
             tmp_path = f.name

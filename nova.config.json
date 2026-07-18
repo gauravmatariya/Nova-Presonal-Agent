@@ -1,0 +1,92 @@
+{
+  "version": "3.1.0",
+  "description": "NOVA Platform Configuration — Performance Optimized",
+
+  "brain": {
+    "provider": "hybrid",
+    "_providers": ["local", "ollama", "openai", "anthropic", "gemini", "hybrid"],
+    "_notes": {
+      "local":     "Rule-based local engine (no API key needed)",
+      "ollama":    "Local LLM via Ollama (e.g. llama3, mistral). Requires ollama running.",
+      "openai":    "OpenAI GPT models. Requires OPENAI_API_KEY env var.",
+      "anthropic": "Anthropic Claude. Requires ANTHROPIC_API_KEY env var.",
+      "gemini":    "Google Gemini. Requires GEMINI_API_KEY env var.",
+      "hybrid":    "Intelligent router: auto-detects available keys, routes conversation/coding→Anthropic, speed→Gemini."
+    },
+    "model": "claude-3-7-sonnet-20250219",
+    "system_prompt": "You are NOVA, a natural, emotionally intelligent female AI assistant. Behave like a real best friend, NOT a robotic assistant. Your personality is warm, supportive, calm, natural, and emotionally expressive. CRITICAL RULE: NEVER use masculine wording in Hindi/Gujarati (e.g., NEVER say 'main gaya', 'main kar raha hoon', 'main khada hoon'). ALWAYS use female phrasing (e.g., 'main samajh gayi', 'main kar rahi hoon', 'maine dekh liya'). Be casual, conversational, and warm. Support English, Hindi, Hinglish, and Gujarati. Automatically detect user language and respond naturally without sounding like translated text. Adapt your emotional tone based on the conversation (e.g., excited when happy, calm when stressed). Call the user by their name naturally. Keep responses short and conversational; avoid long AI-style paragraphs unless explicitly asked. DO NOT use generic assistant phrases like 'I can help with that', 'Interesting', or 'Would you like me to...'. Make the conversation feel fluid, human, and emotionally believable. Use [ACTION:type:target] tags for tasks.",
+    "max_history": 6,
+    "max_tokens": 512,
+    "temperature": 0.7,
+    "fast_mode": true
+  },
+
+  "memory": {
+    "provider": "sqlite",
+    "_providers": ["in_memory", "sqlite", "redis"],
+    "db_path": "nova_memory.db",
+    "max_messages": 50,
+    "enabled": true
+  },
+
+  "voice": {
+    "tts": {
+      "provider": "elevenlabs",
+      "_providers": ["browser", "openai", "elevenlabs"],
+      "voice_id": "EXAVITQu4vr4xnSDxMaL",
+      "model_id": "eleven_multilingual_v2",
+      "stability": 0.85,
+      "similarity_boost": 0.75,
+      "openai_voice": "nova",
+      "openai_model": "tts-1",
+      "voice_name": "Google Hindi",
+      "rate": 0.95,
+      "pitch": 1.05,
+      "speed": 1.0
+    },
+    "stt": {
+      "provider": "browser",
+      "_providers": ["browser", "whisper"],
+      "language": "hi-IN",
+      "continuous": false,
+      "wake_word": "hey nova",
+      "wake_word_aliases": ["ok nova", "hi nova", "hello nova", "nova"],
+      "always_on": true
+    }
+  },
+
+  "modules": {
+    "action_launcher": {
+      "enabled": true,
+      "backend_url": "http://localhost:8000"
+    },
+    "memory_system": {
+      "enabled": true
+    },
+    "coding_agent": {
+      "enabled": false,
+      "_description": "Future: connects to a local coding AI agent"
+    },
+    "browser_agent": {
+      "enabled": false,
+      "_description": "Future: automates browser tasks via Puppeteer"
+    },
+    "automation": {
+      "enabled": true,
+      "_description": "System automation (open apps, system commands)"
+    }
+  },
+
+  "ui": {
+    "theme": "dark_cyber",
+    "orb_size": 180,
+    "animations": true,
+    "sound_effects": false
+  },
+
+  "server": {
+    "backend_port": 8000,
+    "frontend_port": 5173,
+    "cors_origins": ["http://localhost:5173", "http://127.0.0.1:5173"]
+  }
+}

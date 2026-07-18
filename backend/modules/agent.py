@@ -1,5 +1,5 @@
 """
-JARVIS Universal Action Agent
+NOVA Universal Action Agent
 ═════════════════════════════════════════════════════════════════
 Handles dynamic app discovery, universal URL parsing, and
 multi-step task execution. No hardcoded app lists needed —
@@ -19,7 +19,7 @@ import subprocess
 from difflib import SequenceMatcher
 from typing import Optional
 
-logger = logging.getLogger("jarvis.agent")
+logger = logging.getLogger("nova.agent")
 
 # ── Installed app cache ──────────────────────────────────────────
 _app_cache: list[str] = []

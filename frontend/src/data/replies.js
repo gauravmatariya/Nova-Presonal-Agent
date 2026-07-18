@@ -1,5 +1,5 @@
 /**
- * JARVIS Smart Reply Engine v3.0
+ * NOVA Smart Reply Engine v3.0
  * ─────────────────────────────────────────────────────────────────
  * Intent matching rules:
  *   - Use ^ anchors or very specific patterns — never bare word matches
@@ -42,8 +42,8 @@ const INTENTS = [
     category: 'identity',
     match: /^(who are you|what are you|your name|introduce yourself|what can you do|what do you do)\??$/i,
     replies: [
-      () => `I'm JARVIS — your personal AI assistant running locally on your Mac.\n\nHere's what I can do:\n• Open any app: "open Chrome", "open VS Code", "open Spotify"\n• Open websites: "open Gmail", "open GitHub", "open Netflix"\n• AI tools: "open ChatGPT and ask how to reverse a linked list"\n• Search: "search YouTube for lo-fi beats"\n• Multi-step: "open YouTube and search AI news"\n\nWhat would you like to try?`,
-      () => `I'm JARVIS. I run locally on your machine — no cloud needed for most things.\n\nTry asking me to open an app, control AI tools, or search the web. Type "help" for a full list.`,
+      () => `I'm NOVA — your autonomous AI agent. I don't just answer questions — I think, plan, and execute.\n\nHere's what I can do:\n• 🚀 Launch apps: "open Chrome", "open VS Code"\n• 🌐 Open websites: "open Gmail", "open GitHub"\n• 🤖 AI orchestration: "open ChatGPT and ask how to reverse a linked list"\n• 🔍 Smart search: "search YouTube for lo-fi beats"\n• 🔗 Multi-step tasks: "open YouTube and search AI news"\n• 📋 Plan & execute: "create a project plan for AI agent"\n• 🌐 Multilingual: English, Hindi, Gujarati, Marathi\n\nJust tell me what you need — I'll figure out the rest.`,
+      () => `I'm NOVA — an autonomous AI agent, not just a chatbot. Give me a goal, and I'll break it down, plan the steps, and execute.\n\nI can launch apps, search the web, orchestrate AI tools, and handle complex workflows — all on my own. Type "help" for examples.`,
     ]
   },
 
@@ -75,7 +75,7 @@ const INTENTS = [
     category: 'goodbye',
     match: /^(bye|goodbye|see you|later|exit|quit|shut down|cya|ttyl|good night|night)[\s!.]*$/i,
     replies: [
-      () => `Goodbye. JARVIS standing by whenever you need me.`,
+      () => `Goodbye. NOVA standing by whenever you need me.`,
       () => `Signing off. Stay productive — I'll be here when you're back.`,
       () => `Later. Systems will remain on standby.`,
     ]
@@ -107,8 +107,8 @@ const INTENTS = [
   // ── System status — only when explicitly asking ───────────────
   {
     category: 'system_status',
-    // Must be asking about system/JARVIS status specifically
-    match: /^(system status|run (a )?diagnostic|check (system|cpu|memory|ram)|how('s| is) (the )?(system|cpu|memory|performance)|jarvis status)\??$/i,
+    // Must be asking about system/NOVA status specifically
+    match: /^(system status|run (a )?diagnostic|check (system|cpu|memory|ram)|how('s| is) (the )?(system|cpu|memory|performance)|nova status)\??$/i,
     replies: [
       () => `Running a diagnostic. The System Status panel on the right shows live CPU, RAM, GPU, and network metrics updated every 2 seconds.\n\nAll core modules reporting healthy.`,
       () => `System check complete. Live metrics are in the right panel. CPU and RAM are within normal operating range.`,
@@ -164,25 +164,51 @@ const INTENTS = [
     category: 'help',
     match: /^(help|commands|what can you do|options|capabilities|features)\??$/i,
     replies: [
-      () => `Here's what JARVIS can do:\n\n🚀 **Launch apps**: "open Chrome", "open Terminal", "open Spotify"\n\n🌐 **Open websites**: "open Gmail", "open Netflix", "open Dribbble"\n\n🤖 **AI tools**: "open ChatGPT and ask how to fix this bug"\n   "ask Claude to generate a REST API"\n   "use Gemini to explain recursion"\n\n🔍 **Search**: "search YouTube for lo-fi beats"\n   "search Google for Python tutorials"\n\n🔗 **Multi-step**: "open YouTube and search AI news"\n   "open Amazon and search iPhone 16"\n\n💬 **Conversation**: just talk — I'll help or search.\n\nWhat would you like to try?`,
+      () => `Here's what NOVA can do:\n\n🚀 **Launch apps**: "open Chrome", "open Terminal", "open Spotify"\n\n🌐 **Open websites**: "open Gmail", "open Netflix", "open Dribbble"\n\n🤖 **AI orchestration**: "open ChatGPT and ask how to fix this bug"\n   "ask Claude to generate a REST API"\n   "use Gemini to explain recursion"\n\n🔍 **Smart search**: "search YouTube for lo-fi beats"\n   "search Google for Python tutorials"\n\n🔗 **Multi-step workflows**: "open YouTube and search AI news"\n   "open Amazon and search iPhone 16"\n\n📋 **Autonomous planning**: "create a project plan for X"\n   Just give me a goal — I'll plan and execute.\n\n💬 **Conversation**: just talk naturally in any language.\n\n🌐 **Multilingual**: English, Hindi, Gujarati, Marathi + mixed!\n\nWhat would you like to try?`,
     ]
   },
 
-  // ── Fallback ─────────────────────────────────────────────────
+  // ── Fallback — Natural conversational responses ─────────────
   {
     category: 'fallback',
     match: /.*/,
     replies: [
       (text) => {
         const t = text.trim();
-        if (t.length < 4) return `Could you say a bit more? I want to make sure I understand what you need.`;
+        if (t.length < 4) return `Hmm, could you say a bit more? I want to make sure I understand you properly. 😊`;
         // If it looks like an action command that slipped through, be helpful
         if (/^(open|search|find|ask|use)\s/i.test(t)) {
-          return `I think you're trying to open or search something. Let me try — say it again or rephrase it.\n\nExample: "open ChatGPT and ask ${t.replace(/^(open|search|find|ask|use)\s+/i, '')}"`;
+          return `Let me help with that! Try saying it like: "open Chrome", "search Google for ${t.replace(/^(open|search|find|ask|use)\s+/i, '').trim()}", or say "help" to see everything I can do.`;
         }
-        return `I heard you. My local knowledge covers productivity, coding, and system operations.\n\nWant me to search this for you? Say: "search Google for ${t}"`;
+        // Detect Hindi/Hinglish input — respond naturally
+        if (/[\u0900-\u097F]/.test(t) || /\b(kya|kaise|mera|tum|aap|mujhe|hai|hoon|karo|bolo|batao)\b/i.test(t)) {
+          const hindiReplies = [
+            `Haan, main sun rahi hoon! 😊 Bataiye aapko kya chahiye? Main apps open kar sakti hoon, search kar sakti hoon, ya koi bhi kaam kar sakti hoon.`,
+            `Bilkul! Main yahin hoon aapke liye. Kya karna hai? 😊`,
+            `Main samajh gayi! Bataiye kaise help karun? Apps, search, ya kuch aur?`,
+            `Haan bolo! Main ready hoon. Aapke liye kya karun? 😊`,
+          ];
+          return hindiReplies[Math.floor(Math.random() * hindiReplies.length)];
+        }
+        // Detect Gujarati input — respond naturally
+        if (/[\u0A80-\u0AFF]/.test(t) || /\b(kem|shu|tame|che|chhe|madad|karo)\b/i.test(t)) {
+          const gujReplies = [
+            `Haa, hu samaju chu! 😊 Tame shu karvanu chho? Mane batavo!`,
+            `Bilkul! Hu tari madad kari shaku chu. Shu joie? 😊`,
+            `Hu ahiya chu! Tame mane kaho, hu kari nakhish. 😊`,
+          ];
+          return gujReplies[Math.floor(Math.random() * gujReplies.length)];
+        }
+        // Natural English conversational responses — warm, friendly, no system state exposed
+        const replies = [
+          `I hear you! Tell me more about what you need and I'll figure it out. 😊`,
+          `Hmm, that's interesting! Could you tell me a bit more so I can help you better?`,
+          `Got it! What would you like me to do? I'm all ears. 😊`,
+          `I'm here for you! What's on your mind? Ask me anything or give me a task.`,
+          `Sure thing! Let me know how I can help — I'm ready to go. 😊`,
+        ];
+        return replies[Math.floor(Math.random() * replies.length)];
       },
-      () => `Not sure I caught that exactly. You can ask me to open apps, search the web, or use AI tools. Type "help" to see all commands.`,
     ]
   }
 ];
@@ -190,7 +216,7 @@ const INTENTS = [
 export function getReply(text) {
   // Safety guard: if this is an action command, don't match any intent here
   if (isActionCommand(text)) {
-    return `I'll try to handle that — if nothing happened, rephrase or say "help" for command examples.`;
+    return `On it! Let me try to handle that for you. If you need help, just say "help" for examples. 😊`;
   }
   for (const intent of INTENTS) {
     if (intent.match.test(text)) {
@@ -198,14 +224,14 @@ export function getReply(text) {
       return replyFn(text);
     }
   }
-  return `I'm listening. Try: "open ChatGPT and ask [anything]", "open [app name]", or "search Google for [topic]". Say "help" for the full list.`;
+  return `I'm here! What would you like to do? Just ask me anything or tell me what to open, search, or work on. 😊`;
 }
 
 export const QUICK_COMMANDS = [
-  { label: '👋 Hey',              cmd: 'Hey' },
-  { label: '🤖 Ask ChatGPT',      cmd: 'Open ChatGPT and ask how to reverse a linked list' },
+  { label: '👋 Hey NOVA',          cmd: 'Hey NOVA, how are you doing today?' },
+  { label: '💭 Tell me something', cmd: 'Tell me something interesting I probably don\'t know' },
   { label: '🚀 Open Chrome',      cmd: 'Open Chrome' },
   { label: '🔍 Search',           cmd: 'Search Google for AI news' },
-  { label: '📡 Status',           cmd: 'System status' },
-  { label: '❓ Help',             cmd: 'Help' },
+  { label: '🧠 Who are you?',     cmd: 'Who are you?' },
+  { label: '❓ Help',             cmd: 'What can you do?' },
 ];

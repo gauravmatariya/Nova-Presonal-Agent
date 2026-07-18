@@ -1,0 +1,247 @@
+{
+  "birth_date": {
+    "key": "birth_date",
+    "value": "12 August 2006",
+    "data_type": "general",
+    "source": "ai",
+    "updated_at": "2026-05-03T03:06:48.247353+00:00"
+  },
+  "city": {
+    "key": "city",
+    "value": "Surendranagar, Gujarat",
+    "data_type": "general",
+    "source": "ai",
+    "updated_at": "2026-05-03T03:07:09.054565+00:00"
+  },
+  "common_tasks_0": {
+    "key": "common_tasks_0",
+    "value": "Opening development environments",
+    "data_type": "common_tasks",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.609364+00:00"
+  },
+  "common_tasks_1": {
+    "key": "common_tasks_1",
+    "value": "Searching for code documentation",
+    "data_type": "common_tasks",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.621296+00:00"
+  },
+  "common_tasks_2": {
+    "key": "common_tasks_2",
+    "value": "Checking server logs",
+    "data_type": "common_tasks",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.633515+00:00"
+  },
+  "developer": {
+    "key": "developer",
+    "value": "Gaurav Patel is my developer/creator",
+    "data_type": "general",
+    "source": "ai",
+    "updated_at": "2026-05-03T03:07:56.839946+00:00"
+  },
+  "favorite_food": {
+    "key": "favorite_food",
+    "value": "pizza",
+    "data_type": "general",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.422646+00:00"
+  },
+  "favorite_tools_0": {
+    "key": "favorite_tools_0",
+    "value": "VS Code",
+    "data_type": "favorite_tools",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.644378+00:00"
+  },
+  "favorite_tools_1": {
+    "key": "favorite_tools_1",
+    "value": "Chrome",
+    "data_type": "favorite_tools",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.655487+00:00"
+  },
+  "favorite_tools_2": {
+    "key": "favorite_tools_2",
+    "value": "Spotify",
+    "data_type": "favorite_tools",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.667417+00:00"
+  },
+  "favorite_tools_3": {
+    "key": "favorite_tools_3",
+    "value": "Terminal",
+    "data_type": "favorite_tools",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.680322+00:00"
+  },
+  "goals_0": {
+    "key": "goals_0",
+    "value": "Build a billion-dollar AI startup",
+    "data_type": "goals",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.435374+00:00"
+  },
+  "goals_1": {
+    "key": "goals_1",
+    "value": "Stay focused and highly productive",
+    "data_type": "goals",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.447080+00:00"
+  },
+  "language": {
+    "key": "language",
+    "value": "Hinglish, Gujarati, English",
+    "data_type": "preference",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.340689+00:00"
+  },
+  "milestones_0": {
+    "key": "milestones_0",
+    "value": "Successfully launched first beta of the eCommerce App",
+    "data_type": "milestones",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.547978+00:00"
+  },
+  "name": {
+    "key": "name",
+    "value": "Gaurav Patel",
+    "data_type": "identity",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.329147+00:00"
+  },
+  "nova_personality": {
+    "key": "nova_personality",
+    "value": "Warm, intelligent, multilingual AI assistant",
+    "data_type": "system",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.409576+00:00"
+  },
+  "nova_progress_0": {
+    "key": "nova_progress_0",
+    "value": "Installed Premium Personality, Memory, and Emotion Engine",
+    "data_type": "nova_progress",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.585094+00:00"
+  },
+  "nova_progress_1": {
+    "key": "nova_progress_1",
+    "value": "Enabled Multilingual Gujarati/Hinglish Mode",
+    "data_type": "nova_progress",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.597024+00:00"
+  },
+  "nova_progress_2": {
+    "key": "nova_progress_2",
+    "value": "Advanced Personality Integration Active",
+    "data_type": "general",
+    "source": "ai",
+    "updated_at": "2026-05-03T03:18:32.437772+00:00"
+  },
+  "os": {
+    "key": "os",
+    "value": "Windows PC",
+    "data_type": "system",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.351223+00:00"
+  },
+  "preferences_0": {
+    "key": "preferences_0",
+    "value": "Prefers concise answers",
+    "data_type": "preferences",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.458824+00:00"
+  },
+  "preferences_1": {
+    "key": "preferences_1",
+    "value": "Uses macOS",
+    "data_type": "preferences",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.469353+00:00"
+  },
+  "preferences_2": {
+    "key": "preferences_2",
+    "value": "Likes dark mode and cyber aesthetics",
+    "data_type": "preferences",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.480296+00:00"
+  },
+  "preferences_3": {
+    "key": "preferences_3",
+    "value": "Prefers conversational Hinglish and Gujarati by default",
+    "data_type": "preferences",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.490422+00:00"
+  },
+  "projects_0": {
+    "key": "projects_0",
+    "value": "NOVA Upgrade V2",
+    "data_type": "projects",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.501492+00:00"
+  },
+  "projects_1": {
+    "key": "projects_1",
+    "value": "Ecommerce App Deployment",
+    "data_type": "projects",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.512872+00:00"
+  },
+  "startup_plans_0": {
+    "key": "startup_plans_0",
+    "value": "Scaling the eCommerce app to 10k users",
+    "data_type": "startup_plans",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.559895+00:00"
+  },
+  "startup_plans_1": {
+    "key": "startup_plans_1",
+    "value": "Integrating AI-driven recommendations",
+    "data_type": "startup_plans",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.573096+00:00"
+  },
+  "struggles_0": {
+    "key": "struggles_0",
+    "value": "Occasionally gets burnt out from heavy workloads",
+    "data_type": "struggles",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.524491+00:00"
+  },
+  "struggles_1": {
+    "key": "struggles_1",
+    "value": "Can get distracted by new shiny ideas",
+    "data_type": "struggles",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.536034+00:00"
+  },
+  "user_goals": {
+    "key": "user_goals",
+    "value": "Build a billion-dollar AI startup, stay productive",
+    "data_type": "goals",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.362990+00:00"
+  },
+  "user_projects": {
+    "key": "user_projects",
+    "value": "NOVA AI Assistant, Ecommerce App",
+    "data_type": "projects",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.376555+00:00"
+  },
+  "user_style": {
+    "key": "user_style",
+    "value": "Prefers concise answers, dark mode, cyber aesthetics",
+    "data_type": "preference",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.398921+00:00"
+  },
+  "user_tools": {
+    "key": "user_tools",
+    "value": "VS Code, Chrome, Spotify, Terminal",
+    "data_type": "preference",
+    "source": "migrated",
+    "updated_at": "2026-05-02T19:02:41.387902+00:00"
+  }
+}

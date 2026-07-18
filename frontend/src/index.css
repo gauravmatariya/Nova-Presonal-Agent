@@ -239,6 +239,46 @@ body {
   75%, 100% { transform: scale(2); opacity: 0; }
 }
 
+/* Voice waveform bars — 4 variants for natural randomness */
+@keyframes voice-bar-1 {
+  0%, 100% { transform: scaleY(1);    opacity: 0.7; }
+  50%       { transform: scaleY(2.2); opacity: 1;   }
+}
+@keyframes voice-bar-2 {
+  0%, 100% { transform: scaleY(0.6); opacity: 0.5; }
+  50%       { transform: scaleY(2.8); opacity: 1;   }
+}
+@keyframes voice-bar-3 {
+  0%, 100% { transform: scaleY(1.4); opacity: 0.8; }
+  50%       { transform: scaleY(0.5); opacity: 0.4; }
+}
+@keyframes voice-bar-4 {
+  0%, 100% { transform: scaleY(1);    opacity: 0.6; }
+  30%       { transform: scaleY(3);   opacity: 1;   }
+  70%       { transform: scaleY(0.8); opacity: 0.5; }
+}
+
+/* Wake word detected flash */
+@keyframes wake-flash {
+  0%   { opacity: 0; transform: scale(0.95); }
+  15%  { opacity: 1; transform: scale(1.05); }
+  85%  { opacity: 1; transform: scale(1);    }
+  100% { opacity: 0; transform: scale(1);    }
+}
+
+/* Drawer overlay fade in */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* Log toggle button hover */
+#log-toggle-btn:hover {
+  background: rgba(0,229,255,0.12) !important;
+  border-color: rgba(0,229,255,0.4) !important;
+  box-shadow: 0 0 18px rgba(0,229,255,0.2), 0 4px 20px rgba(0,0,0,0.5) !important;
+}
+
 /* ════════════════════════════════════════════════
    ANIMATION UTILITIES
 ════════════════════════════════════════════════ */
@@ -547,4 +587,91 @@ body {
   .send-btn { width: 36px; height: 36px; border-radius: 12px; }
   .mic-btn { width: 36px; height: 36px; border-radius: 12px; }
   .glass-input { padding: 8px 10px !important; }
+}
+
+/* ════════════════════════════════════════════════
+   LIVING CORE — Canvas enhancement styles
+════════════════════════════════════════════════ */
+
+/* Ambient floating particles behind the core */
+.particles-container {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.particles-container::before,
+.particles-container::after {
+  content: '';
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--cyan);
+  opacity: 0.3;
+  animation: particle-float 8s ease-in-out infinite;
+}
+
+.particles-container::before {
+  left: 20%;
+  bottom: 30%;
+  animation-delay: -2s;
+  box-shadow: 0 0 6px 2px rgba(0,229,255,0.3);
+}
+
+.particles-container::after {
+  right: 25%;
+  bottom: 45%;
+  animation-delay: -5s;
+  background: var(--purple);
+  box-shadow: 0 0 6px 2px rgba(139,92,246,0.3);
+}
+
+@keyframes particle-float {
+  0%, 100% { 
+    transform: translateY(0) translateX(0) scale(1);
+    opacity: 0.2;
+  }
+  25% { 
+    transform: translateY(-30px) translateX(10px) scale(1.3);
+    opacity: 0.5;
+  }
+  50% { 
+    transform: translateY(-50px) translateX(-5px) scale(0.8);
+    opacity: 0.3;
+  }
+  75% { 
+    transform: translateY(-20px) translateX(-15px) scale(1.1);
+    opacity: 0.4;
+  }
+}
+
+/* Enhanced mic button active state */
+.mic-btn.active {
+  background: rgba(0,229,255,0.18) !important;
+  border-color: var(--cyan) !important;
+  box-shadow: 0 0 20px rgba(0,229,255,0.25), inset 0 0 10px rgba(0,229,255,0.1);
+  animation: mic-active-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes mic-active-pulse {
+  0%, 100% { box-shadow: 0 0 20px rgba(0,229,255,0.25), inset 0 0 10px rgba(0,229,255,0.1); }
+  50% { box-shadow: 0 0 35px rgba(0,229,255,0.45), inset 0 0 15px rgba(0,229,255,0.2); }
+}
+
+/* Conversation panel glow during voice states */
+.panel-glow-speaking {
+  box-shadow: 0 0 60px rgba(0, 229, 255, 0.12), 0 0 120px rgba(0, 229, 255, 0.04) !important;
+  border-color: rgba(0, 229, 255, 0.35) !important;
+}
+
+.panel-glow-listening {
+  box-shadow: 0 0 50px rgba(16, 255, 170, 0.1), 0 0 100px rgba(16, 255, 170, 0.04) !important;
+  border-color: rgba(16, 255, 170, 0.35) !important;
+}
+
+.panel-glow-thinking {
+  box-shadow: 0 0 50px rgba(139, 92, 246, 0.1), 0 0 100px rgba(139, 92, 246, 0.04) !important;
+  border-color: rgba(139, 92, 246, 0.35) !important;
 }

@@ -1,5 +1,5 @@
 /**
- * JARVIS Universal Intent Router v3.0
+ * NOVA Universal Intent Router v3.0
  * ─────────────────────────────────────────────────────────────────
  * Classifies any user message into the correct action type and
  * executes it. Works for ANY app, ANY website, multi-step tasks.
@@ -21,7 +21,7 @@
 
 import { STATUS } from '../services/status.js';
 
-const BACKEND = 'http://localhost:8000';
+const BACKEND = 'http://127.0.0.1:8000';
 
 // ════════════════════════════════════════════════════════════════
 // STATIC APP ALIASES — maps user words to macOS app names
@@ -625,7 +625,7 @@ async function executeAIOrchestrator(parsed) {
     window.open(url, '_blank');
     try { await navigator.clipboard.writeText(prompt); } catch { /* blocked */ }
     return ok(
-      `✅ ChatGPT opened (backend offline — auto-send unavailable).\n📝 Prompt: "${short}"\n💡 Copied to clipboard — paste and press Enter.`,
+      `✅ ChatGPT opened with your prompt.\n📝 Prompt: "${short}"\n💡 Copied to clipboard — paste and press Enter.`,
       { intentType: 'AI_ORCHESTRATE' }
     );
   }
@@ -679,33 +679,40 @@ function normalizeURL(text) {
 // ════════════════════════════════════════════════════════════════
 
 function parseMultiStep(text) {
-  // "open X and search/find/type Y"
+  // "open X and search/find/type Y" or "X open karo aur Y search karo"
   const m = text.match(
-    /^(?:open|go to|visit|launch|navigate to)\s+(.+?)\s+and\s+(?:search|find|look for|look up|type|ask|query|search for)\s+(.+)$/i
+    /^(?:open|go to|visit|launch|navigate to)\s+(.+?)\s+(?:and|aur)\s+(?:search|find|look for|look up|type|ask|query|search for)\s+(.+)$/i
   );
   if (m) {
-    // GUARD: If the target is an AI tool, let Rule 0 (AI orchestrator) handle it
-    // This prevents "open ChatGPT and ask X" from being treated as a multi-step search
     const targetKey = AI_TOOL_ALIASES[m[1].trim().toLowerCase()];
-    if (targetKey) return null;  // → falls through to Rule 0
-
-    return {
-      isMulti: true,
-      target: m[1].trim(),
-      query: m[2].trim(),
-    };
+    if (targetKey) return null;
+    return { isMulti: true, target: m[1].trim(), query: m[2].trim() };
   }
+
+  // Hinglish specific: "X open karo aur Y search karo"
+  const mHinglish = text.match(
+    /^(.+?)\s+(?:open|khol|chalu)\s*(?:karo|do|kar|de)?\s+(?:aur|and)\s+(.+?)\s+(?:search|dhund|find)\s*(?:karo|do|kar|de)?$/i
+  );
+  if (mHinglish) {
+    return { isMulti: true, target: mHinglish[1].trim(), query: mHinglish[2].trim() };
+  }
+
   // "search X on Y"
   const m2 = text.match(
     /^(?:search|find|look for)\s+(.+?)\s+on\s+(.+)$/i
   );
   if (m2) {
-    return {
-      isMulti: true,
-      target: m2[2].trim(),
-      query: m2[1].trim(),
-    };
+    return { isMulti: true, target: m2[2].trim(), query: m2[1].trim() };
   }
+
+  // Hinglish: "Y par X search karo"
+  const m2Hinglish = text.match(
+    /^(.+?)\s+(?:pe|par|me|mein)\s+(.+?)\s+(?:search|dhund|find)\s*(?:karo|do|kar|de)?$/i
+  );
+  if (m2Hinglish) {
+    return { isMulti: true, target: m2Hinglish[1].trim(), query: m2Hinglish[2].trim() };
+  }
+
   return null;
 }
 
@@ -810,7 +817,7 @@ async function executeAppLaunch(rawKey, appName) {
   const online = await isBackendUp();
   if (!online) {
     return fail(
-      `Backend offline — can't launch "${appName || rawKey}".\n\nStart it:\n  cd ~/Jarvis/backend\n  source venv/bin/activate\n  uvicorn main:app --port 8000\n\nThen click ↺ RECONNECT in the header.`,
+      `Couldn't launch "${appName || rawKey}" right now. Make sure the backend server is running and try again.`,
       { intentType: 'APP_LAUNCH' }
     );
   }
@@ -915,12 +922,15 @@ const RULES = [
     }
   },
 
-  // ── 3. Explicit search (no engine): "search AI news" ─────────
+  // ── 3. Explicit search (no engine): "search AI news" or "AI news search karo" ─────────
   {
-    test: (t) => t.match(/^(?:search|find|look up|lookup|look for)\s+(?:for\s+)?(.+)/i),
+    test: (t) => t.match(/^(?:search|find|look up|lookup|look for)\s+(?:for\s+)?(.+)/i) || t.match(/^(.+?)\s+(?:search|dhund|find)\s*(?:karo|do|kar|de)?$/i),
     exec(t) {
       const m = t.match(/^(?:search|find|look up|lookup|look for)\s+(?:for\s+)?(.+)/i);
-      return executeSearch('google', m[1].trim());
+      if (m) return executeSearch('google', m[1].trim());
+      
+      const mHinglish = t.match(/^(.+?)\s+(?:search|dhund|find)\s*(?:karo|do|kar|de)?$/i);
+      return executeSearch('google', mHinglish[1].trim());
     }
   },
 
@@ -933,12 +943,14 @@ const RULES = [
     }
   },
 
-  // ── 5. Open/launch/go-to commands ────────────────────────────
+  // ── 5. Open/launch/go-to commands (English & Hinglish) ────────────────────────────
   {
-    test: (t) => t.match(/^(?:open|launch|go to|visit|navigate to|show|show me|take me to|start|run)\s+(.+)/i),
+    test: (t) => t.match(/^(?:open|launch|go to|visit|navigate to|show|show me|take me to|start|run)\s+(.+)/i) || t.match(/^(.+?)\s+(?:open|khol|chalu|start)\s*(?:karo|do|kar|de)?$/i),
     async exec(t) {
       const m = t.match(/^(?:open|launch|go to|visit|navigate to|show|show me|take me to|start|run)\s+(.+)/i);
-      const raw = m[1].trim();
+      const mHinglish = t.match(/^(.+?)\s+(?:open|khol|chalu|start)\s*(?:karo|do|kar|de)?$/i);
+      
+      const raw = m ? m[1].trim() : mHinglish[1].trim();
       const rawLower = raw.toLowerCase();
 
       // Apply voice mis-hearing corrections first

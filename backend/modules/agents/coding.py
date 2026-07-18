@@ -1,5 +1,5 @@
 """
-JARVIS Coding Agent — Stub
+NOVA Coding Agent — Stub
 ══════════════════════════
 Future: connects to a local or remote coding AI agent.
 
@@ -10,16 +10,16 @@ Planned capabilities:
   - Running shell commands safely
   - Reading/writing project files
 
-To activate: set "modules.coding_agent.enabled": true in jarvis.config.json
+To activate: set "modules.coding_agent.enabled": true in nova.config.json
 and install the required dependencies.
 """
 
 import logging
-logger = logging.getLogger("jarvis.agents.coding")
+logger = logging.getLogger("nova.agents.coding")
 
 
 class CodingAgent:
-    """Stub for the JARVIS coding agent."""
+    """Stub for the NOVA coding agent."""
 
     def __init__(self, config: dict = None):
         self.config = config or {}
@@ -43,7 +43,7 @@ class CodingAgent:
         if not self.enabled:
             return {
                 "success": False,
-                "result": "Coding agent is not yet enabled. Set modules.coding_agent.enabled=true in jarvis.config.json.",
+                "result": "Coding agent is not yet enabled. Set modules.coding_agent.enabled=true in nova.config.json.",
                 "code": None
             }
 

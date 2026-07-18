@@ -1,125 +1,357 @@
 /**
- * JARVIS Voice Service — Pluggable TTS/STT
- * ─────────────────────────────────────────
- * Currently uses the browser's Web Speech API.
- * Future providers: ElevenLabs, OpenAI TTS, macOS `say` command.
+ * NOVA Voice Service v5 — Perfect Voice System
+ * ═══════════════════════════════════════════════════════════════
  *
- * To add a new TTS provider:
- *   1. Create a class below implementing { speak(text): Promise<void>, stop(): void }
- *   2. Register it in PROVIDERS
- *   3. Update jarvis.config.json voice.tts.provider
+ * Architecture:
+ *   1. Primary: ElevenLabs via backend /api/tts endpoint
+ *   2. Fallback: Browser SpeechSynthesis (if backend fails)
+ *
+ * Rules:
+ *   - ONLY speaks full sentences (no streaming/chunking)
+ *   - Single audio output at a time
+ *   - Clean state: IDLE → SPEAKING → IDLE
+ *   - Debug logs at every stage
  */
 
-// ── Browser TTS (default) ─────────────────────────────────────────
+const BACKEND = 'http://127.0.0.1:8000';
 
-class BrowserTTS {
+// ── Text cleaner — strip markdown/emoji noise before speaking ─────
+function cleanForSpeech(text) {
+  return text
+    .split('\n')
+    .filter(l => {
+      const s = l.trim();
+      return s &&
+        !s.startsWith('http') &&
+        !s.startsWith('📋') &&
+        !s.startsWith('💡') &&
+        !s.startsWith('🔗');
+    })
+    .join(' ')
+    // Remove emoji
+    .replace(/[\u{1F600}-\u{1F64F}]/gu, '')
+    .replace(/[\u{1F300}-\u{1F5FF}]/gu, '')
+    .replace(/[\u{1F680}-\u{1F6FF}]/gu, '')
+    .replace(/[\u{1F1E0}-\u{1F1FF}]/gu, '')
+    .replace(/[\u{2600}-\u{26FF}]/gu, '')
+    .replace(/[\u{2700}-\u{27BF}]/gu, '')
+    // Remove markdown formatting
+    .replace(/\*\*/g, '').replace(/[#*_`~]/g, '')
+    // Remove action tags like [ACTION:...]
+    .replace(/\[ACTION:[^\]]*\]/g, '')
+    // Normalize whitespace
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+class NovaTTS {
   constructor(config = {}) {
-    this.voiceName = config.voice_name || 'Samantha';
-    this.rate = config.rate || 1.0;
-    this.pitch = config.pitch || 1.0;
-    this._onStart = null;
-    this._onEnd = null;
+    this.voice = config.openai_voice || config.voice_name || 'nova';
+    this.model = config.openai_model || 'tts-1-hd';
+    this.speed = parseFloat(config.speed) || 1.0;
+    this._stopped = false;
+    this._audioCtx = null;
+    this._source   = null;
+    this._ampTimer = null;
+    this._analyser = null;
+    this._currentAbort = null;
+    this._isSpeaking = false;
   }
 
-  onStart(fn) { this._onStart = fn; return this; }
-  onEnd(fn)   { this._onEnd = fn;   return this; }
+  get isSpeaking() {
+    return this._isSpeaking;
+  }
 
-  speak(text) {
+  /**
+   * Speak a complete text response.
+   * This is the ONLY entry point for producing speech.
+   * Caller must call stop() BEFORE calling speak() if needed.
+   */
+  async speak(text, { onStart, onEnd, onAmplitude } = {}) {
+    // Fresh state for this speech attempt
+    this._stopped = false;
+
+    const cleanText = cleanForSpeech(text).slice(0, 800);  // Match backend TTS limit
+    if (!cleanText) {
+      console.log('[NOVA TTS] Empty text after cleaning, skipping');
+      onEnd?.();
+      return;
+    }
+
+    console.log('[NOVA TTS] Speaking:', cleanText.slice(0, 80) + (cleanText.length > 80 ? '...' : ''));
+
+    // Try backend TTS first, then fallback to browser
+    const backendOk = await this._speakViaBackend(cleanText, { onStart, onEnd, onAmplitude });
+    if (!backendOk && !this._stopped) {
+      console.log('[NOVA TTS] Backend failed, using browser fallback');
+      await this._speakViaBrowser(cleanText, { onStart, onEnd, onAmplitude });
+    }
+  }
+
+  /**
+   * Try speaking via backend /api/tts (ElevenLabs/OpenAI).
+   * Returns true if successful, false if failed.
+   */
+  async _speakViaBackend(cleanText, { onStart, onEnd, onAmplitude } = {}) {
+    try {
+      const controller = new AbortController();
+      this._currentAbort = controller;
+
+      console.log('[NOVA TTS] Fetching audio from backend...');
+      const res = await fetch(`${BACKEND}/api/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: cleanText,
+          voice: this.voice,
+          model: this.model,
+          speed: this.speed,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => 'unknown');
+        console.warn('[NOVA TTS] Backend error:', res.status, errText);
+        return false; // signal fallback
+      }
+
+      if (this._stopped) { onEnd?.(); return true; }
+
+      const arrayBuffer = await res.arrayBuffer();
+      if (this._stopped) { onEnd?.(); return true; }
+
+      console.log('[NOVA TTS] Audio received from backend:', (arrayBuffer.byteLength / 1024).toFixed(1), 'KB');
+
+      // ── Decode + play with Web Audio API ─────────────────────
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      this._audioCtx = new AudioContext();
+
+      const audioBuffer = await this._audioCtx.decodeAudioData(arrayBuffer);
+      console.log('[NOVA TTS] Audio decoded, duration:', audioBuffer.duration.toFixed(2) + 's');
+
+      if (this._stopped) { this._audioCtx.close(); onEnd?.(); return true; }
+
+      // Analyser for real amplitude data
+      this._analyser = this._audioCtx.createAnalyser();
+      this._analyser.fftSize = 256;
+      this._analyser.smoothingTimeConstant = 0.8;
+      const dataArray = new Uint8Array(this._analyser.frequencyBinCount);
+
+      this._source = this._audioCtx.createBufferSource();
+      this._source.buffer = audioBuffer;
+      this._source.connect(this._analyser);
+      this._analyser.connect(this._audioCtx.destination);
+
+      // Poll amplitude for core animation
+      this._ampTimer = setInterval(() => {
+        if (!this._analyser) return;
+        this._analyser.getByteFrequencyData(dataArray);
+        const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+        const normalized = Math.min(1, avg / 128);
+        onAmplitude?.(normalized);
+      }, 50);
+
+      this._isSpeaking = true;
+      onStart?.();
+      console.log('[NOVA TTS] ▶ Playback started (backend audio)');
+
+      await new Promise((resolve) => {
+        this._source.onended = () => {
+          console.log('[NOVA TTS] ■ Playback complete (backend audio)');
+          clearInterval(this._ampTimer);
+          onAmplitude?.(0);
+          this._audioCtx?.close().catch(() => {});
+          this._audioCtx = null;
+          this._source   = null;
+          this._analyser = null;
+          this._isSpeaking = false;
+          onEnd?.();
+          resolve();
+        };
+        this._source.start(0);
+      });
+
+      return true; // success
+
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        console.log('[NOVA TTS] Speech aborted (user interrupt)');
+        this._isSpeaking = false;
+        onEnd?.();
+        return true; // intentional stop, don't fallback
+      }
+
+      console.warn('[NOVA TTS] Backend speak failed:', err.message);
+      clearInterval(this._ampTimer);
+      onAmplitude?.(0);
+      this._audioCtx?.close().catch(() => {});
+      this._audioCtx = null;
+      this._isSpeaking = false;
+      return false; // signal fallback
+    }
+  }
+
+  /**
+   * Fallback: speak via browser SpeechSynthesis.
+   * Used when backend TTS is unavailable.
+   */
+  async _speakViaBrowser(text, { onStart, onEnd, onAmplitude } = {}) {
+    if (!window.speechSynthesis) {
+      console.warn('[NOVA TTS] No browser speech synthesis available');
+      onEnd?.();
+      return;
+    }
+
+    console.log('[NOVA TTS] Using browser TTS fallback');
+
     return new Promise((resolve) => {
       window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
+      const u = new SpeechSynthesisUtterance(text.slice(0, 500));
+
+      const detectedLang = _detectIndianLang(text);
       const voices = window.speechSynthesis.getVoices();
-      const voice = voices.find(v =>
-        v.name === this.voiceName ||
-        v.name.includes('Samantha') ||
-        v.name.includes('Google UK English Female') ||
-        v.lang === 'en-GB'
-      );
+
+      let voice = null;
+      let rate = 0.95;
+      const pitch = 1.05;
+
+      if (detectedLang === 'hi') {
+        voice = voices.find(v => v.lang === 'hi-IN') ||
+                voices.find(v => v.lang?.startsWith('hi')) ||
+                voices.find(v => v.name.includes('Hindi'));
+        u.lang = 'hi-IN';
+        rate = 0.9;
+      } else if (detectedLang === 'gu') {
+        voice = voices.find(v => v.lang === 'gu-IN') ||
+                voices.find(v => v.lang?.startsWith('gu')) ||
+                voices.find(v => v.name.includes('Gujarati')) ||
+                voices.find(v => v.lang === 'hi-IN');
+        u.lang = 'gu-IN';
+        rate = 0.9;
+      }
+
+      if (!voice) {
+        const PREFERRED = [
+          'Google UK English Female',
+          'Microsoft Zira',
+          'Samantha',
+          'Microsoft Hazel',
+          'Karen', 'Moira', 'Tessa',
+        ];
+        voice = PREFERRED.reduce((found, name) =>
+          found || voices.find(v => v.name.includes(name)), null
+        ) || voices.find(v => v.lang?.startsWith('en') && v.name.toLowerCase().includes('female'))
+          || voices.find(v => v.lang?.startsWith('en'));
+      }
+
       if (voice) u.voice = voice;
-      u.rate  = this.rate;
-      u.pitch = this.pitch;
-      u.onstart = () => this._onStart?.();
-      u.onend   = () => { this._onEnd?.(); resolve(); };
-      u.onerror  = () => { this._onEnd?.(); resolve(); };
+      u.rate  = rate;
+      u.pitch = pitch;
+
+      let ampInterval;
+      u.onstart = () => {
+        console.log('[NOVA TTS] ▶ Playback started (browser TTS)');
+        this._isSpeaking = true;
+        onStart?.();
+        ampInterval = setInterval(() => {
+          onAmplitude?.(0.3 + Math.random() * 0.5);
+        }, 60);
+      };
+
+      const finish = () => {
+        clearInterval(ampInterval);
+        onAmplitude?.(0);
+        this._isSpeaking = false;
+        onEnd?.();
+        resolve();
+      };
+
+      u.onend = () => {
+        console.log('[NOVA TTS] ■ Playback complete (browser TTS)');
+        finish();
+      };
+      u.onerror = (e) => {
+        console.warn('[NOVA TTS] Browser TTS error:', e?.error);
+        finish();
+      };
+
       window.speechSynthesis.speak(u);
     });
   }
 
+  /**
+   * INSTANT STOP — kills all audio, frees resources.
+   * Call this before speak() to cancel previous speech.
+   */
   stop() {
-    window.speechSynthesis.cancel();
-  }
-}
+    this._stopped = true;
+    this._isSpeaking = false;
 
-// ── ElevenLabs TTS (future) ────────────────────────────────────────
-
-class ElevenLabsTTS {
-  constructor(config = {}) {
-    this.apiKey  = config.api_key || '';
-    this.voiceId = config.voice_id || '21m00Tcm4TlvDq8ikWAM'; // Rachel
-    this._onStart = null;
-    this._onEnd = null;
-  }
-
-  onStart(fn) { this._onStart = fn; return this; }
-  onEnd(fn)   { this._onEnd = fn;   return this; }
-
-  // eslint-disable-next-line no-unused-vars -- stub: text will be used when ElevenLabs is implemented
-  async speak(text) {
-    if (!this.apiKey) {
-      console.warn('ElevenLabs: API key not set');
-      return;
+    // Cancel any in-flight TTS fetch
+    if (this._currentAbort) {
+      try { this._currentAbort.abort(); } catch { /* ignore */ }
+      this._currentAbort = null;
     }
-    // TODO: implement ElevenLabs streaming TTS
-    console.warn('ElevenLabs TTS: coming soon');
-  }
 
-  stop() { /* TODO */ }
+    clearInterval(this._ampTimer);
+    this._ampTimer = null;
+
+    if (this._source) {
+      try { this._source.stop(); } catch { /* already stopped */ }
+      this._source = null;
+    }
+
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+
+    this._analyser = null;
+
+    // Also cancel any in-flight browser synthesis
+    window.speechSynthesis?.cancel();
+  }
 }
 
-// ── Browser STT ────────────────────────────────────────────────────
+// ── Language detection for browser TTS voice selection ─────────────
+function _detectIndianLang(text) {
+  if (/[\u0900-\u097F]/.test(text)) return 'hi';
+  if (/[\u0A80-\u0AFF]/.test(text)) return 'gu';
+  const hindiWords = /\b(karo|hai|hoon|karti|kya|kaise|acha|achha|nahi|mein|tum|aap|haan|mujhe|abhi|yeh|woh|aur|lekin|bohot|bahut|rahi|raha)\b/i;
+  if (hindiWords.test(text)) return 'hi';
+  const gujWords = /\b(chhe|chhu|che|shaku|tamara|tamne|kari|joie|badhu|kem|shu|tame|madad|aavi|aave)\b/i;
+  if (gujWords.test(text)) return 'gu';
+  return 'en';
+}
 
+// ── Singleton factory ─────────────────────────────────────────────
+let _instance = null;
+
+export function getNovaTTS(config = {}) {
+  if (!_instance) {
+    _instance = new NovaTTS(config);
+  }
+  return _instance;
+}
+
+export function resetTTS() { _instance = null; }
+export function getTTS(config = {}) { return getNovaTTS(config); }
+
+// ── Browser STT (unchanged) ────────────────────────────────────────
 export class BrowserSTT {
   constructor(config = {}) {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      this.supported = false;
-      return;
-    }
+    if (!SpeechRec) { this.supported = false; return; }
     this.supported = true;
     this._rec = new SpeechRec();
-    this._rec.continuous = config.continuous || false;
+    this._rec.continuous     = config.continuous || false;
     this._rec.interimResults = true;
-    this._rec.lang = config.language || 'en-US';
+    this._rec.lang           = config.language || 'en-IN';
   }
-
-  onResult(fn)  { if (this._rec) this._rec.onresult = fn;  }
-  onEnd(fn)     { if (this._rec) this._rec.onend    = fn;  }
-  onError(fn)   { if (this._rec) this._rec.onerror  = fn;  }
-
+  onResult(fn) { if (this._rec) this._rec.onresult = fn; }
+  onEnd(fn)    { if (this._rec) this._rec.onend    = fn; }
+  onError(fn)  { if (this._rec) this._rec.onerror  = fn; }
   start() { this._rec?.start(); }
   stop()  { this._rec?.stop(); }
-}
-
-// ── Provider Registry ──────────────────────────────────────────────
-
-const TTS_PROVIDERS = {
-  browser:     BrowserTTS,
-  elevenlabs:  ElevenLabsTTS,
-  // openai:   OpenAITTS,   ← add when ready
-  // macos_say: MacOSTTS,   ← add when ready
-};
-
-// ── Singleton TTS instance ─────────────────────────────────────────
-// Config is read from jarvis.config.json at runtime via the backend
-// For now, defaults to browser TTS.
-
-let _tts = null;
-
-export function getTTS(config = {}) {
-  if (!_tts) {
-    const providerName = config.provider || 'browser';
-    const ProviderClass = TTS_PROVIDERS[providerName] || BrowserTTS;
-    _tts = new ProviderClass(config);
-  }
-  return _tts;
 }

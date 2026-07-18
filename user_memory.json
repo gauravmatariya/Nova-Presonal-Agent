@@ -1,0 +1,43 @@
+{
+  "goals": [
+    "Build a billion-dollar AI startup",
+    "Stay focused and highly productive"
+  ],
+  "preferences": [
+    "Prefers concise answers",
+    "Uses macOS",
+    "Likes dark mode and cyber aesthetics",
+    "Prefers conversational Hinglish and Gujarati by default"
+  ],
+  "projects": [
+    "NOVA Upgrade V2",
+    "Ecommerce App Deployment"
+  ],
+  "struggles": [
+    "Occasionally gets burnt out from heavy workloads",
+    "Can get distracted by new shiny ideas"
+  ],
+  "milestones": [
+    "Successfully launched first beta of the eCommerce App"
+  ],
+  "startup_plans": [
+    "Scaling the eCommerce app to 10k users",
+    "Integrating AI-driven recommendations"
+  ],
+  "nova_progress": [
+    "Installed Premium Personality, Memory, and Emotion Engine",
+    "Enabled Multilingual Gujarati/Hinglish Mode"
+  ],
+  "common_tasks": [
+    "Opening development environments",
+    "Searching for code documentation",
+    "Checking server logs"
+  ],
+  "favorite_tools": [
+    "VS Code",
+    "Chrome",
+    "Spotify",
+    "Terminal"
+  ],
+  "auto_learnings": []
+}

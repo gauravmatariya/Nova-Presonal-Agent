@@ -1,11 +1,11 @@
 """
-JARVIS Memory Module — Pluggable Conversation Memory
+NOVA Memory Module — Pluggable Conversation Memory
 ═══════════════════════════════════════════════════════
 
-Stores conversation history per session so JARVIS has context.
+Stores conversation history per session so NOVA has context.
 Providers: in_memory | sqlite | redis
 
-To switch: change "memory.provider" in jarvis.config.json.
+To switch: change "memory.provider" in nova.config.json.
 """
 
 import os
@@ -16,14 +16,14 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Optional
 
 
-logger = logging.getLogger("jarvis.memory")
+logger = logging.getLogger("nova.memory")
 
 # ── Load config ───────────────────────────────────────────────────
-_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../../jarvis.config.json")
+_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../../nova.config.json")
 
 def _load_config() -> dict:
     try:
-        with open(_CONFIG_PATH) as f:
+        with open(_CONFIG_PATH, encoding='utf-8-sig') as f:
             return json.load(f)
     except Exception:
         return {}
@@ -90,12 +90,12 @@ class InMemoryStore(MemoryProvider):
 class SQLiteStore(MemoryProvider):
     """
     Persistent conversation memory using SQLite.
-    Stored at the path configured in jarvis.config.json → memory.db_path.
+    Stored at the path configured in nova.config.json → memory.db_path.
     """
 
     def __init__(self):
         import sqlite3
-        db_path = MEMORY_CONFIG.get("db_path", "jarvis_memory.db")
+        db_path = MEMORY_CONFIG.get("db_path", "nova_memory.db")
         # Resolve relative to backend dir
         backend_dir = os.path.dirname(os.path.dirname(__file__))
         self.db_path = os.path.join(backend_dir, db_path)
@@ -159,7 +159,7 @@ class RedisStore(MemoryProvider):
         self._ttl = 60 * 60 * 24  # 24h TTL per session
 
     def _key(self, session_id: str) -> str:
-        return f"jarvis:memory:{session_id}"
+        return f"nova:memory:{session_id}"
 
     def add(self, session_id: str, role: str, content: str) -> None:
         key = self._key(session_id)

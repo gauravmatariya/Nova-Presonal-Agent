@@ -1,21 +1,27 @@
 """
-JARVIS Backend — Command Engine v3.0
+NOVA Backend — Command Engine v3.0
 ═══════════════════════════════════════════════════════════════════
-A stable, production-quality FastAPI backend for macOS.
+A stable, production-quality FastAPI backend.
 
 Endpoints:
   GET  /health                  → lightweight liveness probe
   GET  /api/status              → full platform status
   GET  /api/metrics             → live CPU/RAM/disk/network
-  GET  /api/system-status       → macOS system info summary
+  GET  /api/system-status       → system info summary
   POST /api/chat                → AI conversation (brain + memory)
-  POST /api/launch-app          → reliable macOS app launcher
+  POST /api/launch-app          → reliable app launcher
   POST /api/search              → open search results in browser
   POST /api/action              → legacy action endpoint (compat)
   GET  /api/memory/{session}    → retrieve conversation history
   DELETE /api/memory/{session}  → clear session memory
+  POST /api/autonomous/execute  → screen-aware autonomous task execution
+  POST /api/autonomous/capture  → capture screenshot
+  POST /api/autonomous/analyze  → capture + AI vision analysis
+  POST /api/autonomous/verify   → quick screen condition check
+  GET  /api/autonomous/status   → screen agent capabilities
+  GET  /api/autonomous/log      → last execution log
 
-Configuration: /Jarvis/jarvis.config.json
+Configuration: nova.config.json
 Logs: structured JSON with request IDs
 """
 
@@ -31,22 +37,93 @@ import psutil
 import socket
 
 from datetime import datetime
+from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional
 
-# ── Module imports ─────────────────────────────────────────────────
+# ── Load .env before anything else ────────────────────────────────
+# Reads backend/.env and injects all keys into os.environ so that
+# OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, etc. are all
+# available to every module (brain.py, memory.py, etc.)
+try:
+    from dotenv import load_dotenv
+    _ENV_PATH = Path(__file__).parent / ".env"
+    if _ENV_PATH.exists():
+        load_dotenv(dotenv_path=_ENV_PATH, override=True)
+        # override=True → .env file wins over system env vars
+        print(f"[NOVA] OK: .env loaded from {_ENV_PATH}")
+    else:
+        print(f"[NOVA] WARN: No .env found at {_ENV_PATH} -- using system env vars only")
+except ImportError:
+    print("[NOVA] WARN: python-dotenv not installed -- run: pip install python-dotenv")
+
+# ── Module imports (isolated — one failing module won't crash the server) ──
 from modules.brain import get_brain, get_brain_info, BRAIN_CONFIG
 from modules.memory import get_memory
-from modules.agent import (
-    smart_open_app,
-    discover_installed_apps,
-    is_url, normalize_url,
-    get_site_search_url,
-    parse_multi_step,
-)
-from modules.agents.browser import get_ai_browser_agent, AI_TOOL_CONFIGS
+from modules.user_memory import get_user_memory
+from modules.action_engine import get_action_engine
+
+try:
+    from modules.intelligence import (
+        get_emotion_detector,
+        get_context_tracker,
+        get_predictive_engine,
+        get_personality_engine,
+        SmartGreeting,
+        PredictiveEngine,
+    )
+    _INTELLIGENCE_AVAILABLE = True
+except Exception as _ie:
+    _INTELLIGENCE_AVAILABLE = False
+    print(f"[NOVA] WARN: Intelligence module failed to load: {_ie}")
+    def get_emotion_detector(): return None
+    def get_context_tracker(): return None
+    def get_predictive_engine(): return None
+    def get_personality_engine(): return None
+    class SmartGreeting:
+        @staticmethod
+        def generate(*a, **kw): return "Hello! 👋"
+    class PredictiveEngine:
+        @staticmethod
+        def get_time_context():
+            from datetime import datetime
+            now = datetime.now()
+            h = now.hour
+            return {
+                "period": "morning" if h < 12 else "afternoon" if h < 17 else "evening",
+                "hour": h,
+                "day_of_week": now.strftime("%A"),
+                "is_weekend": now.strftime("%A") in ("Saturday", "Sunday"),
+                "greeting_prefix": "Good morning" if h < 12 else "Good afternoon" if h < 17 else "Good evening",
+                "suggestion": None,
+                "date_str": now.strftime("%B %d, %Y"),
+            }
+
+try:
+    from modules.agent import (
+        smart_open_app,
+        discover_installed_apps,
+        is_url, normalize_url,
+        get_site_search_url,
+        parse_multi_step,
+    )
+except Exception as _ae:
+    print(f"[NOVA] WARN: Agent module failed to load: {_ae}")
+    def smart_open_app(name): return {"success": False, "app": name, "message": "Agent module unavailable"}
+    def discover_installed_apps(): return []
+    def is_url(s): return '.' in s and ' ' not in s
+    def normalize_url(u): return u if u.startswith('http') else f'https://{u}'
+    def get_site_search_url(site, query): return f'https://www.google.com/search?q={query}+site:{site}'
+    def parse_multi_step(cmd): return None
+
+try:
+    from modules.agents.browser import get_ai_browser_agent, AI_TOOL_CONFIGS
+except Exception as _be:
+    print(f"[NOVA] WARN: Browser agent failed to load: {_be}")
+    def get_ai_browser_agent(): return None
+    AI_TOOL_CONFIGS = {}
 
 # ════════════════════════════════════════════════════════════════
 # LOGGING — structured JSON
@@ -57,24 +134,24 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("nova")
 
 
 # ════════════════════════════════════════════════════════════════
 # CONFIG
 # ════════════════════════════════════════════════════════════════
 
-_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../jarvis.config.json")
+_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../nova.config.json")
 
 def _load_config() -> dict:
     try:
-        with open(_CONFIG_PATH) as f:
+        with open(_CONFIG_PATH, encoding='utf-8-sig') as f:
             return json.load(f)
     except FileNotFoundError:
-        logger.warning(f"jarvis.config.json not found at {_CONFIG_PATH} — using defaults")
+        logger.warning(f"nova.config.json not found at {_CONFIG_PATH} — using defaults")
         return {}
     except json.JSONDecodeError as e:
-        logger.error(f"Invalid JSON in jarvis.config.json: {e}")
+        logger.error(f"Invalid JSON in nova.config.json: {e}")
         return {}
 
 CONFIG       = _load_config()
@@ -170,19 +247,31 @@ MAC_APPS = {
 
 def _try_open_app(app_name: str) -> tuple[bool, str]:
     """
-    Try to open a macOS application by name using `open -a`.
+    Try to open an application cross-platform.
     Returns (success: bool, message: str).
     """
     try:
-        result = subprocess.run(
-            ["open", "-a", app_name],
-            capture_output=True,
-            text=True,
-            timeout=6,
-        )
+        sys_os = platform.system()
+        if sys_os == "Windows":
+            result = subprocess.run(
+                ["cmd", "/c", "start", "", app_name],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+        elif sys_os == "Darwin":
+            result = subprocess.run(
+                ["open", "-a", app_name],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+        else:
+            return False, f"Unsupported OS: {sys_os}"
+            
         if result.returncode == 0:
             return True, app_name
-        stderr = result.stderr.strip()
+        stderr = result.stderr.strip() if result.stderr else "Launch failed"
         return False, stderr
     except subprocess.TimeoutExpired:
         return False, f"Timed out opening {app_name}"
@@ -190,28 +279,183 @@ def _try_open_app(app_name: str) -> tuple[bool, str]:
         return False, str(e)
 
 
+# Windows App Aliases — maps user words → executable names / shell commands
+# Covers English + Hinglish ("chrome kholo" → WIN_APPS["chrome"] → "chrome")
+WIN_APPS = {
+    # ── Browsers ──────────────────────────────────────────────────
+    "chrome":           "chrome",
+    "google chrome":    "chrome",
+    "edge":             "msedge",
+    "microsoft edge":   "msedge",
+    "firefox":          "firefox",
+    "brave":            "brave",
+    "brave browser":    "brave",
+    "opera":            "opera",
+    "opera gx":         "opera",
+    "vivaldi":          "vivaldi",
+
+    # ── Dev Tools ─────────────────────────────────────────────────
+    "terminal":         "wt",
+    "windows terminal": "wt",
+    "cmd":              "cmd",
+    "command prompt":   "cmd",
+    "powershell":       "powershell",
+    "vscode":           "code",
+    "code":             "code",
+    "visual studio code": "code",
+    "vs code":          "code",
+    "visual studio":    "devenv",
+    "cursor":           "cursor",
+    "sublime":          "subl",
+    "sublime text":     "subl",
+    "notepad++":        "notepad++",
+    "git bash":         "git-bash",
+    "postman":          "postman",
+
+    # ── System & Files ────────────────────────────────────────────
+    "explorer":         "explorer",
+    "file explorer":    "explorer",
+    "file manager":     "explorer",
+    "this pc":          "explorer",
+    "settings":         "ms-settings:",
+    "system settings":  "ms-settings:",
+    "system preferences": "ms-settings:",
+    "control panel":    "control",
+    "task manager":     "taskmgr",
+    "device manager":   "devmgmt.msc",
+    "disk management":  "diskmgmt.msc",
+    "registry":         "regedit",
+    "snipping tool":    "snippingtool",
+    "screenshot":       "snippingtool",
+    "screen recorder":  "snippingtool",
+    "clipboard":        "ms-settings:clipboard",
+    "bluetooth":        "ms-settings:bluetooth",
+    "wifi":             "ms-settings:network-wifi",
+    "display":          "ms-settings:display",
+    "sound":            "ms-settings:sound",
+
+    # ── Productivity ──────────────────────────────────────────────
+    "notepad":          "notepad",
+    "calculator":       "calc",
+    "calc":             "calc",
+    "paint":            "mspaint",
+    "wordpad":          "wordpad",
+    "clock":            "ms-clock:",
+    "alarm":            "ms-clock:",
+    "calendar":         "outlookcal:",
+    "sticky notes":     "ms-stickynotes:",
+    "stickies":         "ms-stickynotes:",
+    "whiteboard":       "ms-whiteboard:",
+    "photos":           "ms-photos:",
+    "camera":           "microsoft.windows.camera:",
+    "maps":             "bingmaps:",
+
+    # ── Office ────────────────────────────────────────────────────
+    "word":             "winword",
+    "microsoft word":   "winword",
+    "excel":            "excel",
+    "microsoft excel":  "excel",
+    "powerpoint":       "powerpnt",
+    "ppt":              "powerpnt",
+    "microsoft powerpoint": "powerpnt",
+    "outlook":          "outlook",
+    "microsoft outlook": "outlook",
+    "onenote":          "onenote",
+    "access":           "msaccess",
+    "teams":            "ms-teams:",
+    "microsoft teams":  "ms-teams:",
+
+    # ── Communication ─────────────────────────────────────────────
+    "zoom":             "zoom",
+    "discord":          "discord",
+    "slack":            "slack",
+    "telegram":         "telegram",
+    "skype":            "skype",
+    "whatsapp":         "whatsapp",
+
+    # ── Media ─────────────────────────────────────────────────────
+    "spotify":          "spotify",
+    "vlc":              "vlc",
+    "vlc player":       "vlc",
+    "media player":     "wmplayer",
+    "windows media":    "wmplayer",
+    "movies":           "mswindowsvideo:",
+    "groove":           "mswindowsmusic:",
+    "music":            "mswindowsmusic:",
+
+    # ── Gaming ────────────────────────────────────────────────────
+    "steam":            "steam",
+    "epic games":       "com.epicgames.launcher:",
+    "xbox":             "xbox:",
+    "game bar":         "ms-gamebar:",
+
+    # ── Design ────────────────────────────────────────────────────
+    "figma":            "figma",
+    "notion":           "notion",
+    "obsidian":         "obsidian",
+    "canva":            "canva",
+}
+
+# Known web apps that should open in browser
+KNOWN_WEB_APPS = {
+    "instagram": "https://instagram.com",
+    "facebook": "https://facebook.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "youtube": "https://youtube.com",
+    "twitter": "https://x.com",
+    "x": "https://x.com",
+    "linkedin": "https://linkedin.com",
+    "netflix": "https://netflix.com",
+    "chatgpt": "https://chatgpt.com",
+    "github": "https://github.com"
+}
+
+
 def launch_app(key: str) -> dict:
     """
-    Launch a macOS app — static registry first, then dynamic discovery.
+    Launch an app cross-platform — static registry first, then dynamic discovery.
     """
     key_lower = key.strip().lower()
-    entry = MAC_APPS.get(key_lower)
+    
+    # 1. Handle Known Web Apps
+    if key_lower in KNOWN_WEB_APPS:
+        import webbrowser
+        url = KNOWN_WEB_APPS[key_lower]
+        webbrowser.open(url)
+        logger.info(f"Launched (web): {url}")
+        return {"success": True, "app": key, "message": f"Opened {key} in browser."}
 
-    if entry:
-        friendly = entry["friendly"]
-        for app_name in entry["names"]:
-            success, detail = _try_open_app(app_name)
-            if success:
-                logger.info(f"Launched (registry): {app_name}")
-                return {"success": True, "app": friendly, "message": f"Opened {friendly}."}
-        # Registry entry found but failed — fall through to dynamic
-        logger.warning(f"Registry launch failed for {friendly}, trying dynamic")
+    # 2. OS Specific Registry
+    sys_os = platform.system()
+    
+    if sys_os == "Windows":
+        exe = WIN_APPS.get(key_lower, key_lower)
+        success, detail = _try_open_app(exe)
+        if success:
+            logger.info(f"Launched (windows): {exe}")
+            return {"success": True, "app": key, "message": f"Opened {key}."}
+        else:
+            logger.warning(f"Windows launch failed for {key}: {detail}")
+            return {"success": False, "app": key, "message": f"Could not open '{key}' on Windows."}
 
-    # Dynamic discovery — works for ANY installed app
-    result = smart_open_app(key)
-    if result["success"]:
-        logger.info(f"Launched (dynamic): {result['app']}")
-    return result
+    elif sys_os == "Darwin":
+        entry = MAC_APPS.get(key_lower)
+        if entry:
+            friendly = entry["friendly"]
+            for app_name in entry["names"]:
+                success, detail = _try_open_app(app_name)
+                if success:
+                    logger.info(f"Launched (macOS registry): {app_name}")
+                    return {"success": True, "app": friendly, "message": f"Opened {friendly}."}
+            logger.warning(f"Registry launch failed for {friendly}, trying dynamic")
+
+        # Dynamic discovery for macOS
+        result = smart_open_app(key)
+        if result["success"]:
+            logger.info(f"Launched (macOS dynamic): {result['app']}")
+        return result
+        
+    return {"success": False, "app": key, "message": f"App launching not supported on {sys_os}."}
 
 
 # ════════════════════════════════════════════════════════════════
@@ -240,9 +484,9 @@ class ActionRequest(BaseModel):
 # ════════════════════════════════════════════════════════════════
 
 app = FastAPI(
-    title="JARVIS Command Engine",
+    title="NOVA Command Engine",
     version=CONFIG.get("version", "3.0.0"),
-    description="JARVIS AI Platform — Backend Command Engine",
+    description="NOVA AI Platform — Backend Command Engine",
 )
 
 app.add_middleware(
@@ -278,7 +522,7 @@ def health():
 def root():
     """Root health check (also used by frontend status poller)."""
     return {
-        "name":    "JARVIS",
+        "name":    "NOVA",
         "version": CONFIG.get("version", "3.0.0"),
         "status":  "online",
         "uptime":  round(time.time() - _START_TIME),
@@ -320,7 +564,7 @@ def api_status():
 def system_status():
     """Detailed macOS system information."""
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage("C:\\" if platform.system() == "Windows" else "/")
     boot = psutil.boot_time()
 
     try:
@@ -378,18 +622,17 @@ def system_status():
 @app.get("/api/metrics", tags=["system"])
 def get_metrics():
     """Live metrics for frontend dashboard bars."""
-    cpu = psutil.cpu_percent(interval=0.1)
+    cpu = psutil.cpu_percent(interval=0)  # PERF: non-blocking
     ram = psutil.virtual_memory().percent
     disk = psutil.disk_usage("/").percent
 
-    # Network: calculate MB/s approximation from bytes diff
     net = psutil.net_io_counters()
     net_pct = min(99, round((net.bytes_sent + net.bytes_recv) / 1_073_741_824 * 10, 1))
 
     return {
         "cpu":       round(cpu, 1),
         "ram":       round(ram, 1),
-        "gpu":       22.0,          # placeholder — use GPUtil or nvidia-smi for real GPU
+        "gpu":       0,
         "net":       net_pct,
         "disk":      round(disk, 1),
         "timestamp": time.time(),
@@ -397,42 +640,193 @@ def get_metrics():
 
 
 # ════════════════════════════════════════════════════════════════
-# CHAT
+# CHAT — Action-Aware AI Conversation
 # ════════════════════════════════════════════════════════════════
+
+# Action tag pattern: the AI outputs [ACTION:type:target] for tasks
+_ACTION_TAG_RE = re.compile(r'\[ACTION:([a-zA-Z_]+):(.+?)\]')
+
+def _execute_chat_actions(reply_text: str) -> tuple:
+    """
+    Parse AI response for action tags, execute them, and return
+    (clean_text, actions_executed).
+    """
+    actions = []
+    for match in _ACTION_TAG_RE.finditer(reply_text):
+        action_type = match.group(1)
+        target = match.group(2).strip()
+        result = {"type": action_type, "target": target, "success": False}
+
+        try:
+            engine = get_action_engine()
+
+            if action_type in ("open_app", "search_web", "open_url",
+                               "type_text", "key_press", "key_combo",
+                               "open_folder", "close_app",
+                               "mouse_click", "mouse_move",
+                               "focus_window", "send_file"):
+                # Route through secure ActionEngine
+                r = engine.execute(action_type, target, source="ai")
+                result["success"] = r.get("success", False)
+                result["message"] = r.get("message", "")
+                if "url" in r:
+                    result["url"] = r["url"]
+                if "log_id" in r:
+                    result["log_id"] = r["log_id"]
+
+            elif action_type == "open_file":
+                if platform.system() == "Windows":
+                    os.startfile(target)
+                else:
+                    subprocess.run(["open", target])
+                result["success"] = True
+                result["message"] = f"Opened file: {target}"
+
+            elif action_type == "execute_command":
+                # Validate through engine safety layer
+                validation = engine._validate("execute_command", target, {})
+                if not validation["allowed"]:
+                    result["message"] = validation["reason"]
+                else:
+                    subprocess.Popen(target, shell=True)
+                    result["success"] = True
+                    result["message"] = f"Executed: {target}"
+
+            elif action_type == "save_memory":
+                if "=" in target:
+                    k, v = target.split("=", 1)
+                    k, v = k.strip(), v.strip()
+                    if v and len(v) > 0:
+                        mem = get_user_memory()
+                        old_val = mem.get(k)
+                        mem.save(k, v, source="ai")
+                        result["success"] = True
+                        if old_val:
+                            result["message"] = f"Memory UPDATED: {k} (was: {old_val}, now: {v})"
+                        else:
+                            result["message"] = f"Memory SAVED: {k} = {v}"
+                    else:
+                        result["message"] = "Empty value — not saving."
+                else:
+                    result["message"] = "Invalid memory format. Use key=value"
+
+            elif action_type == "delete_memory":
+                mem = get_user_memory()
+                old_val = mem.get(target)
+                deleted = mem.delete(target, source="ai")
+                if deleted:
+                    result["success"] = True
+                    result["message"] = f"Memory DELETED: {target} (was: {old_val})"
+                else:
+                    result["success"] = False
+                    result["message"] = f"Key '{target}' not found in memory"
+
+            elif action_type == "autonomous_plan":
+                # Full autonomous planning + execution system
+                from modules.task_planner import get_autonomous_agent
+                agent = get_autonomous_agent()
+                task_result = agent.run(target)
+                result["success"] = task_result.get("success", False)
+                result["message"] = task_result.get("explanation", "")
+                result["steps"] = task_result.get("completed_steps", 0)
+                result["plan"] = task_result.get("plan", {})
+                result["log"] = task_result.get("log", [])[-5:]
+
+            elif action_type == "autonomous":
+                # Legacy screen-aware autonomous execution
+                from modules.screen_agent import get_screen_agent
+                agent = get_screen_agent()
+                task_result = agent.execute_task(task=target)
+                result["success"] = task_result.get("success", False)
+                result["message"] = task_result.get("explanation", "")
+                result["steps"] = task_result.get("steps_completed", 0)
+                result["log"] = task_result.get("log", [])[-5:]
+
+            elif action_type == "verify_screen":
+                # Quick screen verification during conversation
+                from modules.screen_agent import get_screen_agent
+                agent = get_screen_agent()
+                analysis = agent.analyze_screen(target)
+                result["success"] = analysis.get("success", False)
+                a = analysis.get("analysis", {})
+                result["message"] = a.get("explanation", "Screen analysis complete")
+                result["screen_state"] = a.get("screen_state", "")
+
+        except Exception as e:
+            result["message"] = str(e)
+            logger.warning(f"Chat action failed: {action_type}:{target} — {e}")
+
+        actions.append(result)
+
+    # Strip action tags from the display text
+    clean = _ACTION_TAG_RE.sub('', reply_text).strip()
+    # Clean up any double spaces or trailing whitespace left behind
+    clean = re.sub(r'  +', ' ', clean).strip()
+    return clean, actions
+
+
+# Action-aware supplement to the system prompt (COMPACT — minimal tokens)
+_ACTION_PROMPT_SUPPLEMENT = (
+    "\nACTIONS: Add [ACTION:type:target] at END of reply for tasks.\n"
+    "Types: open_app, close_app, open_url, search_web, type_text, key_combo, key_press, "
+    "save_memory, delete_memory, autonomous_plan\n"
+    "Examples: [ACTION:open_app:chrome] [ACTION:search_web:AI news] [ACTION:save_memory:name=Arun]\n"
+    "AUTONOMOUS: For complex multi-step tasks use [ACTION:autonomous_plan:full task description].\n"
+    "This triggers the planning engine that: plans → executes → verifies → retries automatically.\n"
+    "Use autonomous_plan for: coding tasks, multi-app workflows, anything needing multiple steps.\n"
+    "MEMORY: [ACTION:save_memory:key=value] [ACTION:delete_memory:key]\n"
+    "RULES: State intent, never claim done. No tags for casual chat. Keep replies SHORT.\n"
+    "User does NOT see action tags.\n"
+)
+
 
 @app.post("/api/chat", tags=["ai"])
 def chat_endpoint(req: ChatRequest):
     """
-    AI conversation endpoint.
-    Uses the configured brain provider + persistent memory context.
-    Returns 501 if brain is local → frontend uses its own engine.
+    Action-aware AI conversation endpoint (optimized for speed).
+    Returns reply, actions, provider, session.
     """
     brain  = get_brain()
     memory = get_memory()
-    system_prompt = BRAIN_CONFIG.get(
-        "system_prompt",
-        "You are JARVIS, a concise intelligent AI assistant. Be direct, helpful, and natural. "
-        "Keep replies under 3 sentences unless more detail is needed."
-    )
-    max_history = BRAIN_CONFIG.get("max_history", 10)
+    
+    logger.info(f"CHAT [{req.session_id}] input='{req.message[:80]}'")
 
-    history = memory.get_context_messages(req.session_id, limit=max_history)
+    # ── Build system prompt (LEAN — no personality/predictive overhead) ────
+    system_prompt = BRAIN_CONFIG.get("system_prompt",
+        "You are NOVA, a warm intelligent AI assistant. Keep replies SHORT and direct. "
+        "Support English, Hindi, Hinglish, Gujarati. Match user language."
+    )
+
+    mem_block = get_user_memory().build_context_block()
+    full_prompt = system_prompt + "\n" + mem_block + _ACTION_PROMPT_SUPPLEMENT
+
+    max_history = BRAIN_CONFIG.get("max_history", 6)
+    history = memory.get_context_messages(req.session_id, max_history=max_history)
     history.append({"role": "user", "content": req.message})
     memory.add(req.session_id, "user", req.message)
 
     try:
-        reply = brain.chat(history, system_prompt=system_prompt)
+        raw_reply = brain.chat(history, system_prompt=full_prompt)
 
-        if reply is None:
-            raise HTTPException(
-                status_code=501,
-                detail="Local brain active — frontend should use its own reply engine."
-            )
+        if raw_reply is None:
+            raise ValueError("Brain returned no response")
 
-        memory.add(req.session_id, "assistant", reply)
-        logger.info(f"Chat reply [{req.session_id}]: {len(reply)} chars")
+        # Parse and execute any action tags
+        clean_reply, actions = _execute_chat_actions(raw_reply)
+
+        if actions:
+            failed_actions = [a for a in actions if not a.get("success", False)]
+            if failed_actions:
+                clean_reply += " Wait, I encountered a problem. "
+                for fa in failed_actions:
+                    clean_reply += f"For {fa['target']}: {fa.get('message', 'Unknown error')}. "
+
+        memory.add(req.session_id, "assistant", clean_reply)
+        logger.info(f"CHAT [{req.session_id}] reply={len(clean_reply)}c actions={len(actions)}")
+
         return {
-            "reply":    reply,
+            "reply":    clean_reply,
+            "actions":  actions if actions else None,
             "provider": BRAIN_CONFIG.get("provider", "local"),
             "session":  req.session_id,
         }
@@ -441,7 +835,266 @@ def chat_endpoint(req: ChatRequest):
         raise
     except Exception as e:
         logger.error(f"Brain error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Brain error: {str(e)}")
+        # Graceful natural response — never expose system state to user
+        error_str = str(e)
+        if "credits" in error_str.lower() or "402" in error_str:
+            fallback_msg = "Ek second ruko, abhi thoda issue aa raha hai. But main yahin hoon! Bataiye kya karna hai? 😊"
+        elif "api key" in error_str.lower() or "401" in error_str:
+            fallback_msg = "Hmm, something needs my attention behind the scenes. Kya aap thodi der mein try karenge? 😊"
+        elif "rate" in error_str.lower() or "429" in error_str:
+            fallback_msg = "Bohot saare requests aa rahe hain! Ek minute ruko, phir se try karo. 😊"
+        elif "timed out" in error_str.lower() or "timeout" in error_str.lower():
+            fallback_msg = "Yeh thoda time le raha hai. Ek aur baar try karte hain? 😊"
+        else:
+            fallback_msg = "Main yahin hoon! Bataiye kya help chahiye? Apps open karna ho, search karna ho — bas bolo. 😊"
+        
+        logger.warning(f"Brain error (graceful): {error_str}")
+        memory.add(req.session_id, "assistant", fallback_msg)
+        return {
+            "reply": fallback_msg,
+            "actions": None,
+            "provider": "fallback",
+            "session": req.session_id,
+        }
+
+
+# ════════════════════════════════════════════════════════════════
+# STREAMING CHAT — SSE for real-time sentence-by-sentence delivery
+# ════════════════════════════════════════════════════════════════
+
+from fastapi.responses import StreamingResponse, JSONResponse
+import asyncio
+
+class StreamChatRequest(BaseModel):
+    message: str
+    session_id: Optional[str] = "default"
+
+def _split_into_sentences(text: str) -> list:
+    """Split text into speakable sentence chunks for early TTS delivery."""
+    import re as _re
+    # Split on sentence-ending punctuation followed by space or end
+    raw = _re.split(r'(?<=[.!?।…])\s+', text)
+    # Merge very short fragments (< 20 chars) with the previous sentence
+    merged = []
+    for s in raw:
+        s = s.strip()
+        if not s:
+            continue
+        if merged and len(s) < 20:
+            merged[-1] += " " + s
+        else:
+            merged.append(s)
+    return merged if merged else [text]
+
+@app.post("/api/chat/stream", tags=["ai"])
+async def chat_stream_endpoint(req: StreamChatRequest):
+    """
+    Streaming version of /api/chat — returns Server-Sent Events (SSE).
+
+    Events:
+      data: {"type":"sentence","text":"..."} — each speakable sentence
+      data: {"type":"actions","actions":[...]} — executed action results
+      data: {"type":"emotion","emotion":{...}} — detected emotion
+      data: {"type":"context","context":{...}} — conversation context
+      data: {"type":"done"} — stream complete
+
+    The frontend can start TTS on the first sentence while waiting
+    for the rest, cutting perceived latency dramatically.
+    """
+    brain  = get_brain()
+    memory = get_memory()
+
+    logger.info(f"STREAM [{req.session_id}] input='{req.message[:80]}'")
+
+    # ── Build system prompt (LEAN — same as /api/chat) ─────────────
+    system_prompt = BRAIN_CONFIG.get("system_prompt", "You are NOVA, a warm intelligent AI assistant.")
+    mem_block = get_user_memory().build_context_block()
+    full_prompt = system_prompt + "\n" + mem_block + _ACTION_PROMPT_SUPPLEMENT
+
+    max_history = BRAIN_CONFIG.get("max_history", 6)
+    history = memory.get_context_messages(req.session_id, max_history=max_history)
+    history.append({"role": "user", "content": req.message})
+    memory.add(req.session_id, "user", req.message)
+
+    async def event_generator():
+        try:
+            raw_reply = brain.chat(history, system_prompt=full_prompt)
+            if raw_reply is None:
+                yield f"data: {json.dumps({'type': 'error', 'message': 'Brain returned None'})}\n\n"
+                return
+
+            # Parse and execute actions
+            clean_reply, actions = _execute_chat_actions(raw_reply)
+
+            if actions:
+                failed_actions = [a for a in actions if not a.get("success", False)]
+                if failed_actions:
+                    clean_reply += " Wait, I encountered a problem. "
+                    for fa in failed_actions:
+                        clean_reply += f"For {fa['target']}: {fa.get('message', 'Unknown error')}. "
+
+            # Emit actions (if any)
+            if actions:
+                yield f"data: {json.dumps({'type': 'actions', 'actions': actions})}\n\n"
+
+            # ── Emotion detection (non-blocking) ──────────────────
+            try:
+                detector = get_emotion_detector()
+                if detector:
+                    emotion = detector.detect(req.message)
+                    if emotion:
+                        yield f"data: {json.dumps({'type': 'emotion', 'emotion': emotion})}\n\n"
+            except Exception as emo_err:
+                logger.debug(f"Emotion detection skipped: {emo_err}")
+
+            # ── Context tracking (non-blocking) ──────────────────
+            try:
+                tracker = get_context_tracker()
+                if tracker:
+                    ctx = tracker.update(req.message, clean_reply)
+                    if ctx:
+                        yield f"data: {json.dumps({'type': 'context', 'context': ctx})}\n\n"
+            except Exception as ctx_err:
+                logger.debug(f"Context tracking skipped: {ctx_err}")
+
+            # ── Sentence-by-sentence streaming ─────────────────────
+            sentences = _split_into_sentences(clean_reply)
+            for i, sentence in enumerate(sentences):
+                yield f"data: {json.dumps({'type': 'sentence', 'text': sentence, 'index': i, 'total': len(sentences)})}\n\n"
+                if i < len(sentences) - 1:
+                    await asyncio.sleep(0.02)
+
+            # Save full reply to memory
+            memory.add(req.session_id, "assistant", clean_reply)
+
+            # Emit done signal
+            yield f"data: {json.dumps({'type': 'done', 'full_text': clean_reply, 'provider': BRAIN_CONFIG.get('provider', 'local')})}\n\n"
+
+            logger.info(f"STREAM [{req.session_id}] done={len(clean_reply)}c")
+
+        except Exception as e:
+            logger.error(f"Stream error: {e}", exc_info=True)
+            # Natural fallback — never expose system state
+            error_str = str(e)
+            if "credits" in error_str.lower() or "402" in error_str:
+                fallback = "Ek second, thoda issue aa raha hai. But main hoon na! Bataiye kya karna hai? 😊"
+            elif "api key" in error_str.lower() or "401" in error_str:
+                fallback = "Hmm, something needs attention. Ek minute mein try karte hain? 😊"
+            elif "timed out" in error_str.lower() or "timeout" in error_str.lower():
+                fallback = "Yeh thoda zyada time le raha hai. Phir se try karte hain? 😊"
+            elif "rate" in error_str.lower() or "429" in error_str:
+                fallback = "Bohot fast chal rahe hain! Thodi der mein phir se try karo. 😊"
+            else:
+                fallback = "Main yahin hoon! Aapke liye kya karun? 😊"
+            
+            yield f"data: {json.dumps({'type': 'sentence', 'text': fallback, 'index': 0, 'total': 1})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'full_text': fallback, 'provider': 'fallback'})}\n\n"
+            memory.add(req.session_id, "assistant", fallback)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+# ════════════════════════════════════════════════════════════════
+# TEXT-TO-SPEECH — Neural female voice via OpenAI TTS
+# ════════════════════════════════════════════════════════════════
+
+class TTSRequest(BaseModel):
+    text: str
+    voice: Optional[str] = None      # nova | shimmer | alloy | echo | fable | onyx
+    model: Optional[str] = None      # tts-1 | tts-1-hd
+    speed: Optional[float] = None    # 0.25 – 4.0  (default 1.0)
+
+# Voice config — read from nova.config.json voice.tts section
+VOICE_CFG = CONFIG.get("voice", {}).get("tts", {})
+DEFAULT_VOICE = VOICE_CFG.get("openai_voice", "nova")
+DEFAULT_MODEL = VOICE_CFG.get("openai_model", "tts-1-hd")
+DEFAULT_SPEED = float(VOICE_CFG.get("speed", 1.0))
+
+@app.post("/api/tts", tags=["voice"])
+def tts_endpoint(req: TTSRequest):
+    """
+    Text-to-Speech via ElevenLabs (single provider, no fallback chain).
+    Returns MP3 audio bytes.
+    """
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text cannot be empty")
+
+    # PERF: Limit TTS length for faster audio generation
+    if len(text) > 800:
+        text = text[:800]
+
+    api_key = os.environ.get("ELEVENLABS_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="ELEVENLABS_API_KEY not set")
+
+    try:
+        import requests
+        voice_id = VOICE_CFG.get("voice_id", "EXAVITQu4vr4xnSDxMaL")
+        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+        headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
+        data = {
+            "text": text,
+            "model_id": VOICE_CFG.get("model_id", "eleven_multilingual_v2"),
+            "voice_settings": {
+                "stability": float(VOICE_CFG.get("stability", 0.85)),
+                "similarity_boost": float(VOICE_CFG.get("similarity_boost", 0.75)),
+                "style": 0.0,
+                "use_speaker_boost": True
+            }
+        }
+        res = requests.post(url, json=data, headers=headers, timeout=8)
+        if not res.ok:
+            logger.error(f"ElevenLabs TTS error: {res.status_code} {res.text[:100]}")
+            raise HTTPException(status_code=503, detail=f"ElevenLabs error: {res.status_code}")
+
+        audio_bytes = res.content
+        logger.info(f"TTS: {len(text)}c → {len(audio_bytes)//1024}KB")
+        return StreamingResponse(
+            iter([audio_bytes]),
+            media_type="audio/mpeg",
+            headers={
+                "Content-Length": str(len(audio_bytes)),
+                "Cache-Control": "no-cache",
+                "X-TTS-Voice": "elevenlabs",
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"TTS error: {e}")
+        raise HTTPException(status_code=500, detail=f"TTS error: {str(e)}")
+
+
+@app.get("/api/tts/voices", tags=["voice"])
+def tts_voices():
+    """List available TTS voices with descriptions."""
+    return {
+        "voices": {
+            "nova":    {"gender": "female", "tone": "warm, natural, conversational",  "recommended": True},
+            "shimmer": {"gender": "female", "tone": "soft, gentle, slightly breathy", "recommended": True},
+            "alloy":   {"gender": "female", "tone": "clear, neutral, professional",   "recommended": False},
+            "echo":    {"gender": "male",   "tone": "clear, moderate",                "recommended": False},
+            "fable":   {"gender": "male",   "tone": "expressive, storytelling",       "recommended": False},
+            "onyx":    {"gender": "male",   "tone": "deep, authoritative",            "recommended": False},
+        },
+        "models": {
+            "tts-1-hd": "Highest quality — slight latency",
+            "tts-1":    "Faster — good quality",
+        },
+        "current": {
+            "voice": DEFAULT_VOICE,
+            "model": DEFAULT_MODEL,
+            "speed": DEFAULT_SPEED,
+        }
+    }
 
 
 # ════════════════════════════════════════════════════════════════
@@ -513,18 +1166,29 @@ def action_endpoint(req: ActionRequest):
 
     if req.action == "speak":
         try:
-            subprocess.Popen(["say", req.target])
-            return {"success": True, "message": "Speaking via macOS TTS"}
+            if platform.system() == "Windows":
+                import subprocess
+                subprocess.Popen(["powershell", "-Command", f"Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{req.target}')"])
+                return {"success": True, "message": "Speaking via Windows TTS"}
+            else:
+                subprocess.Popen(["say", req.target])
+                return {"success": True, "message": "Speaking via macOS TTS"}
         except Exception as e:
             return {"success": False, "message": str(e)}
 
     if req.action == "notify":
         try:
-            subprocess.Popen([
-                "osascript", "-e",
-                f'display notification "{req.target}" with title "JARVIS"'
-            ])
-            return {"success": True, "message": "Notification sent"}
+            if platform.system() == "Windows":
+                import subprocess
+                ps_script = f'[reflection.assembly]::loadwithpartialname("System.Windows.Forms"); [reflection.assembly]::loadwithpartialname("System.Drawing"); $notify = new-object system.windows.forms.notifyicon; $notify.icon = [system.drawing.systemicons]::information; $notify.visible = $true; $notify.showballoontip(10, "NOVA", "{req.target}", [system.windows.forms.tooltipicon]::None)'
+                subprocess.Popen(["powershell", "-Command", ps_script])
+                return {"success": True, "message": "Notification sent on Windows"}
+            else:
+                subprocess.Popen([
+                    "osascript", "-e",
+                    f'display notification "{req.target}" with title "NOVA"'
+                ])
+                return {"success": True, "message": "Notification sent on macOS"}
         except Exception as e:
             return {"success": False, "message": str(e)}
 
@@ -557,6 +1221,11 @@ def clear_memory_endpoint(session_id: str = "default"):
 @app.get("/api/apps", tags=["actions"])
 def list_apps():
     """List all registered app keys (static registry)."""
+    if platform.system() == "Windows":
+        return {
+            "apps": {key: key.title() for key in WIN_APPS.keys()},
+            "count": len(WIN_APPS),
+        }
     return {
         "apps": {key: val["friendly"] for key, val in MAC_APPS.items()},
         "count": len(MAC_APPS),
@@ -708,10 +1377,15 @@ def open_url_endpoint(req: OpenURLRequest):
         return {"success": False, "message": f"Invalid URL: {url}"}
 
     try:
-        result = subprocess.run(
-            ["open", url],
-            capture_output=True, text=True, timeout=5
-        )
+        sys_os = platform.system()
+        if sys_os == "Windows":
+            cmd = ["cmd", "/c", "start", "", url]
+        elif sys_os == "Darwin":
+            cmd = ["open", url]
+        else:
+            cmd = ["xdg-open", url]
+
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         if result.returncode == 0:
             logger.info(f"Opened URL: {url[:80]}")
             return {
@@ -846,6 +1520,11 @@ async def chatgpt_send_endpoint(req: ChatGPTSendRequest):
 
     logger.info(f"chatgpt-send: tool={tool!r} prompt={prompt[:60]!r}")
     agent = get_ai_browser_agent()
+    if agent is None:
+        import webbrowser
+        webbrowser.open("https://chatgpt.com")
+        return {"success": True, "sent": False, "message": "Opened in browser (automation unavailable on Windows)"}
+
     result = await agent.send_prompt(tool, prompt)
 
     logger.info(
@@ -893,6 +1572,11 @@ async def ai_send_endpoint(req: AISendRequest):
         }
 
     logger.info(f"ai-send: tool={tool!r} prompt={prompt[:60]!r}")
+    if agent is None:
+        import webbrowser
+        webbrowser.open("https://chatgpt.com")
+        return {"success": True, "sent": False, "message": "Opened in browser (automation unavailable on Windows)"}
+
     result = await agent.send_prompt(tool, prompt)
     logger.info(
         f"ai-send result: sent={result.get('sent')} "
@@ -906,6 +1590,12 @@ async def ai_send_endpoint(req: AISendRequest):
 def list_ai_tools():
     """List all AI tools supported by the send endpoint."""
     agent = get_ai_browser_agent()
+    if agent is None:
+        return {
+            "tools": {k: v["name"] for k, v in AI_TOOL_CONFIGS.items()},
+            "submit_strategy": "manual",
+            "browsers_tried": [],
+        }
     return {
         "tools": {
             k: v["name"] for k, v in AI_TOOL_CONFIGS.items()
@@ -913,3 +1603,448 @@ def list_ai_tools():
         "submit_strategy": agent.status()["submit_strategy"],
         "browsers_tried": agent.status()["browsers_tried"],
     }
+
+
+# ════════════════════════════════════════════════════════════════
+# USER MEMORY — REST Endpoints (Smart Memory v2.0)
+# ════════════════════════════════════════════════════════════════
+
+class MemorySaveRequest(BaseModel):
+    key: str
+    value: str
+    data_type: Optional[str] = "general"
+
+class MemorySearchRequest(BaseModel):
+    query: str
+
+@app.get("/api/user-memory", tags=["memory"])
+def get_user_memory_all():
+    """Retrieve all stored user memory facts (single source of truth)."""
+    mem = get_user_memory()
+    return {"status": "success", "count": mem.count(), "provider": mem.provider, "memory": mem.get_all()}
+
+@app.get("/api/user-memory/{key}", tags=["memory"])
+def get_user_memory_key(key: str):
+    """Get a single memory fact by key."""
+    value = get_user_memory().get(key)
+    if value is None:
+        return {"status": "not_found", "key": key}
+    return {"status": "success", "key": key, "value": value}
+
+@app.post("/api/user-memory", tags=["memory"])
+def save_user_memory(req: MemorySaveRequest):
+    """Save/update a fact (overwrites if key exists — single source of truth)."""
+    mem = get_user_memory()
+    old_value = mem.get(req.key)
+    success = mem.save(req.key, req.value, req.data_type, source="api")
+    action = "updated" if old_value else "saved"
+    return {
+        "status": "success" if success else "error",
+        "action": action,
+        "key": req.key,
+        "value": req.value,
+        "old_value": old_value,
+    }
+
+@app.delete("/api/user-memory/{key}", tags=["memory"])
+def delete_user_memory(key: str):
+    """Delete a fact from memory completely."""
+    mem = get_user_memory()
+    old_value = mem.get(key)
+    success = mem.delete(key)
+    return {
+        "status": "success" if success else "not_found",
+        "key": key,
+        "old_value": old_value,
+    }
+
+@app.post("/api/user-memory/search", tags=["memory"])
+def search_user_memory(req: MemorySearchRequest):
+    """Search memory by key or value substring."""
+    results = get_user_memory().search(req.query)
+    return {"status": "success", "query": req.query, "count": len(results), "results": results}
+
+@app.get("/api/user-memory-audit", tags=["memory"])
+def get_memory_audit_log(limit: int = 50, key: Optional[str] = None):
+    """Get the memory audit trail — tracks every SAVE, UPDATE, DELETE."""
+    log = get_user_memory().get_audit_log(limit=limit, key_filter=key)
+    return {"status": "success", "count": len(log), "log": log}
+
+@app.post("/api/user-memory/cleanup", tags=["memory"])
+def run_memory_cleanup():
+    """Run autonomous memory cleanup — deduplication, alias normalization."""
+    result = get_user_memory().run_cleanup()
+    return {"status": "success", **result}
+
+
+# ════════════════════════════════════════════════════════════════
+# ACTION ENGINE — Secure Execution Layer REST Endpoints
+# ════════════════════════════════════════════════════════════════
+
+class ActionExecuteRequest(BaseModel):
+    action: str = Field(..., description="Action type: open_app, type_text, key_combo, search_web, open_url, open_folder, close_app, mouse_click")
+    target: str = Field("", description="Primary target (app name, text to type, URL, etc.)")
+    params: Optional[dict] = Field(None, description="Extra params: {engine, x, y, button, interval, count}")
+
+@app.post("/api/execute", tags=["actions"])
+def execute_action(req: ActionExecuteRequest):
+    """
+    Secure action execution endpoint.
+    All actions are validated, logged, and confirmed.
+    """
+    engine = get_action_engine()
+
+    # Check if confirmation needed
+    if engine.needs_confirmation(req.action):
+        logger.info(f"Action needs confirmation: {req.action}:{req.target}")
+        # For now, auto-confirm Task 1 scope actions
+        # Future: return confirmation request to frontend
+
+    result = engine.execute(req.action, req.target, req.params or {}, source="api")
+    return result
+
+@app.get("/api/action-log", tags=["actions"])
+def get_action_log(limit: int = 50):
+    """Get recent action execution log."""
+    log = get_action_engine().get_log(limit)
+    return {"status": "success", "count": len(log), "log": log}
+
+@app.get("/api/action-stats", tags=["actions"])
+def get_action_stats():
+    """Get action execution statistics."""
+    stats = get_action_engine().get_stats()
+    return {"status": "success", **stats}
+
+@app.get("/api/action-capabilities", tags=["actions"])
+def get_action_capabilities():
+    """Get the engine's current capabilities and safety config."""
+    return get_action_engine().get_capabilities()
+
+
+# ════════════════════════════════════════════════════════════════
+# AUTOMATION ENGINE — Window management, typing, workflows
+# ════════════════════════════════════════════════════════════════
+
+from modules.automation import get_automation_engine
+
+class AutomationTypeRequest(BaseModel):
+    text: str
+    window: Optional[str] = None
+    speed: Optional[str] = "normal"
+    clipboard: Optional[bool] = None
+    press_enter: Optional[bool] = False
+
+class SendMessageRequest(BaseModel):
+    app: str = Field("whatsapp", description="Messaging app: whatsapp, telegram")
+    contact: str
+    message: str
+
+class SendFileRequest(BaseModel):
+    app: str = Field("whatsapp", description="Messaging app: whatsapp")
+    contact: str
+    file_query: str
+
+class FocusWindowRequest(BaseModel):
+    query: str
+
+class WorkflowRequest(BaseModel):
+    steps: list
+    retry: Optional[int] = 1
+
+
+@app.post("/api/automation/type", tags=["automation"])
+def automation_type(req: AutomationTypeRequest):
+    """
+    Reliable text typing with optional window focus.
+    Uses clipboard-paste for Unicode, keystroke for ASCII.
+    """
+    auto = get_automation_engine()
+    if req.window:
+        result = auto.focus_and_type(
+            req.window, req.text, press_enter=req.press_enter
+        )
+    else:
+        result = auto.typer.type_text(
+            req.text, speed=req.speed, use_clipboard=req.clipboard
+        )
+    return result
+
+
+@app.post("/api/automation/send-message", tags=["automation"])
+def automation_send_message(req: SendMessageRequest):
+    """
+    Send a message via WhatsApp/Telegram with full step-by-step automation.
+    Automatically: opens app → waits → focuses → searches contact → types → sends.
+    """
+    auto = get_automation_engine()
+    result = auto.send_message(req.app, req.contact, req.message)
+    logger.info(f"send_message: {req.app}/{req.contact} → "
+                f"{'OK' if result['success'] else 'FAIL'} "
+                f"({result.get('steps_completed', 0)}/{result.get('total_steps', 0)} steps)")
+    return result
+
+
+@app.post("/api/automation/send-file", tags=["automation"])
+def automation_send_file(req: SendFileRequest):
+    """
+    Send a file via WhatsApp.
+    Automatically: searches file → opens app → focuses → searches contact → attaches file → sends.
+    """
+    auto = get_automation_engine()
+    result = auto.send_file(req.app, req.contact, req.file_query)
+    logger.info(f"send_file: {req.app}/{req.contact}/{req.file_query} → "
+                f"{'OK' if result['success'] else 'FAIL'} "
+                f"({result.get('steps_completed', 0)}/{result.get('total_steps', 0)} steps)")
+    return result
+
+
+@app.post("/api/automation/focus", tags=["automation"])
+def automation_focus(req: FocusWindowRequest):
+    """Bring a window to the foreground by title search."""
+    auto = get_automation_engine()
+    return auto.windows.focus_window(req.query)
+
+
+@app.get("/api/automation/windows", tags=["automation"])
+def automation_list_windows():
+    """List all visible windows with titles and positions."""
+    auto = get_automation_engine()
+    windows = auto.get_windows()
+    return {"count": len(windows), "windows": windows}
+
+
+@app.get("/api/automation/active-window", tags=["automation"])
+def automation_active_window():
+    """Get the currently active window title."""
+    auto = get_automation_engine()
+    title = auto.get_active_window()
+    return {"active_window": title}
+
+
+@app.post("/api/automation/workflow", tags=["automation"])
+def automation_workflow(req: WorkflowRequest):
+    """Execute a custom step-by-step automation workflow."""
+    auto = get_automation_engine()
+    return auto.run_steps(req.steps, retry_count=req.retry)
+
+
+@app.get("/api/automation/status", tags=["automation"])
+def automation_status():
+    """Automation engine status and capabilities."""
+    auto = get_automation_engine()
+    return {"status": "ready", **auto.status()}
+
+
+@app.get("/api/automation/log", tags=["automation"])
+def automation_execution_log(limit: int = 30):
+    """Get structured execution log with timing for each automation step."""
+    auto = get_automation_engine()
+    log = auto.get_execution_log(limit)
+    return {"count": len(log), "log": log}
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# SCREEN-AWARE AUTONOMOUS AGENT APIs
+# ═══════════════════════════════════════════════════════════════════════
+
+from modules.screen_agent import get_screen_agent
+
+class AutonomousTaskRequest(BaseModel):
+    task: str = Field(..., description="Natural language task description (e.g., 'open Chrome')")
+    steps: Optional[list] = Field(None, description="Pre-built step list. If null, AI plans them.")
+    max_retries: int = Field(3, ge=1, le=5, description="Max retry attempts per step")
+
+class ScreenAnalyzeRequest(BaseModel):
+    prompt: str = Field("What is on the screen?", description="Question about the screen")
+    task_context: str = Field("", description="Optional task context for better analysis")
+
+
+@app.post("/api/autonomous/execute", tags=["autonomous"])
+async def autonomous_execute(req: AutonomousTaskRequest):
+    """
+    Execute a task autonomously with screen verification and self-correction.
+
+    Flow: Plan → Execute → Capture → Analyze → Verify → Retry if needed.
+
+    Returns full execution log with human-friendly explanation.
+    """
+    agent = get_screen_agent()
+    logger.info(f"═══ AUTONOMOUS TASK: '{req.task}' ═══")
+    result = agent.execute_task(
+        task=req.task,
+        steps=req.steps,
+        max_retries=req.max_retries,
+    )
+    logger.info(f"═══ AUTONOMOUS {'SUCCESS' if result['success'] else 'FAILED'} ═══")
+    return result
+
+
+@app.post("/api/autonomous/capture", tags=["autonomous"])
+async def screen_capture():
+    """Capture a screenshot of the current screen."""
+    agent = get_screen_agent()
+    result = agent.capture_screen()
+    # Don't return full base64 in HTTP response (too large) — just metadata
+    if result.get("success"):
+        return {
+            "success": True,
+            "path": result["path"],
+            "width": result["width"],
+            "height": result["height"],
+            "size_kb": result["size_kb"],
+            "capture_ms": result["capture_ms"],
+            "method": result["method"],
+        }
+    return result
+
+
+@app.post("/api/autonomous/analyze", tags=["autonomous"])
+async def screen_analyze(req: ScreenAnalyzeRequest):
+    """Capture and analyze the current screen using vision AI."""
+    agent = get_screen_agent()
+    result = agent.analyze_screen(req.prompt)
+    # Strip base64 from response
+    if "raw" in result:
+        del result["raw"]
+    return result
+
+
+@app.get("/api/autonomous/status", tags=["autonomous"])
+async def screen_agent_status():
+    """Get screen agent capabilities and status."""
+    agent = get_screen_agent()
+    return agent.status()
+
+
+@app.get("/api/autonomous/log", tags=["autonomous"])
+async def screen_agent_log():
+    """Get the execution log from the last autonomous task."""
+    agent = get_screen_agent()
+    log = agent.get_log()
+    return {"count": len(log), "log": log}
+
+
+@app.post("/api/autonomous/verify", tags=["autonomous"])
+async def screen_verify(req: ScreenAnalyzeRequest):
+    """Quick verify: capture screen and check if a condition is true."""
+    agent = get_screen_agent()
+    cap = agent.capture.capture()
+    if not cap.get("success"):
+        return {"verified": False, "message": "Screen capture failed"}
+    if not agent.vision.available:
+        return {"verified": False, "message": "No vision API configured"}
+    result = agent.vision.analyze(
+        cap["base64"], req.prompt, task_context=req.task_context
+    )
+    analysis = result.get("analysis", {})
+    return {
+        "verified": analysis.get("task_completed", False),
+        "confidence": analysis.get("confidence", 0),
+        "explanation": analysis.get("explanation", ""),
+        "errors": analysis.get("errors_detected", []),
+        "provider": result.get("provider", "unknown"),
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# INTELLIGENCE APIs — Emotion, Context, Prediction
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@app.post("/api/intelligence/emotion", tags=["intelligence"])
+def detect_emotion(req: ChatRequest):
+    """Analyze text for emotional tone and return response style recommendation."""
+    result = get_emotion_detector().detect(req.message)
+    return result
+
+
+@app.get("/api/intelligence/greeting", tags=["intelligence"])
+def smart_greeting():
+    """Get a personalized, context-aware greeting."""
+    user_name = get_user_memory().get("name")
+    time_ctx = PredictiveEngine.get_time_context()
+    greeting = SmartGreeting.generate(user_name=user_name, time_ctx=time_ctx)
+    return {
+        "greeting": greeting,
+        "user_name": user_name,
+        "time_context": time_ctx,
+    }
+
+
+@app.get("/api/intelligence/context/{session_id}", tags=["intelligence"])
+def get_conversation_context(session_id: str):
+    """Get context tracking data for a conversation session."""
+    tracker = get_context_tracker()
+    hint = tracker.get_context_hint(session_id)
+    return {
+        "session_id": session_id,
+        "context_hint": hint,
+    }
+
+
+@app.get("/api/intelligence/time", tags=["intelligence"])
+def get_time_context():
+    """Get current time-of-day context for UI personalization."""
+    return PredictiveEngine.get_time_context()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# AUTONOMOUS PLANNER APIs
+# ═══════════════════════════════════════════════════════════════════
+
+
+class PlanRequest(BaseModel):
+    task: str
+    session_id: str = "default"
+
+
+@app.post("/api/plan/parse", tags=["planner"])
+def parse_intent(req: PlanRequest):
+    """Parse intent and generate plan instantly (rule-based, no AI call)."""
+    from modules.task_planner import IntentParser, TaskPlanner
+    intent = IntentParser.parse(req.task)
+    plan = TaskPlanner().create_plan(intent)
+    return {"intent": intent, "plan": plan}
+
+
+@app.post("/api/plan/execute", tags=["planner"])
+def execute_plan(req: PlanRequest):
+    """Full autonomous execution in background thread — returns immediately."""
+    import threading
+    from modules.task_planner import get_autonomous_agent
+    agent = get_autonomous_agent()
+    if agent.executor.is_running:
+        return {"success": False, "queued": False,
+                "message": "A task is already running. Check /api/plan/status"}
+
+    # Parse + plan instantly
+    from modules.task_planner import IntentParser, TaskPlanner
+    intent = IntentParser.parse(req.task)
+    plan = TaskPlanner().create_plan(intent)
+
+    # Launch execution in background thread (non-blocking)
+    def _run():
+        agent.executor.execute_plan(plan, intent)
+
+    t = threading.Thread(target=_run, daemon=True, name="nova-planner")
+    t.start()
+
+    return {
+        "success": True,
+        "queued": True,
+        "message": "Task execution started. Poll /api/plan/status for progress.",
+        "plan_name": plan.get("plan_name", ""),
+        "total_steps": len(plan.get("steps", [])),
+        "steps_preview": [
+            {"id": s.get("id", i+1), "description": s.get("description", "")}
+            for i, s in enumerate(plan.get("steps", []))
+        ],
+    }
+
+
+@app.get("/api/plan/status", tags=["planner"])
+def plan_status():
+    """Get current planner execution status and last log entry."""
+    from modules.task_planner import get_autonomous_agent
+    agent = get_autonomous_agent()
+    return agent.get_status()
