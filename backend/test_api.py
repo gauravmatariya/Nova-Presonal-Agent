@@ -1,15 +1,20 @@
 import os
 import sys
+import requests
 from dotenv import load_dotenv
 
-load_dotenv()
-sys.path.insert(0, os.getcwd())
-from modules.brain import OpenAIBrain
+load_dotenv(override=True)
+api_key = os.environ.get("OPENAI_API_KEY")
+print("API KEY:", api_key)
 
-try:
-    brain = OpenAIBrain()
-    print("Using model:", brain._effective_model)
-    res = brain.chat([{'role': 'user', 'content': 'Namaste, kaise ho?'}])
-    print("Response:", res)
-except Exception as e:
-    print("Error:", repr(e))
+headers = {
+    "Authorization": f"Bearer {api_key}",
+    "Content-Type": "application/json"
+}
+payload = {
+    "model": "openrouter/auto",
+    "messages": [{"role": "user", "content": "hello"}]
+}
+res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload)
+print(res.status_code)
+print(res.text)
