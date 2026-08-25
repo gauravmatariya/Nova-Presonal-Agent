@@ -491,7 +491,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=SERVER_CFG.get("cors_origins", ["*"]),
+    allow_origins=["*"],  # Allow all origins for local dev
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -624,10 +624,18 @@ def get_metrics():
     """Live metrics for frontend dashboard bars."""
     cpu = psutil.cpu_percent(interval=0)  # PERF: non-blocking
     ram = psutil.virtual_memory().percent
-    disk = psutil.disk_usage("/").percent
+    # Fix: use platform-appropriate disk path
+    _disk_path = "C:\\" if platform.system() == "Windows" else "/"
+    try:
+        disk = psutil.disk_usage(_disk_path).percent
+    except Exception:
+        disk = 0
 
-    net = psutil.net_io_counters()
-    net_pct = min(99, round((net.bytes_sent + net.bytes_recv) / 1_073_741_824 * 10, 1))
+    try:
+        net = psutil.net_io_counters()
+        net_pct = min(99, round((net.bytes_sent + net.bytes_recv) / 1_073_741_824 * 10, 1))
+    except Exception:
+        net_pct = 0
 
     return {
         "cpu":       round(cpu, 1),
@@ -1000,13 +1008,19 @@ async def chat_stream_endpoint(req: StreamChatRequest):
 
     async def event_generator():
         try:
-            raw_reply = brain.chat(history, system_prompt=full_prompt)
+            # ── Run blocking brain.chat() in thread pool (never block the event loop) ──
+            loop = asyncio.get_event_loop()
+            raw_reply = await loop.run_in_executor(
+                None, lambda: brain.chat(history, system_prompt=full_prompt)
+            )
             if raw_reply is None:
                 yield f"data: {json.dumps({'type': 'error', 'message': 'Brain returned None'})}\n\n"
                 return
 
-            # Parse and execute actions
-            clean_reply, actions = _execute_chat_actions(raw_reply)
+            # Parse and execute actions (also blocking — run in executor)
+            clean_reply, actions = await loop.run_in_executor(
+                None, lambda: _execute_chat_actions(raw_reply)
+            )
 
             if actions:
                 failed_actions = [a for a in actions if not a.get("success", False)]
@@ -1149,9 +1163,9 @@ async def tts_endpoint(req: TTSRequest):
         else:
             # Fallback / Default: Edge-TTS (Free, High quality, very human-like for Hindi/English)
             import edge_tts
-            voice = "hi-IN-SwaraNeural"  # Very natural, sweet, and expressive Indian female voice
-            # Rate controls speed: e.g. "-15%" to slow it down (fix jaldi jaldi bol rahi hai)
-            rate_str = "-15%"
+            voice = "en-IN-NeerjaNeural"  # Very sweet, soft, medium-paced female Indian voice
+            # Rate controls speed: +0% is normal human speed (not slow motion)
+            rate_str = "+0%"
             
             communicate = edge_tts.Communicate(text, voice, rate=rate_str)
             audio_data = b""

@@ -858,30 +858,3 @@ def get_brain_info() -> dict:
     }
 
 
-# ── Singleton instance ─────────────────────────────────────────────
-
-_brain_instance: BrainProvider = None
-
-def get_brain() -> BrainProvider:
-    """Get the configured brain instance (singleton)."""
-    global _brain_instance
-    if _brain_instance is None:
-        provider_name = BRAIN_CONFIG.get("provider", "local")
-        provider_class = PROVIDERS.get(provider_name, LocalBrain)
-        _brain_instance = provider_class()
-        logger.info(f"Brain initialized: {provider_name} ({provider_class.__name__})")
-    return _brain_instance
-
-
-def get_brain_info() -> dict:
-    """Returns current brain status for the /api/status endpoint."""
-    brain = get_brain()
-    provider = BRAIN_CONFIG.get("provider", "local")
-    model = BRAIN_CONFIG.get("model", "local")
-    health = brain.health()
-    return {
-        "provider": provider,
-        "model": model,
-        "healthy": health["ok"],
-        "message": health["message"],
-    }

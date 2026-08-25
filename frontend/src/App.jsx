@@ -774,6 +774,15 @@ export default function App() {
               time: ts(),
               type: 'active'
             }]);
+            
+            // Fallback: If backend sends open_url or search_web, make sure frontend opens it too
+            // just in case backend's os.startfile didn't pop up over the browser.
+            actions.forEach(a => {
+              if ((a.action === 'open_url' || a.action === 'search_web') && a.target) {
+                const url = a.target.startsWith('http') ? a.target : `https://${a.target}`;
+                window.open(url, '_blank');
+              }
+            });
           }
         },
 

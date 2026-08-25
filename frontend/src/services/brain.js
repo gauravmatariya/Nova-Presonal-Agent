@@ -19,7 +19,7 @@
 const BACKEND = 'http://127.0.0.1:8000';
 let _available = null;
 let _availableCheckedAt = 0;
-const CACHE_MS = 5_000;  // Fast reconnection — check every 5s
+const CACHE_MS = 30_000;  // Cache availability for 30s — reduces redundant pings
 
 // ── Last response intelligence data (accessible to UI) ───────────
 let _lastEmotion = null;
@@ -38,9 +38,13 @@ async function isBrainAvailable() {
     return _available;
   }
   try {
-    const res = await fetch(`${BACKEND}/`, { signal: AbortSignal.timeout(1000) });
+    const res = await fetch(`${BACKEND}/health`, { signal: AbortSignal.timeout(4000) });
     _available = res.ok;
   } catch {
+    // If we had a recent positive, keep it alive for a short grace period
+    if (_available === true && now - _availableCheckedAt < 15_000) {
+      return true;
+    }
     _available = false;
   }
   _availableCheckedAt = now;

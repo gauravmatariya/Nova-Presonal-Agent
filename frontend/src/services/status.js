@@ -8,9 +8,10 @@
 import { useState, useEffect, useCallback } from 'react';
 
 const BACKEND = 'http://127.0.0.1:8000';
-const POLL_INTERVAL_MS  = 15_000; // PERF: poll every 15s when online (was 8s)
-const RETRY_INTERVAL_MS = 6_000;  // PERF: retry every 6s when offline (was 4s)
-const TIMEOUT_MS        = 2_000;
+const POLL_INTERVAL_MS  = 20_000; // poll every 20s when online (stable)
+const RETRY_INTERVAL_MS = 8_000;  // retry every 8s when offline
+const TIMEOUT_MS        = 4_000;  // 4s timeout — tolerates slow backend startup
+let _retryCount = 0;
 
 export const STATUS = {
   CHECKING:  'checking',
@@ -38,24 +39,41 @@ async function _poll() {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!healthRes.ok) {
+      _retryCount++;
       _notify(STATUS.OFFLINE, null);
-      _schedule(RETRY_INTERVAL_MS);
+      // Exponential backoff — but cap at 30s
+      const backoff = Math.min(RETRY_INTERVAL_MS * Math.pow(1.5, Math.min(_retryCount - 1, 3)), 30_000);
+      _schedule(Math.round(backoff));
       return;
     }
+    // Online — reset retry count
+    _retryCount = 0;
     // Full status for brain info
-    const statusRes = await fetch(`${BACKEND}/api/status`, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (statusRes.ok) {
-      const data = await statusRes.json();
-      _notify(STATUS.ONLINE, data.brain || null);
-    } else {
-      _notify(STATUS.ONLINE, null); // server up but status failed — still online
+    try {
+      const statusRes = await fetch(`${BACKEND}/api/status`, {
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (statusRes.ok) {
+        const data = await statusRes.json();
+        _notify(STATUS.ONLINE, data.brain || null);
+      } else {
+        _notify(STATUS.ONLINE, null); // server up but status failed — still online
+      }
+    } catch {
+      _notify(STATUS.ONLINE, null); // health ok, status failed — still online
     }
     _schedule(POLL_INTERVAL_MS);
   } catch {
+    _retryCount++;
+    // Don't flip to OFFLINE immediately if we were recently online (prevents flicker)
+    if (_currentStatus === STATUS.ONLINE && _retryCount <= 2) {
+      // Grace period: stay 'online' for first 2 failed pings
+      _schedule(RETRY_INTERVAL_MS);
+      return;
+    }
     _notify(STATUS.OFFLINE, null);
-    _schedule(RETRY_INTERVAL_MS);
+    const backoff = Math.min(RETRY_INTERVAL_MS * Math.pow(1.5, Math.min(_retryCount - 1, 3)), 30_000);
+    _schedule(Math.round(backoff));
   }
 }
 
