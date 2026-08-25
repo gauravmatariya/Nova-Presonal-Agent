@@ -1203,34 +1203,50 @@ async def tts_endpoint(req: TTSRequest):
     
     try:
         if provider == "elevenlabs":
-            api_key = os.environ.get("ELEVENLABS_API_KEY")
-            if not api_key:
-                raise HTTPException(status_code=503, detail="ELEVENLABS_API_KEY not set")
-            import requests
-            voice_id = VOICE_CFG.get("voice_id", "EXAVITQu4vr4xnSDxMaL")
-            url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
-            headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
+            # ════════════════════════════════════════════════════════
+            # ⚠️  VOICE LOCKED — DO NOT CHANGE THESE VALUES
+            #     These are hardcoded and IGNORE nova.config.json.
+            #     Changing config will have NO effect on the voice.
+            # ════════════════════════════════════════════════════════
+            _LOCKED_API_KEY       = "sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12"
+            _LOCKED_VOICE_ID      = "1OdiWcH5rqjTEaU7fGu0"
+            _LOCKED_MODEL_ID      = "eleven_multilingual_v2"
+            _LOCKED_STABILITY     = 0.40
+            _LOCKED_SIMILARITY    = 0.85
+            _LOCKED_STYLE         = 0.30
+            _LOCKED_SPKR_BOOST    = True
+            # ════════════════════════════════════════════════════════
+
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{_LOCKED_VOICE_ID}"
+            headers = {
+                "xi-api-key": _LOCKED_API_KEY,
+                "Content-Type": "application/json",
+                "Accept": "audio/mpeg",
+            }
             data = {
                 "text": text,
-                "model_id": VOICE_CFG.get("model_id", "eleven_multilingual_v2"),
+                "model_id": _LOCKED_MODEL_ID,
                 "voice_settings": {
-                    "stability": float(VOICE_CFG.get("stability", 0.85)),
-                    "similarity_boost": float(VOICE_CFG.get("similarity_boost", 0.75)),
-                    "style": 0.0,
-                    "use_speaker_boost": True
+                    "stability":        _LOCKED_STABILITY,
+                    "similarity_boost": _LOCKED_SIMILARITY,
+                    "style":            _LOCKED_STYLE,
+                    "use_speaker_boost": _LOCKED_SPKR_BOOST,
                 }
             }
-            # Run requests.post in a threadpool to not block the event loop
             import asyncio
             loop = asyncio.get_event_loop()
-            res = await loop.run_in_executor(None, lambda: requests.post(url, json=data, headers=headers, timeout=8))
-            
+            res = await loop.run_in_executor(
+                None,
+                lambda: __import__("requests").post(url, json=data, headers=headers, timeout=15)
+            )
+
             if not res.ok:
-                logger.error(f"ElevenLabs TTS error: {res.status_code} {res.text[:100]}")
+                logger.error(f"ElevenLabs TTS error: {res.status_code} {res.text[:200]}")
                 raise HTTPException(status_code=503, detail=f"ElevenLabs error: {res.status_code}")
-            
+
             audio_bytes = res.content
             source_label = "elevenlabs"
+
 
         else:
             # Fallback / Default: Edge-TTS (Free, High quality, very human-like for Hindi/English)

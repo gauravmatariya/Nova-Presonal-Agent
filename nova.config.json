@@ -38,12 +38,14 @@
 
   "voice": {
     "tts": {
-      "provider": "edge-tts",
+      "provider": "elevenlabs",
       "_providers": ["browser", "openai", "elevenlabs", "edge-tts"],
-      "voice_id": "EXAVITQu4vr4xnSDxMaL",
+      "voice_id": "1OdiWcH5rqjTEaU7fGu0",
       "model_id": "eleven_multilingual_v2",
-      "stability": 0.85,
-      "similarity_boost": 0.75,
+      "stability": 0.40,
+      "similarity_boost": 0.85,
+      "style": 0.30,
+      "use_speaker_boost": true,
       "openai_voice": "nova",
       "openai_model": "tts-1",
       "voice_name": "Google Hindi",
