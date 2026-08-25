@@ -1100,9 +1100,9 @@ DEFAULT_MODEL = VOICE_CFG.get("openai_model", "tts-1-hd")
 DEFAULT_SPEED = float(VOICE_CFG.get("speed", 1.0))
 
 @app.post("/api/tts", tags=["voice"])
-def tts_endpoint(req: TTSRequest):
+async def tts_endpoint(req: TTSRequest):
     """
-    Text-to-Speech via ElevenLabs (single provider, no fallback chain).
+    Text-to-Speech endpoint with provider selection (Edge-TTS or ElevenLabs).
     Returns MP3 audio bytes.
     """
     text = req.text.strip()
@@ -1113,39 +1113,62 @@ def tts_endpoint(req: TTSRequest):
     if len(text) > 800:
         text = text[:800]
 
-    api_key = os.environ.get("ELEVENLABS_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="ELEVENLABS_API_KEY not set")
-
+    provider = VOICE_CFG.get("provider", "edge-tts")
+    
     try:
-        import requests
-        voice_id = VOICE_CFG.get("voice_id", "EXAVITQu4vr4xnSDxMaL")
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
-        headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
-        data = {
-            "text": text,
-            "model_id": VOICE_CFG.get("model_id", "eleven_multilingual_v2"),
-            "voice_settings": {
-                "stability": float(VOICE_CFG.get("stability", 0.85)),
-                "similarity_boost": float(VOICE_CFG.get("similarity_boost", 0.75)),
-                "style": 0.0,
-                "use_speaker_boost": True
+        if provider == "elevenlabs":
+            api_key = os.environ.get("ELEVENLABS_API_KEY")
+            if not api_key:
+                raise HTTPException(status_code=503, detail="ELEVENLABS_API_KEY not set")
+            import requests
+            voice_id = VOICE_CFG.get("voice_id", "EXAVITQu4vr4xnSDxMaL")
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+            headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
+            data = {
+                "text": text,
+                "model_id": VOICE_CFG.get("model_id", "eleven_multilingual_v2"),
+                "voice_settings": {
+                    "stability": float(VOICE_CFG.get("stability", 0.85)),
+                    "similarity_boost": float(VOICE_CFG.get("similarity_boost", 0.75)),
+                    "style": 0.0,
+                    "use_speaker_boost": True
+                }
             }
-        }
-        res = requests.post(url, json=data, headers=headers, timeout=8)
-        if not res.ok:
-            logger.error(f"ElevenLabs TTS error: {res.status_code} {res.text[:100]}")
-            raise HTTPException(status_code=503, detail=f"ElevenLabs error: {res.status_code}")
+            # Run requests.post in a threadpool to not block the event loop
+            import asyncio
+            loop = asyncio.get_event_loop()
+            res = await loop.run_in_executor(None, lambda: requests.post(url, json=data, headers=headers, timeout=8))
+            
+            if not res.ok:
+                logger.error(f"ElevenLabs TTS error: {res.status_code} {res.text[:100]}")
+                raise HTTPException(status_code=503, detail=f"ElevenLabs error: {res.status_code}")
+            
+            audio_bytes = res.content
+            source_label = "elevenlabs"
 
-        audio_bytes = res.content
-        logger.info(f"TTS: {len(text)}c → {len(audio_bytes)//1024}KB")
+        else:
+            # Fallback / Default: Edge-TTS (Free, High quality, very human-like for Hindi/English)
+            import edge_tts
+            voice = "hi-IN-SwaraNeural"  # Very natural, sweet, and expressive Indian female voice
+            # Rate controls speed: e.g. "-15%" to slow it down (fix jaldi jaldi bol rahi hai)
+            rate_str = "-15%"
+            
+            communicate = edge_tts.Communicate(text, voice, rate=rate_str)
+            audio_data = b""
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_data += chunk["data"]
+            audio_bytes = audio_data
+            source_label = "edge-tts"
+
+        logger.info(f"TTS ({source_label}): {len(text)}c → {len(audio_bytes)//1024}KB")
         return StreamingResponse(
             iter([audio_bytes]),
             media_type="audio/mpeg",
             headers={
                 "Content-Length": str(len(audio_bytes)),
                 "Cache-Control": "no-cache",
-                "X-TTS-Voice": "elevenlabs",
+                "X-TTS-Voice": source_label,
             }
         )
     except HTTPException:

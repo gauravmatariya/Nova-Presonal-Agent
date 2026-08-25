@@ -38,8 +38,8 @@
 
   "voice": {
     "tts": {
-      "provider": "elevenlabs",
-      "_providers": ["browser", "openai", "elevenlabs"],
+      "provider": "edge-tts",
+      "_providers": ["browser", "openai", "elevenlabs", "edge-tts"],
       "voice_id": "EXAVITQu4vr4xnSDxMaL",
       "model_id": "eleven_multilingual_v2",
       "stability": 0.85,

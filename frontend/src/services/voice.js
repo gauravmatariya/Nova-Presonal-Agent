@@ -213,7 +213,7 @@ class NovaTTS {
       const voices = window.speechSynthesis.getVoices();
 
       let voice = null;
-      let rate = 0.82;       // Slower = sweeter, more natural
+      let rate = 0.72;       // Slower = sweeter, more natural (fixed 'jaldi jaldi' issue)
       const pitch = 1.15;    // Slightly higher = softer/warmer
 
       if (detectedLang === 'hi') {
@@ -221,14 +221,14 @@ class NovaTTS {
                 voices.find(v => v.lang?.startsWith('hi')) ||
                 voices.find(v => v.name.includes('Hindi'));
         u.lang = 'hi-IN';
-        rate = 0.82;
+        rate = 0.72;
       } else if (detectedLang === 'gu') {
         voice = voices.find(v => v.lang === 'gu-IN') ||
                 voices.find(v => v.lang?.startsWith('gu')) ||
                 voices.find(v => v.name.includes('Gujarati')) ||
                 voices.find(v => v.lang === 'hi-IN');
         u.lang = 'gu-IN';
-        rate = 0.82;
+        rate = 0.72;
       }
 
       if (!voice) {
