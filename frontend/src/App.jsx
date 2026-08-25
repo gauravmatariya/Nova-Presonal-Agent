@@ -172,22 +172,28 @@ const EMOTION_ICONS = {
 /* Message bubble with emotion awareness */
 function Bubble({ m }) {
   const u = m.role === 'user';
-  const [displayedText, setDisplayedText] = useState(u ? m.text : '');
+  // ── Null safety: text can be undefined if backend sends actions only ──
+  const rawText = (m.text != null ? String(m.text) : '');
+  const [displayedText, setDisplayedText] = useState(u ? rawText : '');
   const emotionData = m.emotion; // attached by processCommand
 
   useEffect(() => {
     if (u) return;
+    if (!rawText) { setDisplayedText(''); return; }
+    setDisplayedText(''); // reset on text change
     let i = 0;
     const t = setInterval(() => {
-      setDisplayedText(prev => prev + m.text.charAt(i));
       i++;
-      if (i >= m.text.length) clearInterval(t);
+      setDisplayedText(rawText.slice(0, i));
+      if (i >= rawText.length) clearInterval(t);
     }, 15);
     return () => clearInterval(t);
-  }, [m.text, u]);
+  }, [rawText, u]);
 
-  const emotionColor = emotionData ? (EMOTION_COLORS[emotionData.detected] || EMOTION_COLORS.neutral) : null;
-  const emotionIcon = emotionData ? (EMOTION_ICONS[emotionData.detected] || '') : '';
+  // ── Null safety for emotion ───────────────────────────────────────
+  const detectedEmotion = emotionData?.detected || null;
+  const emotionColor = detectedEmotion ? (EMOTION_COLORS[detectedEmotion] || EMOTION_COLORS.neutral) : null;
+  const emotionIcon  = detectedEmotion ? (EMOTION_ICONS[detectedEmotion]  || '') : '';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: u ? 'flex-end' : 'flex-start', gap: 4, animation: 'card-in 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) forwards' }}>
@@ -195,7 +201,7 @@ function Bubble({ m }) {
         {!u && <div style={{ width: 20, height: 20, borderRadius: '50%', background: 'linear-gradient(135deg,#00e5ff,#1a6cff)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 800, color: 'white', flexShrink: 0 }}>N</div>}
         <span className="font-display" style={{ fontSize: 9, color: 'var(--text-muted)', letterSpacing: '0.08em' }}>{u ? 'YOU' : 'NOVA'} · {m.time}</span>
         {/* Emotion badge on NOVA replies */}
-        {!u && emotionData && emotionData.detected !== 'neutral' && (
+        {!u && detectedEmotion && detectedEmotion !== 'neutral' && (
           <span style={{
             fontSize: 8, padding: '1px 6px', borderRadius: 99,
             background: `${emotionColor}18`,
@@ -204,16 +210,17 @@ function Bubble({ m }) {
             fontFamily: 'var(--font-display)',
             letterSpacing: '0.1em',
           }}>
-            {emotionIcon} {emotionData.detected.toUpperCase()}
+            {emotionIcon} {detectedEmotion.toUpperCase()}
           </span>
         )}
       </div>
       <div style={{ maxWidth: '82%', padding: '11px 15px', borderRadius: u ? '18px 18px 4px 18px' : '18px 18px 18px 4px', background: u ? 'linear-gradient(135deg,rgba(0,229,255,0.15),rgba(26,108,255,0.22))' : 'rgba(8,18,45,0.75)', border: `1px solid ${u ? 'rgba(0,229,255,0.28)' : 'rgba(255,255,255,0.06)'}`, backdropFilter: 'blur(12px)', boxShadow: u ? '0 4px 20px rgba(0,229,255,0.12)' : 'none' }}>
-        <p style={{ fontSize: 13, lineHeight: 1.65, color: u ? '#e8f4ff' : 'var(--text-secondary)', fontFamily: 'var(--font-body)', margin: 0, whiteSpace: 'pre-wrap' }}>{displayedText}{!u && displayedText.length < m.text.length && <span style={{display:'inline-block', width:4, height:12, background:'var(--cyan)', animation:'blink 1s infinite', verticalAlign:'middle', marginLeft:2}}/>}</p>
+        <p style={{ fontSize: 13, lineHeight: 1.65, color: u ? '#e8f4ff' : 'var(--text-secondary)', fontFamily: 'var(--font-body)', margin: 0, whiteSpace: 'pre-wrap' }}>{displayedText}{!u && displayedText.length < rawText.length && <span style={{display:'inline-block', width:4, height:12, background:'var(--cyan)', animation:'blink 1s infinite', verticalAlign:'middle', marginLeft:2}}/>}</p>
       </div>
     </div>
   );
 }
+
 
 /* Left panel — collapsible drawer */
 function LogPanel({ log, onClose }) {
@@ -590,7 +597,8 @@ export default function App() {
   const [logOpen, setLogOpen] = useState(false);       // collapsible log drawer
   const [unreadLog, setUnreadLog] = useState(0);       // unread log entries badge
   const [statusOpen, setStatusOpen] = useState(false); // collapsible status drawer
-  const [chatOpen, setChatOpen] = useState(false);     // collapsible chat drawer
+  const [chatOpen, setChatOpen] = useState(true);     // chat always open by default ✅
+
   const [liveMode, setLiveMode] = useState(false);     // active conversation mode
   const { status: backendStatus, brainInfo, recheck } = useBackendStatus();
   const chatRef      = useRef();
@@ -1176,7 +1184,8 @@ export default function App() {
                 ? <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <p style={{ color: 'var(--text-muted)', fontSize: 13, fontFamily: 'var(--font-body)', textAlign: 'center' }}>Talk to NOVA naturally<br/>She's listening</p>
                 </div>
-                : msgs.map(m => <Bubble key={m.id} m={m} />)
+                : msgs.filter(m => m && m.role).map(m => <Bubble key={m.id} m={m} />)
+
               }
               {typing && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

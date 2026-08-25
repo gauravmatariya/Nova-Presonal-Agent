@@ -43,9 +43,10 @@ ALLOWED_ACTIONS = {
     "open_app", "close_app",
     "type_text", "key_press", "key_combo", "hotkey",
     "open_url", "search_web",
-    "open_folder",
+    "open_folder", "create_folder",
     "mouse_click", "mouse_move",
     "focus_window", "send_message", "send_file", "run_workflow",
+    "run_command", "write_file", "wait",
 }
 
 # Permanently blocked — never execute
@@ -337,6 +338,10 @@ class ActionEngine:
             "open_url":      self._open_url,
             "search_web":    self._search_web,
             "open_folder":   self._open_folder,
+            "create_folder": self._create_folder,
+            "run_command":   self._run_command,
+            "write_file":    self._write_file,
+            "wait":          self._wait_action,
             "mouse_click":   self._mouse_click,
             "mouse_move":    self._mouse_move,
             "focus_window":  self._focus_window,
@@ -359,28 +364,28 @@ class ActionEngine:
     def _open_app(self, target: str, params: Dict) -> Dict:
         key = target.strip().lower()
 
-        # Check web apps first
+        # Check web apps first — open in browser
         if key in WEB_APPS:
-            webbrowser.open(WEB_APPS[key])
-            return {"success": True, "action": "open_app", "target": target,
-                    "message": f"Opened {target} in browser."}
+            url = WEB_APPS[key]
+            return self._open_url(url, {})
 
-        # Windows registry
+        # Windows
         if platform.system() == "Windows":
             exe = WIN_APPS.get(key, key)
             try:
-                result = subprocess.run(
-                    ["cmd", "/c", "start", "", exe],
-                    capture_output=True, text=True, timeout=8,
-                )
-                if result.returncode == 0:
+                # Use os.startfile for ms-settings: and ms-* protocol URIs
+                if exe.startswith("ms-"):
+                    os.startfile(exe)
                     return {"success": True, "action": "open_app", "target": target,
                             "message": f"Opened {target}."}
-                return {"success": False, "action": "open_app", "target": target,
-                        "message": f"Could not open '{target}': {result.stderr.strip()}"}
-            except subprocess.TimeoutExpired:
-                return {"success": False, "action": "open_app", "target": target,
-                        "message": f"Timed out opening {target}."}
+                # For regular apps, use Popen (non-blocking)
+                subprocess.Popen(
+                    ["cmd", "/c", "start", "", exe],
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                    close_fds=True,
+                )
+                return {"success": True, "action": "open_app", "target": target,
+                        "message": f"Opened {target}."}
             except Exception as e:
                 return {"success": False, "action": "open_app", "target": target,
                         "message": str(e)}
@@ -388,15 +393,12 @@ class ActionEngine:
         # macOS
         elif platform.system() == "Darwin":
             try:
-                r = subprocess.run(["open", "-a", target],
-                                   capture_output=True, text=True, timeout=8)
-                if r.returncode == 0:
-                    return {"success": True, "action": "open_app", "target": target,
-                            "message": f"Opened {target}."}
-            except Exception:
-                pass
-            return {"success": False, "action": "open_app", "target": target,
-                    "message": f"Could not open '{target}'."}
+                subprocess.Popen(["open", "-a", target])
+                return {"success": True, "action": "open_app", "target": target,
+                        "message": f"Opened {target}."}
+            except Exception as e:
+                return {"success": False, "action": "open_app", "target": target,
+                        "message": str(e)}
 
         return {"success": False, "action": "open_app", "target": target,
                 "message": f"Unsupported OS: {platform.system()}"}
@@ -527,15 +529,25 @@ class ActionEngine:
             url = "https://" + url
         try:
             if platform.system() == "Windows":
-                subprocess.run(["cmd", "/c", "start", "", url],
-                               capture_output=True, timeout=5)
+                # os.startfile is the most reliable way to open URLs in Windows
+                # It uses the Shell association — works even from background services
+                os.startfile(url)
+            elif platform.system() == "Darwin":
+                subprocess.Popen(["open", url])
             else:
-                webbrowser.open(url)
+                subprocess.Popen(["xdg-open", url])
+            logger.info(f"Opened URL: {url}")
             return {"success": True, "action": "open_url", "target": url,
                     "message": f"Opened {url}"}
         except Exception as e:
-            return {"success": False, "action": "open_url", "target": url,
-                    "message": str(e)}
+            # Fallback to webbrowser module
+            try:
+                webbrowser.open(url)
+                return {"success": True, "action": "open_url", "target": url,
+                        "message": f"Opened {url} (via browser module)"}
+            except Exception as e2:
+                return {"success": False, "action": "open_url", "target": url,
+                        "message": str(e2)}
 
     def _search_web(self, target: str, params: Dict) -> Dict:
         engine = params.get("engine", "google").lower()
@@ -547,17 +559,7 @@ class ActionEngine:
         }
         base = engines.get(engine, engines["google"])
         url = base + urllib.parse.quote_plus(target)
-        try:
-            if platform.system() == "Windows":
-                subprocess.run(["cmd", "/c", "start", "", url],
-                               capture_output=True, timeout=5)
-            else:
-                webbrowser.open(url)
-            return {"success": True, "action": "search_web", "target": target,
-                    "url": url, "message": f"Searched '{target}' on {engine}"}
-        except Exception as e:
-            return {"success": False, "action": "search_web", "target": target,
-                    "message": str(e)}
+        return self._open_url(url, {})
 
     # ── Folder Navigation ─────────────────────────────────────────
 
@@ -634,6 +636,102 @@ class ActionEngine:
         result = auto.run_steps(steps, retry_count=params.get("retry", 1))
         result["action"] = "run_workflow"
         return result
+
+    # ── File System Actions ────────────────────────────────────────
+
+    def _create_folder(self, target: str, params: Dict) -> Dict:
+        """Create a folder (and all parents) at the given path."""
+        # Expand environment variables like %USERPROFILE%
+        path = os.path.expandvars(target.strip())
+        try:
+            os.makedirs(path, exist_ok=True)
+            logger.info(f"Created folder: {path}")
+            return {"success": True, "action": "create_folder", "target": path,
+                    "message": f"Folder created: {path}"}
+        except Exception as e:
+            return {"success": False, "action": "create_folder", "target": path,
+                    "message": f"Failed to create folder: {e}"}
+
+    def _write_file(self, target: str, params: Dict) -> Dict:
+        """
+        Write content to a file. Target format: 'filepath|content'
+        or pass content in params['content'].
+        """
+        content = params.get("content", "")
+        filepath = target.strip()
+        
+        if "|" in target and not content:
+            parts = target.split("|", 1)
+            filepath = parts[0].strip()
+            content = parts[1]
+
+        filepath = os.path.expandvars(filepath)
+        try:
+            # Create parent directories if needed
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(content)
+            logger.info(f"Wrote file: {filepath} ({len(content)} chars)")
+            return {"success": True, "action": "write_file", "target": filepath,
+                    "message": f"File written: {filepath}"}
+        except Exception as e:
+            return {"success": False, "action": "write_file", "target": filepath,
+                    "message": f"Failed to write file: {e}"}
+
+    def _run_command(self, target: str, params: Dict) -> Dict:
+        """
+        Run a safe shell command (PowerShell on Windows).
+        Blocked patterns are checked first.
+        """
+        cmd = target.strip()
+        
+        # Safety check
+        if _DANGEROUS_PATTERNS.search(cmd):
+            return {"success": False, "action": "run_command", "target": cmd,
+                    "message": "Command blocked: contains dangerous pattern"}
+        
+        try:
+            if platform.system() == "Windows":
+                # Run via PowerShell, non-interactive
+                result = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                    capture_output=True, text=True, timeout=15
+                )
+            else:
+                result = subprocess.run(
+                    cmd, shell=True, capture_output=True, text=True, timeout=15
+                )
+            
+            success = result.returncode == 0
+            output = (result.stdout or result.stderr or "").strip()[:200]
+            logger.info(f"Command {'OK' if success else 'FAILED'}: {cmd[:60]} → {output[:80]}")
+            return {
+                "success": success,
+                "action": "run_command",
+                "target": cmd,
+                "message": output if output else ("Done" if success else "Command failed"),
+                "returncode": result.returncode,
+            }
+        except subprocess.TimeoutExpired:
+            return {"success": False, "action": "run_command", "target": cmd,
+                    "message": "Command timed out (15s)"}
+        except Exception as e:
+            return {"success": False, "action": "run_command", "target": cmd,
+                    "message": f"Command error: {e}"}
+
+    def _wait_action(self, target: str, params: Dict) -> Dict:
+        """Wait for N seconds."""
+        try:
+            secs = float(target) if target else float(params.get("seconds", 1.0))
+            secs = min(secs, 10.0)  # max 10s wait
+            time.sleep(secs)
+            return {"success": True, "action": "wait", "target": target,
+                    "message": f"Waited {secs}s"}
+        except Exception as e:
+            return {"success": False, "action": "wait", "target": target,
+                    "message": str(e)}
+
+
 
     # ── Introspection ─────────────────────────────────────────────
 

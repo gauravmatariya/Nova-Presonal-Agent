@@ -28,6 +28,7 @@ const WAKE_WORDS = [
   'hey nova', 'ok nova', 'hi nova', 'hello nova', 'nova',
   'a nova', 'hey nava', 'ok nava', 'hey no va',
   'hey nova,', 'okay nova', 'oh nova',
+  'हे नोवा', 'नोवा'
 ];
 
 // ── Config ──────────────────────────────────────────────────────
@@ -61,7 +62,7 @@ function makeSR(opts = {}) {
   const r           = new SR();
   r.continuous      = opts.continuous ?? false;
   r.interimResults  = opts.interim    ?? false;
-  r.lang            = opts.lang       ?? 'hi-IN';
+  r.lang            = opts.lang       ?? 'en-IN';
   r.maxAlternatives = opts.alts       ?? 3;
   return r;
 }
@@ -85,6 +86,7 @@ function stripWakeWord(text) {
     .trim()
     .replace(/^(hey|ok|okay|hi|hello|oh|a)\s*(nova|nava|no\s+va)[,.\s]*/i, '')
     .replace(/^nova[,.\s]*/i, '')
+    .replace(/^(हे|ओके|हाय|हेलो)?\s*(नोवा)[,.\s]*/i, '')
     .trim();
 }
 

@@ -109,7 +109,15 @@ class TaskPlanner:
     """
 
     def create_plan(self, intent: Dict) -> Dict:
-        """Generate plan. Rule-based first, AI enrichment if fast."""
+        """Generate plan. AI-powered for complex tasks, rule-based for simple ones."""
+        
+        # For complex tasks, try AI planning first (with strict timeout)
+        if intent.get("complexity") in ("complex", "moderate"):
+            ai_plan = self._ai_plan(intent)
+            if ai_plan:
+                return ai_plan
+
+        # Rule-based planning (always works)
         steps = []
         for sub_task in intent.get("sub_tasks", [intent["goal"]]):
             steps.extend(self._plan_subtask(sub_task.lower(), sub_task, intent))
@@ -128,6 +136,119 @@ class TaskPlanner:
             "source": "rules",
             "complexity": intent.get("complexity", "simple"),
         }
+
+    def _ai_plan(self, intent: Dict) -> Optional[Dict]:
+        """
+        Use AI brain (Groq) to generate detailed plan for complex tasks.
+        Returns plan dict or None if AI planning fails/times out.
+        """
+        try:
+            from modules.brain import get_brain
+            brain = get_brain()
+            
+            goal = intent["goal"]
+            
+            ai_prompt = f"""You are a task planning AI for a Windows computer automation agent.
+
+The user wants to: "{goal}"
+
+Generate a detailed step-by-step execution plan as a JSON array. Each step must be an object with:
+- "action": one of: open_app, focus_window, type_text, key_combo, key_press, search_web, open_url, create_folder, create_file, write_file, run_command, wait
+- "target": the specific target (app name, text to type, key combination, folder path, URL, command)
+- "description": human-readable description of what this step does
+- "delay_after": seconds to wait after this step (number, e.g. 1.5)
+- "critical": true if this step must succeed (boolean)
+
+IMPORTANT RULES:
+1. For "create_folder": target = full Windows path like "C:\\Users\\USER\\Desktop\\MyProject"
+2. For "open_app": target = app name like "vscode", "chrome", "notepad", "powershell"  
+3. For "type_text": target = exact text to type
+4. For "key_combo": target = keys like "ctrl+shift+grave" (for VS Code terminal)
+5. For "run_command": target = command to run in terminal
+6. For "write_file": target = "filepath|content" (pipe-separated)
+7. Use %USERPROFILE% or C:\\Users\\PC for the user's home directory
+8. ALWAYS include focus_window step after open_app with delay 2.0
+9. For VS Code: open folder with "code C:\\path\\to\\folder" as run_command
+
+Return ONLY the JSON array, no explanation. Example format:
+[
+  {{"action": "create_folder", "target": "C:\\\\Users\\\\PC\\\\Desktop\\\\MyProject", "description": "Create project folder", "delay_after": 0.5, "critical": true}},
+  {{"action": "run_command", "target": "code C:\\\\Users\\\\PC\\\\Desktop\\\\MyProject", "description": "Open folder in VS Code", "delay_after": 3.0, "critical": true}}
+]"""
+
+            result = None
+            def _call_brain():
+                nonlocal result
+                try:
+                    result = brain.chat(
+                        [{"role": "user", "content": ai_prompt}],
+                        system_prompt="You are a JSON-only task planning AI. Return ONLY valid JSON arrays, no markdown, no explanation."
+                    )
+                except Exception as e:
+                    logger.warning(f"AI plan brain error: {e}")
+
+            thread = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            future = thread.submit(_call_brain)
+            future.result(timeout=8)  # 8 second timeout
+
+            if not result:
+                return None
+
+            # Parse JSON from result
+            # Strip markdown code blocks if present
+            clean = result.strip()
+            if "```" in clean:
+                clean = re.sub(r'```(?:json)?\s*', '', clean).strip()
+                clean = clean.rstrip('`').strip()
+
+            # Find JSON array
+            start = clean.find('[')
+            end = clean.rfind(']')
+            if start == -1 or end == -1:
+                logger.warning("AI plan: no JSON array found in response")
+                return None
+
+            steps_raw = json.loads(clean[start:end+1])
+            
+            # Validate and normalize steps
+            steps = []
+            for i, s in enumerate(steps_raw):
+                if not isinstance(s, dict) or "action" not in s:
+                    continue
+                steps.append({
+                    "id": i + 1,
+                    "action": s.get("action", "wait"),
+                    "target": str(s.get("target", "")),
+                    "description": s.get("description", f"Step {i+1}"),
+                    "verify": s.get("verify", "Step completed?"),
+                    "fallback": s.get("fallback", "Retry"),
+                    "delay_after": float(s.get("delay_after", 1.0)),
+                    "critical": bool(s.get("critical", True)),
+                })
+
+            if not steps:
+                return None
+
+            logger.info(f"AI plan generated: {len(steps)} steps for '{goal[:50]}'")
+            return {
+                "plan_name": f"AI Plan: {goal[:60]}",
+                "steps": steps,
+                "total_steps": len(steps),
+                "source": "ai",
+                "complexity": intent.get("complexity", "complex"),
+            }
+
+        except concurrent.futures.TimeoutError:
+            logger.warning("AI planning timed out (8s) — using rule-based fallback")
+            return None
+        except json.JSONDecodeError as e:
+            logger.warning(f"AI plan JSON parse failed: {e}")
+            return None
+        except Exception as e:
+            logger.warning(f"AI planning failed: {e}")
+            return None
+
+
 
     def _plan_subtask(self, sub: str, original: str, intent: Dict) -> List[Dict]:
         steps = []

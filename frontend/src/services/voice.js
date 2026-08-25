@@ -213,31 +213,34 @@ class NovaTTS {
       const voices = window.speechSynthesis.getVoices();
 
       let voice = null;
-      let rate = 0.95;
-      const pitch = 1.05;
+      let rate = 0.82;       // Slower = sweeter, more natural
+      const pitch = 1.15;    // Slightly higher = softer/warmer
 
       if (detectedLang === 'hi') {
         voice = voices.find(v => v.lang === 'hi-IN') ||
                 voices.find(v => v.lang?.startsWith('hi')) ||
                 voices.find(v => v.name.includes('Hindi'));
         u.lang = 'hi-IN';
-        rate = 0.9;
+        rate = 0.82;
       } else if (detectedLang === 'gu') {
         voice = voices.find(v => v.lang === 'gu-IN') ||
                 voices.find(v => v.lang?.startsWith('gu')) ||
                 voices.find(v => v.name.includes('Gujarati')) ||
                 voices.find(v => v.lang === 'hi-IN');
         u.lang = 'gu-IN';
-        rate = 0.9;
+        rate = 0.82;
       }
 
       if (!voice) {
+        // Prefer the sweetest, softest female voices available
         const PREFERRED = [
-          'Google UK English Female',
+          'Microsoft Zira Desktop',
           'Microsoft Zira',
+          'Google UK English Female',
           'Samantha',
           'Microsoft Hazel',
           'Karen', 'Moira', 'Tessa',
+          'Victoria',
         ];
         voice = PREFERRED.reduce((found, name) =>
           found || voices.find(v => v.name.includes(name)), null

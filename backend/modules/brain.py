@@ -3,7 +3,7 @@ NOVA Brain Module — Pluggable AI Provider Interface
 ═══════════════════════════════════════════════════════
 
 To switch brain providers, change nova.config.json:
-  "brain": { "provider": "ollama", "model": "llama3" }
+  "brain": { "provider": "groq", "model": "llama-3.3-70b-versatile" }
 
 Supported providers:
   local      — rule-based local engine (always works, no key needed)
@@ -11,7 +11,10 @@ Supported providers:
   openai     — OpenAI GPT-4o, GPT-4-turbo, GPT-3.5-turbo
   anthropic  — Anthropic Claude 3 (haiku, sonnet, opus)
   gemini     — Google Gemini (gemini-pro, gemini-1.5-flash, gemini-2.0-flash)
-  hybrid     — Smart router: auto-detects available keys, routes by query type
+  groq       — Groq API — Llama 3.3 70B, super fast, FREE tier
+  deepseek   — DeepSeek API — best for coding tasks
+  nvidia     — NVIDIA NIM — Llama 3.1 70B via NVIDIA cloud
+  hybrid     — Smart router: Groq (primary) → DeepSeek (coding) → Gemini → OpenRouter
 
 Adding a new provider:
   1. Add a class below that inherits BrainProvider
@@ -435,58 +438,66 @@ class HybridBrain(BrainProvider):
     def __init__(self):
         hybrid_cfg = BRAIN_CONFIG.get("hybrid_models", {})
 
-        # Build provider instances with model overrides from hybrid config
+        # Build provider instances
         self._providers: Dict[str, BrainProvider] = {}
         self._primary = None
         self._primary_name = "none"
 
-        # Detect OpenRouter keys — these ALL route through OpenAI provider
-        openai_key = os.environ.get("OPENAI_API_KEY", "")
-        anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
-        gemini_key = os.environ.get("GEMINI_API_KEY", "")
+        # Check all keys
+        groq_key     = os.environ.get("GROQ_API_KEY", "")
+        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
+        openai_key   = os.environ.get("OPENAI_API_KEY", "")
+        anthropic_key= os.environ.get("ANTHROPIC_API_KEY", "")
+        gemini_key   = os.environ.get("GEMINI_API_KEY", "")
+        nvidia_key   = os.environ.get("NVIDIA_API_KEY", "")
+
         _is_openrouter = openai_key.startswith("sk-or-")
         _anthropic_is_openrouter = anthropic_key.startswith("sk-or-")
-        _gemini_is_openrouter = gemini_key.startswith("sk-or-")
-        _gemini_is_native = bool(gemini_key and not _gemini_is_openrouter)
+        _gemini_is_native = bool(gemini_key and gemini_key.startswith("AIza"))
 
-        logger.info(f"HybridBrain init: openai={'openrouter' if _is_openrouter else 'native'}, "
-                    f"anthropic={'openrouter' if _anthropic_is_openrouter else 'native'}, "
-                    f"gemini={'native' if _gemini_is_native else 'openrouter' if _gemini_is_openrouter else 'none'}")
+        logger.info(
+            f"HybridBrain init: groq={'✓' if groq_key else '✗'}, "
+            f"deepseek={'✓' if deepseek_key else '✗'}, "
+            f"gemini={'native' if _gemini_is_native else '✗'}, "
+            f"openai={'openrouter' if _is_openrouter else 'native' if openai_key else '✗'}"
+        )
 
-        # Map friendly names → OpenRouter model IDs (updated June 2026)
-        _or_model_map = {
-            # Claude models — old names → current OpenRouter IDs
-            "claude-3-7-sonnet-20250219": "anthropic/claude-sonnet-4",
-            "claude-3-5-sonnet-latest": "anthropic/claude-sonnet-4",
-            "claude-3.5-sonnet": "anthropic/claude-sonnet-4",
-            "claude-sonnet-4": "anthropic/claude-sonnet-4",
-            "claude-sonnet-4.5": "anthropic/claude-sonnet-4.5",
-            "claude-opus-4": "anthropic/claude-opus-4",
-            "claude-opus-4.5": "anthropic/claude-opus-4.5",
-            "claude-opus-4.6": "anthropic/claude-opus-4.6",
-            "claude-opus-4.8": "anthropic/claude-opus-4.8",
-            "claude-3-haiku": "anthropic/claude-3-haiku",
-            "claude-3.5-haiku": "anthropic/claude-3.5-haiku",
-            "claude-haiku-4.5": "anthropic/claude-haiku-4.5",
-            # GPT models
-            "gpt-4o-mini": "openai/gpt-4o-mini",
-            "gpt-4o": "openai/gpt-4o",
-            # Gemini models — old names → current OpenRouter IDs
-            "gemini-1.5-flash": "google/gemini-2.5-flash",
-            "gemini-2.0-flash": "google/gemini-2.5-flash",
-            "gemini-2.5-flash": "google/gemini-2.5-flash",
-            "gemini-1.5-pro": "google/gemini-2.5-pro",
-            "gemini-2.5-pro": "google/gemini-2.5-pro",
-            # DeepSeek models
-            "deepseek-chat": "deepseek/deepseek-chat",
-            "deepseek-r1": "deepseek/deepseek-r1",
-        }
+        # === 1. GROQ — Primary (fastest, free Llama 70B) ===
+        if groq_key:
+            try:
+                groq_model = hybrid_cfg.get("conversation", "llama-3.3-70b-versatile")
+                groq_brain = GroqBrain(model=groq_model)
+                if groq_brain.health().get("ok"):
+                    self._providers["groq"] = groq_brain
+                    logger.info(f"  Hybrid: groq ✓ (model: {groq_model})")
+            except Exception as e:
+                logger.warning(f"  Hybrid: groq ✗ ({e})")
 
-        # === 1. Native Gemini (FREE TIER — highest priority for reliability) ===
+        # === 2. DeepSeek — Coding tasks ===
+        if deepseek_key:
+            try:
+                ds_model = hybrid_cfg.get("coding", "deepseek-chat")
+                ds_brain = DeepSeekBrain(model=ds_model)
+                if ds_brain.health().get("ok"):
+                    self._providers["deepseek"] = ds_brain
+                    logger.info(f"  Hybrid: deepseek ✓ (model: {ds_model})")
+            except Exception as e:
+                logger.warning(f"  Hybrid: deepseek ✗ ({e})")
+
+        # === 3. NVIDIA NIM — optional fallback ===
+        if nvidia_key:
+            try:
+                nv_brain = NvidiaBrain()
+                if nv_brain.health().get("ok"):
+                    self._providers["nvidia"] = nv_brain
+                    logger.info(f"  Hybrid: nvidia ✓")
+            except Exception as e:
+                logger.warning(f"  Hybrid: nvidia ✗ ({e})")
+
+        # === 4. Native Gemini ===
         if _gemini_is_native:
             try:
                 gemini_model = hybrid_cfg.get("speed", "gemini-2.0-flash")
-                # Try SDK first, fallback to REST
                 try:
                     gemini_brain = GeminiBrain(model=gemini_model)
                     if gemini_brain.health().get("ok"):
@@ -500,58 +511,30 @@ class HybridBrain(BrainProvider):
             except Exception as e:
                 logger.warning(f"  Hybrid: gemini_native ✗ ({e})")
 
-        # === 2. Conversation Provider (Prefers Native Anthropic) ===
-        try:
-            conv_model = hybrid_cfg.get("conversation", "claude-3-7-sonnet-20250219")
-            if anthropic_key and not _anthropic_is_openrouter:
+        # === 5. Conversation Provider (Native Anthropic) ===
+        if anthropic_key and not _anthropic_is_openrouter:
+            try:
+                conv_model = hybrid_cfg.get("conversation", "claude-3-7-sonnet-20250219")
                 conv_brain = AnthropicBrain(model=conv_model)
                 if conv_brain.health().get("ok"):
                     self._providers["conversation"] = conv_brain
                     logger.info(f"  Hybrid: conversation ✓ (Native Anthropic → {conv_model})")
-            elif _is_openrouter:
-                conv_or_model = _or_model_map.get(conv_model, conv_model)
-                conv_brain = OpenAIBrain(model=conv_or_model)
-                if conv_brain.health().get("ok"):
-                    self._providers["conversation"] = conv_brain
-                    logger.info(f"  Hybrid: conversation ✓ (OpenRouter → {conv_or_model})")
-        except Exception as e:
-            logger.warning(f"  Hybrid: conversation ✗ (Init error: {e})")
+            except Exception as e:
+                logger.warning(f"  Hybrid: conversation ✗ ({e})")
 
-        # === 3. Speed Provider (Prefers Native Gemini) ===
-        try:
-            speed_model = hybrid_cfg.get("speed", "gemini-1.5-flash")
-            if gemini_key and not _gemini_is_openrouter:
-                speed_brain = GeminiBrain(model=speed_model)
-                if speed_brain.health().get("ok"):
-                    self._providers["speed"] = speed_brain
-                    logger.info(f"  Hybrid: speed ✓ (Native Gemini → {speed_model})")
-            elif _is_openrouter:
-                speed_or_model = _or_model_map.get(speed_model, speed_model)
-                speed_brain = OpenAIBrain(model=speed_or_model)
-                if speed_brain.health().get("ok"):
-                    self._providers["speed"] = speed_brain
-                    logger.info(f"  Hybrid: speed ✓ (OpenRouter → {speed_or_model})")
-        except Exception as e:
-            logger.warning(f"  Hybrid: speed ✗ (Init error: {e})")
+        # === 6. OpenRouter (fallback for everything) ===
+        if _is_openrouter:
+            try:
+                # Use OpenRouter as generic fallback
+                or_model = "google/gemini-2.5-flash"  # best free model on OR
+                or_brain = OpenAIBrain(model=or_model)
+                if or_brain.health().get("ok"):
+                    self._providers["openrouter"] = or_brain
+                    logger.info(f"  Hybrid: openrouter ✓ (model: {or_model})")
+            except Exception as e:
+                logger.warning(f"  Hybrid: openrouter ✗ ({e})")
 
-        # === 4. Coding Provider (Prefers Native Anthropic) ===
-        try:
-            code_model = hybrid_cfg.get("coding", "claude-3-7-sonnet-20250219")
-            if anthropic_key and not _anthropic_is_openrouter:
-                code_brain = AnthropicBrain(model=code_model)
-                if code_brain.health().get("ok"):
-                    self._providers["coding"] = code_brain
-                    logger.info(f"  Hybrid: coding ✓ (Native Anthropic → {code_model})")
-            elif _is_openrouter:
-                code_or_model = _or_model_map.get(code_model, code_model)
-                code_brain = OpenAIBrain(model=code_or_model)
-                if code_brain.health().get("ok"):
-                    self._providers["coding"] = code_brain
-                    logger.info(f"  Hybrid: coding ✓ (OpenRouter → {code_or_model})")
-        except Exception as e:
-            logger.warning(f"  Hybrid: coding ✗ (Init error: {e})")
-
-        # Also try Ollama as last resort
+        # === 7. Ollama (local last resort) ===
         try:
             ollama = OllamaBrain()
             if ollama.health().get("ok"):
@@ -560,8 +543,8 @@ class HybridBrain(BrainProvider):
         except Exception:
             pass
 
-        # Pick primary: gemini_native > conversation > speed > coding > ollama
-        for pref in ["gemini_native", "conversation", "speed", "coding", "ollama"]:
+        # Pick primary: groq > deepseek > gemini_native > conversation > nvidia > openrouter > ollama
+        for pref in ["groq", "deepseek", "gemini_native", "conversation", "nvidia", "openrouter", "ollama"]:
             if pref in self._providers:
                 self._primary = self._providers[pref]
                 self._primary_name = pref
@@ -571,13 +554,14 @@ class HybridBrain(BrainProvider):
         if available:
             logger.info(f"HybridBrain initialized: {available} (primary: {self._primary_name})")
         else:
-            logger.warning("HybridBrain: NO providers available — check your API keys in .env")
+            logger.warning("HybridBrain: NO providers available — check API keys in .env")
 
         self._route_map = {
-            "conversation": "conversation",
-            "coding":       "coding",
-            "speed":        "speed",
+            "conversation": "groq",       # Groq for casual chat (fastest)
+            "coding":       "deepseek",   # DeepSeek for code
+            "speed":        "groq",       # Groq for quick answers
         }
+
 
     def _classify(self, text: str) -> str:
         """Classify user query into conversation, coding, or speed."""
@@ -654,6 +638,183 @@ class HybridBrain(BrainProvider):
         }
 
 
+
+# ── Provider: Groq (Super Fast FREE Llama 3.3 70B) ───────────────
+
+class GroqBrain(BrainProvider):
+    """
+    Groq API — Runs Llama 3.3 70B at lightning speed (100+ tokens/sec).
+    FREE tier: 14,400 requests/day, 500,000 tokens/min.
+    Get key: https://console.groq.com
+    Models: llama-3.3-70b-versatile, llama-3.1-70b-versatile, mixtral-8x7b-32768
+    """
+
+    GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+    def __init__(self, model: str = None):
+        self.model = model or BRAIN_CONFIG.get("model", "llama-3.3-70b-versatile")
+        self.api_key = os.environ.get("GROQ_API_KEY")
+
+    def chat(self, messages: List[Dict], system_prompt: str = "") -> str:
+        if not self.api_key:
+            raise ValueError("GROQ_API_KEY not set in .env")
+        try:
+            import requests
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            }
+            full_messages = []
+            if system_prompt:
+                full_messages.append({"role": "system", "content": system_prompt})
+            full_messages.extend(messages)
+
+            payload = {
+                "model": self.model,
+                "messages": full_messages,
+                "temperature": BRAIN_CONFIG.get("temperature", 0.85),
+                "max_tokens": int(BRAIN_CONFIG.get("max_tokens", 800)),
+                "stream": False,
+            }
+            res = requests.post(
+                self.GROQ_API_URL, json=payload, headers=headers, timeout=20
+            )
+            if res.status_code == 200:
+                return res.json()["choices"][0]["message"]["content"]
+            elif res.status_code == 429:
+                raise ValueError("Groq rate limited — thodi der baad try karo")
+            elif res.status_code == 401:
+                raise ValueError("Groq API key invalid")
+            else:
+                err = res.json().get("error", {}).get("message", res.text[:200])
+                raise ValueError(f"Groq API error {res.status_code}: {err}")
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.error(f"Groq error: {e}")
+            raise
+
+    def health(self) -> dict:
+        if not self.api_key:
+            return {"ok": False, "message": "GROQ_API_KEY not set"}
+        return {"ok": True, "message": f"Groq ready (model: {self.model})"}
+
+
+# ── Provider: DeepSeek (Coding + Reasoning) ──────────────────────
+
+class DeepSeekBrain(BrainProvider):
+    """
+    DeepSeek API — Best for coding tasks, very smart and cheap.
+    OpenAI-compatible API. Requires DEEPSEEK_API_KEY.
+    Models: deepseek-chat (V3), deepseek-coder, deepseek-reasoner (R1)
+    """
+
+    DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions"
+
+    def __init__(self, model: str = None):
+        self.model = model or "deepseek-chat"
+        self.api_key = os.environ.get("DEEPSEEK_API_KEY")
+
+    def chat(self, messages: List[Dict], system_prompt: str = "") -> str:
+        if not self.api_key:
+            raise ValueError("DEEPSEEK_API_KEY not set in .env")
+        try:
+            import requests
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            }
+            full_messages = []
+            if system_prompt:
+                full_messages.append({"role": "system", "content": system_prompt})
+            full_messages.extend(messages)
+
+            payload = {
+                "model": self.model,
+                "messages": full_messages,
+                "temperature": BRAIN_CONFIG.get("temperature", 0.7),
+                "max_tokens": int(BRAIN_CONFIG.get("max_tokens", 800)),
+                "stream": False,
+            }
+            res = requests.post(
+                self.DEEPSEEK_API_URL, json=payload, headers=headers, timeout=25
+            )
+            if res.status_code == 200:
+                return res.json()["choices"][0]["message"]["content"]
+            elif res.status_code == 429:
+                raise ValueError("DeepSeek rate limited")
+            elif res.status_code == 401:
+                raise ValueError("DeepSeek API key invalid")
+            else:
+                err = res.json().get("error", {}).get("message", res.text[:200])
+                raise ValueError(f"DeepSeek API error {res.status_code}: {err}")
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.error(f"DeepSeek error: {e}")
+            raise
+
+    def health(self) -> dict:
+        if not self.api_key:
+            return {"ok": False, "message": "DEEPSEEK_API_KEY not set"}
+        return {"ok": True, "message": f"DeepSeek ready (model: {self.model})"}
+
+
+# ── Provider: NVIDIA NIM (Optional — Llama 3.1 70B) ──────────────
+
+class NvidiaBrain(BrainProvider):
+    """
+    NVIDIA NIM API — Runs Llama 3.1 70B Instruct on NVIDIA's cloud.
+    OpenAI-compatible API. Requires NVIDIA_API_KEY.
+    """
+
+    NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+
+    def __init__(self, model: str = None):
+        self.model = model or "meta/llama-3.1-70b-instruct"
+        self.api_key = os.environ.get("NVIDIA_API_KEY")
+
+    def chat(self, messages: List[Dict], system_prompt: str = "") -> str:
+        if not self.api_key:
+            raise ValueError("NVIDIA_API_KEY not set in .env")
+        try:
+            import requests
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            }
+            full_messages = []
+            if system_prompt:
+                full_messages.append({"role": "system", "content": system_prompt})
+            full_messages.extend(messages)
+
+            payload = {
+                "model": self.model,
+                "messages": full_messages,
+                "temperature": BRAIN_CONFIG.get("temperature", 0.7),
+                "max_tokens": int(BRAIN_CONFIG.get("max_tokens", 800)),
+                "stream": False,
+            }
+            res = requests.post(
+                self.NVIDIA_API_URL, json=payload, headers=headers, timeout=25
+            )
+            if res.status_code == 200:
+                return res.json()["choices"][0]["message"]["content"]
+            else:
+                err = res.json().get("error", {}).get("message", res.text[:200])
+                raise ValueError(f"NVIDIA NIM error {res.status_code}: {err}")
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.error(f"NVIDIA error: {e}")
+            raise
+
+    def health(self) -> dict:
+        if not self.api_key:
+            return {"ok": False, "message": "NVIDIA_API_KEY not set"}
+        return {"ok": True, "message": f"NVIDIA NIM ready (model: {self.model})"}
+
+
 # ── Provider Registry ─────────────────────────────────────────────
 
 PROVIDERS: Dict[str, type] = {
@@ -662,8 +823,40 @@ PROVIDERS: Dict[str, type] = {
     "openai":    OpenAIBrain,
     "anthropic": AnthropicBrain,
     "gemini":    GeminiBrain,
+    "groq":      GroqBrain,
+    "deepseek":  DeepSeekBrain,
+    "nvidia":    NvidiaBrain,
     "hybrid":    HybridBrain,
 }
+
+# ── Singleton instance ─────────────────────────────────────────────
+
+_brain_instance: BrainProvider = None
+
+def get_brain() -> BrainProvider:
+    """Get the configured brain instance (singleton)."""
+    global _brain_instance
+    if _brain_instance is None:
+        provider_name = BRAIN_CONFIG.get("provider", "local")
+        provider_class = PROVIDERS.get(provider_name, LocalBrain)
+        _brain_instance = provider_class()
+        logger.info(f"Brain initialized: {provider_name} ({provider_class.__name__})")
+    return _brain_instance
+
+
+def get_brain_info() -> dict:
+    """Returns current brain status for the /api/status endpoint."""
+    brain = get_brain()
+    provider = BRAIN_CONFIG.get("provider", "local")
+    model = BRAIN_CONFIG.get("model", "local")
+    health = brain.health()
+    return {
+        "provider": provider,
+        "model": model,
+        "healthy": health["ok"],
+        "message": health["message"],
+    }
+
 
 # ── Singleton instance ─────────────────────────────────────────────
 

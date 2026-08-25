@@ -660,11 +660,58 @@ def _execute_chat_actions(reply_text: str) -> tuple:
         try:
             engine = get_action_engine()
 
-            if action_type in ("open_app", "search_web", "open_url",
-                               "type_text", "key_press", "key_combo",
-                               "open_folder", "close_app",
-                               "mouse_click", "mouse_move",
-                               "focus_window", "send_file"):
+            if action_type == "autonomous_plan":
+                # Full autonomous planning + execution system
+                from modules.task_planner import get_autonomous_agent
+                import threading
+                agent = get_autonomous_agent()
+                
+                # Run in background to prevent chat timeout
+                def _run_bg():
+                    try:
+                        agent.run(target)
+                    except Exception as e:
+                        logger.error(f"Background plan failed: {e}")
+                
+                t = threading.Thread(target=_run_bg, daemon=True)
+                t.start()
+                
+                result["success"] = True
+                result["message"] = "Plan execution started in background"
+                result["steps"] = 0
+                result["plan"] = {}
+                result["log"] = []
+
+            elif action_type == "autonomous":
+                # Legacy screen-aware autonomous execution
+                from modules.screen_agent import get_screen_agent
+                import threading
+                agent = get_screen_agent()
+                
+                def _run_bg():
+                    try:
+                        agent.execute_task(task=target)
+                    except Exception as e:
+                        logger.error(f"Background task failed: {e}")
+                
+                t = threading.Thread(target=_run_bg, daemon=True)
+                t.start()
+                
+                result["success"] = True
+                result["message"] = "Autonomous task started in background"
+                result["steps"] = 0
+                result["log"] = []
+
+            elif action_type in (
+                "open_app", "search_web", "open_url",
+                "type_text", "key_press", "key_combo",
+                "open_folder", "close_app",
+                "mouse_click", "mouse_move",
+                "focus_window", "send_file",
+                # New AI-planner actions
+                "create_folder", "run_command", "write_file", "wait",
+            ):
+
                 # Route through secure ActionEngine
                 r = engine.execute(action_type, target, source="ai")
                 result["success"] = r.get("success", False)
@@ -724,23 +771,44 @@ def _execute_chat_actions(reply_text: str) -> tuple:
             elif action_type == "autonomous_plan":
                 # Full autonomous planning + execution system
                 from modules.task_planner import get_autonomous_agent
+                import threading
                 agent = get_autonomous_agent()
-                task_result = agent.run(target)
-                result["success"] = task_result.get("success", False)
-                result["message"] = task_result.get("explanation", "")
-                result["steps"] = task_result.get("completed_steps", 0)
-                result["plan"] = task_result.get("plan", {})
-                result["log"] = task_result.get("log", [])[-5:]
+                
+                # Run in background to prevent chat timeout
+                def _run_bg():
+                    try:
+                        agent.run(target)
+                    except Exception as e:
+                        logger.error(f"Background plan failed: {e}")
+                
+                t = threading.Thread(target=_run_bg, daemon=True)
+                t.start()
+                
+                result["success"] = True
+                result["message"] = "Plan execution started in background"
+                result["steps"] = 0
+                result["plan"] = {}
+                result["log"] = []
 
             elif action_type == "autonomous":
                 # Legacy screen-aware autonomous execution
                 from modules.screen_agent import get_screen_agent
+                import threading
                 agent = get_screen_agent()
-                task_result = agent.execute_task(task=target)
-                result["success"] = task_result.get("success", False)
-                result["message"] = task_result.get("explanation", "")
-                result["steps"] = task_result.get("steps_completed", 0)
-                result["log"] = task_result.get("log", [])[-5:]
+                
+                def _run_bg():
+                    try:
+                        agent.execute_task(task=target)
+                    except Exception as e:
+                        logger.error(f"Background task failed: {e}")
+                
+                t = threading.Thread(target=_run_bg, daemon=True)
+                t.start()
+                
+                result["success"] = True
+                result["message"] = "Autonomous task started in background"
+                result["steps"] = 0
+                result["log"] = []
 
             elif action_type == "verify_screen":
                 # Quick screen verification during conversation
@@ -765,19 +833,33 @@ def _execute_chat_actions(reply_text: str) -> tuple:
     return clean, actions
 
 
-# Action-aware supplement to the system prompt (COMPACT — minimal tokens)
+# Action-aware supplement to the system prompt
 _ACTION_PROMPT_SUPPLEMENT = (
-    "\nACTIONS: Add [ACTION:type:target] at END of reply for tasks.\n"
-    "Types: open_app, close_app, open_url, search_web, type_text, key_combo, key_press, "
-    "save_memory, delete_memory, autonomous_plan\n"
-    "Examples: [ACTION:open_app:chrome] [ACTION:search_web:AI news] [ACTION:save_memory:name=Arun]\n"
-    "AUTONOMOUS: For complex multi-step tasks use [ACTION:autonomous_plan:full task description].\n"
-    "This triggers the planning engine that: plans → executes → verifies → retries automatically.\n"
-    "Use autonomous_plan for: coding tasks, multi-app workflows, anything needing multiple steps.\n"
-    "MEMORY: [ACTION:save_memory:key=value] [ACTION:delete_memory:key]\n"
-    "RULES: State intent, never claim done. No tags for casual chat. Keep replies SHORT.\n"
-    "User does NOT see action tags.\n"
+    "\n\n══ NOVA ACTION SYSTEM ══\n"
+    "Tu ek action-capable AI hai. Har message ke baad decide kar:\n\n"
+    "1. SIRF BAAT (no task) → Normal reply, koi ACTION tag nahi\n"
+    "   Example: 'kya kar rahi hai tu?' → Sirf warmly reply karo\n\n"
+    "2. SIMPLE TASK (ek cheez karna hai) → [ACTION:type:target] lagao reply mein\n"
+    "   [ACTION:open_app:chrome] → Chrome kholna\n"
+    "   [ACTION:open_app:vscode] → VS Code kholna\n"
+    "   [ACTION:open_app:spotify] → Spotify kholna\n"
+    "   [ACTION:search_web:python tutorial] → Browser mein search karna\n"
+    "   [ACTION:open_url:https://youtube.com] → URL kholna\n"
+    "   [ACTION:save_memory:user_name=Gaurav] → Memory save karna\n\n"
+    "3. COMPLEX / MULTI-STEP TASK → [ACTION:autonomous_plan:full task description in English]\n"
+    "   Ye tab use karo jab task mein multiple steps hon:\n"
+    "   - Website/app banana: [ACTION:autonomous_plan:Create a new website project: create 'MyWebsite' folder on Desktop, open in VS Code, generate a beautiful HTML+CSS+JS landing page with navbar and hero section, save as index.html]\n"
+    "   - Code likhna: [ACTION:autonomous_plan:Create a Python script: create 'calculator.py' on Desktop, write a functional calculator with add/subtract/multiply/divide, open in VS Code]\n"
+    "   - Project setup: [ACTION:autonomous_plan:Setup new React project: create folder 'my-app' on Desktop, open terminal, run npm create vite@latest, install dependencies, open in VS Code]\n"
+    "   - File operations: [ACTION:autonomous_plan:Create organized folder structure: make 'Projects' folder on Desktop with subfolders 'Web', 'Python', 'Data']\n\n"
+    "RULES:\n"
+    "- autonomous_plan ki description ENGLISH mein likho, detailed aur specific\n"
+    "- Jab bhi koi task ho, ACTION tag zaroor lagao\n"
+    "- ACTION tags reply ke end mein lagao, user unhe nahi dekhta\n"
+    "- Reply mein batao kya kar rahi hai: 'Abhi khol rahi hoon!' ya 'Haan, website banati hoon, ek second!'\n"
+    "- KABHI claim mat karo ki task complete ho gaya jab tak confirmation na mile\n"
 )
+
 
 
 @app.post("/api/chat", tags=["ai"])
