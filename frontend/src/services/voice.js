@@ -156,6 +156,15 @@ class NovaTTS {
       onStart?.();
       console.log('[NOVA TTS] ▶ Playback started (backend audio)');
 
+      // Ensure context is running (fixes browser autoplay policy blocking)
+      if (this._audioCtx.state === 'suspended') {
+        try {
+          await this._audioCtx.resume();
+        } catch (e) {
+          console.warn('[NOVA TTS] AudioContext resume failed:', e);
+        }
+      }
+
       await new Promise((resolve) => {
         this._source.onended = () => {
           console.log('[NOVA TTS] ■ Playback complete (backend audio)');

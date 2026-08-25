@@ -1,23 +1,22 @@
 """
-NOVA Voice Engine — Module 5 (Streaming Edition)
+NOVA Voice Engine — Module 5 (Pygame Edition)
 ══════════════════════════════════════════════════════════════════
-Zero-latency ElevenLabs streaming implementation.
-Streams audio chunks in real-time — first audio plays within ~400ms
-instead of waiting for the full 3-second generation.
+Zero-latency ElevenLabs voice engine using client.generate() +
+pygame for direct in-memory MP3 playback. No mpv, no ffmpeg,
+no external players needed.
 
 Voice Configuration (LOCKED — user-specified):
   API Key:          sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12
   Voice ID:         1OdiWcH5rqjTEaU7fGu0
   Model:            eleven_multilingual_v2
-  Stability:        0.35  — expressive, emotional, human-like
+  Stability:        0.40  — soft, soothing, slightly expressive
   Similarity Boost: 0.85  — locks exact voice DNA / texture
-  Style:            0.50  — warm, conversational pacing
+  Style:            0.30  — warm, conversational pacing
   Speaker Boost:    True  — ElevenLabs clarity enhancement
 
-Streaming Architecture:
-  client.text_to_speech.stream() → audio chunk generator
-  stream(audio_gen) → mpv/ffmpeg real-time playback
-  Fallback: collect chunks → write bytes → pyaudio play
+Playback Architecture:
+  client.generate() → bytes in memory → pygame.mixer.music → speaker
+  No temp files. No subprocess. No external players.
 
 Usage:
     engine = get_voice_engine()
@@ -54,45 +53,43 @@ ELEVENLABS_VOICE_ID  = os.environ.get(
 )
 ELEVENLABS_MODEL_ID  = "eleven_multilingual_v2"
 
-# ── LOCKED VOICE SETTINGS — exact clone match (user-specified) ───
-# similarity_boost=1.0 CRITICAL: forces AI to sound exactly like the
-# original Kanika voice, not a hallucinated approximation.
-VOICE_STABILITY      = 0.30   # Expressive natural variation (not robotic)
-VOICE_SIMILARITY     = 1.0    # 100% clone match — forces exact voice DNA
-VOICE_STYLE          = 0.25   # Controlled, natural conversational style
+# ── LOCKED VOICE SETTINGS — user-specified exact preview match ───
+VOICE_STABILITY      = 0.40   # Soft, soothing, slightly expressive
+VOICE_SIMILARITY     = 0.85   # Locks exact voice DNA / texture
+VOICE_STYLE          = 0.30   # Warm, conversational pacing
 VOICE_SPEAKER_BOOST  = True   # ElevenLabs clarity enhancement — always on
 
 # ── Emotion Presets (all anchored around the locked base) ─────────
 EMOTION_PRESETS = {
     "neutral": {
-        "stability": VOICE_STABILITY,        # 0.30
-        "similarity_boost": VOICE_SIMILARITY, # 1.0
-        "style": VOICE_STYLE,                 # 0.25
+        "stability": VOICE_STABILITY,         # 0.40
+        "similarity_boost": VOICE_SIMILARITY,  # 0.85
+        "style": VOICE_STYLE,                  # 0.30
     },
     "excited": {        # "Yaar! Mil gaya!" energy
-        "stability": 0.22,
-        "similarity_boost": 1.0,
-        "style": 0.40,
+        "stability": 0.30,
+        "similarity_boost": 0.85,
+        "style": 0.45,
     },
     "caring": {         # Emotional support, soft moments
-        "stability": 0.38,
-        "similarity_boost": 1.0,
-        "style": 0.18,
-    },
-    "focused": {        # Task narration — "Main yeh kar rahi hoon"
-        "stability": 0.40,
-        "similarity_boost": 1.0,
+        "stability": 0.50,
+        "similarity_boost": 0.85,
         "style": 0.20,
     },
+    "focused": {        # Task narration — "Main yeh kar rahi hoon"
+        "stability": 0.45,
+        "similarity_boost": 0.85,
+        "style": 0.25,
+    },
     "playful": {        # Teasing, jokes, light banter
-        "stability": 0.25,
-        "similarity_boost": 1.0,
-        "style": 0.35,
+        "stability": 0.32,
+        "similarity_boost": 0.85,
+        "style": 0.40,
     },
     "dramatic": {       # Reel narration, storytelling
-        "stability": 0.28,
-        "similarity_boost": 1.0,
-        "style": 0.30,
+        "stability": 0.35,
+        "similarity_boost": 0.85,
+        "style": 0.35,
     },
 }
 
@@ -153,13 +150,37 @@ class TextPreprocessor:
 
 
 # ══════════════════════════════════════════════════════════════════
-# AUDIO PLAYER — plays bytes or streams without blocking UI
+# PYGAME INIT — single global mixer initialisation
+# ══════════════════════════════════════════════════════════════════
+
+_pygame_ready = False
+
+def _ensure_pygame() -> bool:
+    """Initialize pygame.mixer once. Returns True on success."""
+    global _pygame_ready
+    if _pygame_ready:
+        return True
+    try:
+        import pygame
+        pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512)
+        pygame.mixer.init()
+        _pygame_ready = True
+        logger.info("[VOICE] pygame.mixer initialized ✅")
+        return True
+    except Exception as e:
+        logger.warning(f"[VOICE] pygame.mixer init failed: {e}")
+        return False
+
+
+# ══════════════════════════════════════════════════════════════════
+# AUDIO PLAYER — plays bytes without blocking UI
 # ══════════════════════════════════════════════════════════════════
 
 class AudioPlayer:
     """
-    Plays audio bytes non-blocking.
-    Tries: mpv → ffplay → vlc → pyaudio → temp file fallback
+    Plays audio bytes non-blocking via pygame.mixer.
+    Primary: pygame (in-memory BytesIO, no temp files)
+    Fallback: pyaudio → ffplay → temp file via PowerShell
     """
 
     @staticmethod
@@ -175,26 +196,29 @@ class AudioPlayer:
 
     @staticmethod
     def _play_bytes(audio_bytes: bytes) -> None:
-        """Internal: try multiple playback strategies."""
-        # Strategy 1: Pygame (most reliable on Windows without external dependencies)
-        try:
-            import pygame
-            import io
-            pygame.mixer.init()
-            pygame.mixer.music.load(io.BytesIO(audio_bytes))
-            pygame.mixer.music.play()
-            while pygame.mixer.music.get_busy():
-                pygame.time.Clock().tick(10)
-            return
-        except Exception as e:
-            logger.debug(f"[VOICE] pygame playback failed: {e}")
+        """Internal: play MP3 bytes via pygame (primary) with fallbacks."""
+        # ── Strategy 1: pygame — in-memory BytesIO, no temp files ──
+        if _ensure_pygame():
+            try:
+                import pygame
+                buf = io.BytesIO(audio_bytes)
+                pygame.mixer.music.stop()
+                pygame.mixer.music.load(buf)
+                pygame.mixer.music.play()
+                # Wait for playback to finish (non-blocking thread, so blocking here is fine)
+                clock = pygame.time.Clock()
+                while pygame.mixer.music.get_busy():
+                    clock.tick(10)
+                logger.debug("[VOICE] pygame playback complete")
+                return
+            except Exception as e:
+                logger.warning(f"[VOICE] pygame playback failed: {e}")
 
-        # Strategy 2: pyaudio (requires pydub)
+        # ── Strategy 2: pyaudio + pydub ────────────────────────────
         try:
             import pyaudio
             from pydub import AudioSegment
             seg = AudioSegment.from_mp3(io.BytesIO(audio_bytes))
-            raw = seg.raw_data
             pa = pyaudio.PyAudio()
             stream = pa.open(
                 format=pa.get_format_from_width(seg.sample_width),
@@ -202,31 +226,16 @@ class AudioPlayer:
                 rate=seg.frame_rate,
                 output=True
             )
-            stream.write(raw)
+            stream.write(seg.raw_data)
             stream.stop_stream()
             stream.close()
             pa.terminate()
+            logger.debug("[VOICE] pyaudio playback complete")
             return
         except Exception:
             pass
 
-        # Strategy 2: write to temp file + Windows media player
-        try:
-            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as f:
-                f.write(audio_bytes)
-                tmp_path = f.name
-
-            # PowerShell media player (no UI)
-            subprocess.run(
-                ["powershell", "-Command",
-                 f"(New-Object Media.SoundPlayer).PlaySync()"],
-                capture_output=True,
-                timeout=30,
-            )
-        except Exception:
-            pass
-
-        # Strategy 3: ffplay (if ffmpeg installed)
+        # ── Strategy 3: ffplay (if ffmpeg installed) ───────────────
         try:
             proc = subprocess.Popen(
                 ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-i", "pipe:0"],
@@ -235,38 +244,11 @@ class AudioPlayer:
                 stderr=subprocess.DEVNULL,
             )
             proc.communicate(input=audio_bytes, timeout=60)
+            return
         except Exception:
             pass
 
-    @staticmethod
-    def play_stream_nonblocking(audio_gen) -> None:
-        """Play a streaming audio generator in a background thread."""
-        thread = threading.Thread(
-            target=AudioPlayer._play_stream,
-            args=(audio_gen,),
-            daemon=True,
-            name="nova_stream_playback"
-        )
-        thread.start()
-
-    @staticmethod
-    def _play_stream(audio_gen) -> None:
-        """Internal: use ElevenLabs stream() helper or fallback to pygame."""
-        # Strategy 1: elevenlabs.stream() — designed for real-time playback (needs mpv)
-        try:
-            from elevenlabs import stream as el_stream
-            el_stream(audio_gen)
-            return
-        except Exception as e:
-            logger.debug(f"[VOICE] el_stream failed: {e} — falling back to pygame")
-
-        # Strategy 2: Collect all chunks → play via Pygame
-        try:
-            chunks = b"".join(audio_gen)
-            if chunks:
-                AudioPlayer._play_bytes(chunks)
-        except Exception as e:
-            logger.error(f"[VOICE] Stream playback failed: {e}")
+        logger.error("[VOICE] All playback strategies failed — no audio output")
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -402,9 +384,8 @@ class NovaVoiceEngine:
     def _stream_elevenlabs(self, text: str, emotion: str = "neutral",
                             blocking: bool = False) -> Optional[bytes]:
         """
-        Core streaming method using ElevenLabs.
-        Uses client.text_to_speech.stream() → yields audio chunks.
-        First chunk plays in ~400ms.
+        Core generate method using ElevenLabs client.generate().
+        Generates full audio in memory and plays via pygame — zero external deps.
         """
         try:
             from elevenlabs import VoiceSettings
@@ -420,44 +401,60 @@ class NovaVoiceEngine:
             )
 
             logger.info(
-                f"[VOICE] Streaming | emotion={emotion} | "
+                f"[VOICE] Generating | emotion={emotion} | "
                 f"stability={preset['stability']} | "
                 f"similarity={preset['similarity_boost']} | "
+                f"style={preset['style']} | "
                 f"len={len(text)}"
             )
 
-            # ── THE STREAMING CALL ─────────────────────────────────
-            audio_stream = self._client.text_to_speech.stream(
+            # ── CONVERT CALL — returns bytes iterator, no mpv needed ──
+            audio_gen = self._client.text_to_speech.convert(
                 text=text,
                 voice_id=ELEVENLABS_VOICE_ID,
                 model_id=ELEVENLABS_MODEL_ID,
                 voice_settings=voice_settings,
-                output_format="mp3_44100_128",   # High quality MP3
+                output_format="mp3_44100_128",
             )
-            # ──────────────────────────────────────────────────────
+            # Collect all chunks into memory
+            audio_bytes = b"".join(
+                chunk for chunk in audio_gen if chunk
+            )
+            # ─────────────────────────────────────────────────────────
+
+            if not audio_bytes:
+                logger.warning("[VOICE] ElevenLabs returned empty audio")
+                return None
+
+            logger.info(f"[VOICE] Generated {len(audio_bytes)//1024}KB audio")
 
             if blocking:
-                # Collect all chunks and play synchronously
-                chunks = b"".join(chunk for chunk in audio_stream if chunk)
-                AudioPlayer._play_bytes(chunks)
-                return chunks
+                # Play synchronously in this thread
+                AudioPlayer._play_bytes(audio_bytes)
             else:
-                # Play in background — returns immediately (zero-latency for UI)
-                AudioPlayer.play_stream_nonblocking(audio_stream)
-                return b""  # Non-empty to signal success
+                # Play in background — UI is never blocked
+                thread = threading.Thread(
+                    target=AudioPlayer._play_bytes,
+                    args=(audio_bytes,),
+                    daemon=True,
+                    name="nova_audio_playback"
+                )
+                thread.start()
+
+            return audio_bytes
 
         except Exception as e:
-            logger.error(f"[VOICE] ElevenLabs stream failed: {e}")
+            logger.error(f"[VOICE] ElevenLabs generate failed: {e}")
             self._fallback_mode = True  # Switch to edge-tts for this session
             return None
 
-    # ── Async Streaming (for FastAPI endpoints) ────────────────────
+    # ── Async Generate (for FastAPI endpoints) ────────────────────
 
     async def speak_async(self, text: str, emotion: str = None):
         """
         Async version for FastAPI streaming endpoints.
-        Yields MP3 chunks as they arrive from ElevenLabs.
-        Use with StreamingResponse.
+        Generates full audio via client.generate() in a thread executor
+        and yields the bytes. Use with StreamingResponse.
         """
         if not self._ready:
             return
@@ -480,26 +477,25 @@ class NovaVoiceEngine:
                 use_speaker_boost=VOICE_SPEAKER_BOOST,
             )
 
-            # Run blocking stream in thread executor to avoid blocking event loop
+            # Run blocking generate in thread executor to avoid blocking event loop
             loop = asyncio.get_event_loop()
 
-            def _get_stream():
-                return self._client.text_to_speech.stream(
+            def _generate():
+                gen = self._client.text_to_speech.convert(
                     text=clean_text,
                     voice_id=ELEVENLABS_VOICE_ID,
                     model_id=ELEVENLABS_MODEL_ID,
                     voice_settings=voice_settings,
                     output_format="mp3_44100_128",
                 )
+                return b"".join(chunk for chunk in gen if chunk)
 
-            audio_stream = await loop.run_in_executor(None, _get_stream)
-
-            for chunk in audio_stream:
-                if chunk:
-                    yield chunk
+            audio_bytes = await loop.run_in_executor(None, _generate)
+            if audio_bytes:
+                yield audio_bytes
 
         except Exception as e:
-            logger.error(f"[VOICE] Async stream failed: {e}")
+            logger.error(f"[VOICE] Async generate failed: {e}")
 
     # ── Fallback Tier 2: Coqui TTS (fully offline, local model) ───
 

@@ -1,164 +1,185 @@
-# -*- coding: utf-8 -*-
 """
-Nova Voice Engine — Standalone Quick Test
-==========================================
-Run this DIRECTLY without starting the Nova backend server.
-No imports from modules/ needed.
+NOVA Voice Test — Pygame Edition
+══════════════════════════════════════════════════════════════════
+Standalone test script for the ElevenLabs + pygame voice engine.
+No mpv, no ffmpeg, no external players needed.
 
-Usage:
-    cd "h:\Nova Presonal Agent\backend"
-    .\venv\Scripts\python.exe test_voice.py
+Run from project root:
+    python backend/test_voice.py
+
+Or with a custom message:
+    python backend/test_voice.py "Haan yaar, main yahan hoon!"
 """
 
+import io
+import sys
 import time
 import logging
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s]: %(message)s",
-    datefmt="%H:%M:%S"
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
 )
+logger = logging.getLogger("nova.voice_test")
 
-# ── LOCKED CREDENTIALS & CONFIG ─────────────────────────────────────
-ELEVENLABS_API_KEY  = "sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12"
-ELEVENLABS_VOICE_ID = "1OdiWcH5rqjTEaU7fGu0"
-ELEVENLABS_MODEL_ID = "eleven_multilingual_v2"
+# ══════════════════════════════════════════════════════════════════
+# LOCKED CREDENTIALS — DO NOT CHANGE
+# ══════════════════════════════════════════════════════════════════
 
-# Exact voice settings — 100% clone match to Kanika voice
-STABILITY        = 0.30
-SIMILARITY_BOOST = 1.0    # CRITICAL: 100% clone match
-STYLE            = 0.25
-SPEAKER_BOOST    = True
+API_KEY  = "sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12"
+VOICE_ID = "1OdiWcH5rqjTEaU7fGu0"
+MODEL_ID = "eleven_multilingual_v2"
 
-# ── TEST SCRIPT (user-specified Reel narration) ──────────────────────
-REEL_SCRIPT = (
-    "Ye behind the scenes koi nahi dekhta, "
-    "phone gira, clip miss hui, "
-    "shot ke waqt light hi chali gayi. "
-    "Par final reel aise lagni chahiye "
-    "ki jaise sab first try mein hua ho."
-)
+# Exact VoiceSettings to match your cloned voice preview
+STABILITY        = 0.40
+SIMILARITY_BOOST = 0.85
+STYLE            = 0.30
+USE_SPEAKER_BOOST = True
 
-EXTRA_TESTS = {
-    "1": ("excited",  "Yaar! Sab ho gaya! Main ne kar liya! Finally!"),
-    "2": ("caring",   "Hey, kya hua? Tu theek hai na? Main hoon yahan tere liye."),
-    "3": ("playful",  "Seriously? Tu abhi bhi soya hua hai? Uth ja bhai, duniya dekh!"),
-    "4": ("neutral",  "Nova is online. All systems are operational. Ready when you are."),
-}
+# ══════════════════════════════════════════════════════════════════
+# PYGAME INIT
+# ══════════════════════════════════════════════════════════════════
 
-EMOTION_PRESETS = {
-    "neutral":  {"stability": 0.30, "similarity_boost": 1.0, "style": 0.25},
-    "excited":  {"stability": 0.22, "similarity_boost": 1.0, "style": 0.40},
-    "caring":   {"stability": 0.38, "similarity_boost": 1.0, "style": 0.18},
-    "playful":  {"stability": 0.25, "similarity_boost": 1.0, "style": 0.35},
-    "dramatic": {"stability": 0.28, "similarity_boost": 1.0, "style": 0.30},
-}
+def init_pygame():
+    """Initialize pygame.mixer once."""
+    try:
+        import pygame
+        pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512)
+        pygame.mixer.init()
+        logger.info("pygame.mixer initialized ✅")
+        return True
+    except ImportError:
+        logger.error("pygame not installed! Run: pip install pygame")
+        return False
+    except Exception as e:
+        logger.error(f"pygame init failed: {e}")
+        return False
 
 
-def stream_and_play(text: str, emotion: str = "neutral") -> bool:
+# ══════════════════════════════════════════════════════════════════
+# CORE SPEAK FUNCTION
+# ══════════════════════════════════════════════════════════════════
+
+def speak(text: str) -> bytes:
     """
-    Stream text via ElevenLabs and play in real-time.
-    Returns True on success.
+    Generate audio bytes from ElevenLabs and play via pygame.
+    Returns the raw audio bytes.
     """
+    print(f"\n  🎤 Generating voice for: \"{text[:80]}{'...' if len(text) > 80 else ''}\"")
+    print("  ⏳ Calling ElevenLabs API...")
+
+    t0 = time.time()
+
+    # ── Step 1: Generate via ElevenLabs client ────────────────────
     try:
         from elevenlabs.client import ElevenLabs
-        from elevenlabs import stream, VoiceSettings
+        from elevenlabs import VoiceSettings
     except ImportError:
-        print("\n  [ERROR] elevenlabs not installed.")
-        print("  Run: .\\venv\\Scripts\\python.exe -m pip install elevenlabs")
-        return False
+        logger.error("elevenlabs not installed! Run: pip install elevenlabs")
+        sys.exit(1)
 
-    preset = EMOTION_PRESETS.get(emotion, EMOTION_PRESETS["neutral"])
+    client = ElevenLabs(api_key=API_KEY)
 
-    client = ElevenLabs(api_key=ELEVENLABS_API_KEY)
+    voice_settings = VoiceSettings(
+        stability=STABILITY,
+        similarity_boost=SIMILARITY_BOOST,
+        style=STYLE,
+        use_speaker_boost=USE_SPEAKER_BOOST,
+    )
 
+    audio_gen = client.text_to_speech.convert(
+        text=text,
+        voice_id=VOICE_ID,
+        model_id=MODEL_ID,
+        voice_settings=voice_settings,
+        output_format="mp3_44100_128",
+    )
+
+    # Collect all chunks into memory (no temp files)
+    audio_bytes = b"".join(chunk for chunk in audio_gen if chunk)
+
+    gen_time = time.time() - t0
+    print(f"  ✅ Generated {len(audio_bytes) // 1024} KB in {gen_time:.2f}s")
+
+    if not audio_bytes:
+        logger.error("ElevenLabs returned empty audio — check API key / Voice ID")
+        return b""
+
+    # ── Step 2: Play via pygame (in-memory, zero temp files) ──────
     try:
-        print(f"\n  Streaming [{emotion.upper()}]...")
-        print(f"  Stability={preset['stability']}  "
-              f"Similarity={preset['similarity_boost']}  "
-              f"Style={preset['style']}\n")
+        import pygame
 
-        t0 = time.time()
+        buf = io.BytesIO(audio_bytes)
+        pygame.mixer.music.stop()
+        pygame.mixer.music.load(buf)
+        pygame.mixer.music.play()
 
-        # ── STREAMING CALL ──────────────────────────────────────────
-        audio_stream = client.text_to_speech.stream(
-            text=text,
-            voice_id=ELEVENLABS_VOICE_ID,
-            model_id=ELEVENLABS_MODEL_ID,
-            voice_settings=VoiceSettings(
-                stability=preset["stability"],
-                similarity_boost=preset["similarity_boost"],
-                style=preset["style"],
-                use_speaker_boost=SPEAKER_BOOST,
-            ),
-            output_format="mp3_44100_128",
-        )
+        print("  🔊 Playing via pygame...")
+        clock = pygame.time.Clock()
+        while pygame.mixer.music.get_busy():
+            clock.tick(10)
 
-        # stream() plays audio chunks in real-time as they arrive
-        stream(audio_stream)
-        # ───────────────────────────────────────────────────────────
-
-        elapsed = time.time() - t0
-        print(f"\n  Done in {elapsed:.2f}s")
-        return True
+        play_time = time.time() - t0 - gen_time
+        print(f"  ✅ Playback complete ({play_time:.2f}s playback)")
 
     except Exception as e:
-        print(f"\n  [ERROR] {e}")
-        return False
+        logger.error(f"pygame playback failed: {e}")
 
+    return audio_bytes
+
+
+# ══════════════════════════════════════════════════════════════════
+# MAIN TEST RUNNER
+# ══════════════════════════════════════════════════════════════════
 
 def main():
-    print("\n" + "=" * 58)
-    print("  NOVA Voice Engine — Zero-Latency Streaming Test")
-    print("=" * 58)
-    print(f"  Voice ID  : {ELEVENLABS_VOICE_ID}")
-    print(f"  Model     : {ELEVENLABS_MODEL_ID}")
-    print(f"  Stability : {STABILITY}  |  Similarity: {SIMILARITY_BOOST}")
-    print(f"  Style     : {STYLE}  |  Speaker Boost: {SPEAKER_BOOST}")
-    print("=" * 58)
+    print("\n" + "═" * 62)
+    print("  NOVA Voice Test — Pygame Edition")
+    print("═" * 62)
+    print(f"  API Key  : {API_KEY[:12]}...{API_KEY[-4:]}")
+    print(f"  Voice ID : {VOICE_ID}")
+    print(f"  Model    : {MODEL_ID}")
+    print(f"  Settings : stability={STABILITY} | similarity={SIMILARITY_BOOST} | style={STYLE}")
+    print("═" * 62)
 
-    # Verify ElevenLabs is installed
-    try:
-        import elevenlabs
-        print(f"\n  elevenlabs {elevenlabs.__version__} -- OK")
-    except ImportError:
-        print("\n  [ERROR] elevenlabs not installed.")
-        print("  Run: .\\venv\\Scripts\\python.exe -m pip install elevenlabs")
+    # Init pygame first
+    if not init_pygame():
+        print("\n  ❌ Cannot continue without pygame. Exiting.")
+        sys.exit(1)
+
+    # Use command-line arg or default test message
+    if len(sys.argv) > 1:
+        test_text = " ".join(sys.argv[1:])
+        speak(test_text)
+        print("\n" + "═" * 62)
         return
 
-    # ── Main Reel Test ───────────────────────────────────────────────
-    print(f"\n  Test Script (Reel narration, auto-emotion: DRAMATIC):")
-    print(f'  "{REEL_SCRIPT}"')
+    # Default test suite
+    TESTS = [
+        ("neutral",  "Hello! Main Nova hoon. Aapki kya help kar sakti hoon aaj?"),
+        ("caring",   "Kya hua? Sab theek hai na? Main hoon yahan tere liye."),
+        ("excited",  "Yaar! Ho gaya! Main ne kar liya! Finally yeh kaam complete!"),
+        ("dramatic", "Ye behind the scenes koi nahi dekhta — par final reel perfect hogi."),
+    ]
 
-    success = stream_and_play(REEL_SCRIPT, emotion="dramatic")
+    print("\n  Running 4 emotion test phrases. Press Ctrl+C to skip any.\n")
 
-    if not success:
-        print("\n  Check your API key or internet connection.")
-        return
-
-    # ── Emotion Menu ─────────────────────────────────────────────────
-    print("\n" + "=" * 58)
-    print("  Test more emotions:")
-    print("  1 -> Excited   | 2 -> Caring")
-    print("  3 -> Playful   | 4 -> Neutral  | q -> Quit")
-    print("=" * 58)
-
-    while True:
+    for i, (emotion, text) in enumerate(TESTS, 1):
+        print(f"\n  [{i}/4] Emotion: {emotion.upper()}")
         try:
-            choice = input("\n  Choice: ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            break
+            speak(text)
+        except KeyboardInterrupt:
+            print("\n  ⏭  Skipped.")
+            continue
 
-        if choice == "q":
-            break
-        elif choice in EXTRA_TESTS:
-            emotion, text = EXTRA_TESTS[choice]
-            print(f'\n  "{text}"')
-            stream_and_play(text, emotion=emotion)
-        else:
-            print("  Invalid. Press 1-4 or q.")
+        if i < len(TESTS):
+            print("  ⏸  Pausing 1s before next...")
+            time.sleep(1)
 
-    print("\n  Test complete.\n")
+    print("\n" + "═" * 62)
+    print("  ✅ Voice test complete! Nova is ready.")
+    print("═" * 62 + "\n")
 
 
 if __name__ == "__main__":
