@@ -125,6 +125,61 @@ except Exception as _be:
     def get_ai_browser_agent(): return None
     AI_TOOL_CONFIGS = {}
 
+# ── JARVIS Module Imports (isolated — failures don't crash server) ──
+try:
+    from modules.realtime_sync import (
+        get_connection_manager,
+        websocket_nova_status,
+        init_realtime_sync,
+        nova_broadcast,
+    )
+    _REALTIME_AVAILABLE = True
+except Exception as _rse:
+    print(f"[NOVA] WARN: realtime_sync failed: {_rse}")
+    _REALTIME_AVAILABLE = False
+    def nova_broadcast(e, d=None): pass
+    def init_realtime_sync(): pass
+
+try:
+    from modules.browser_agent import get_browser_agent
+    _BROWSER_AGENT_AVAILABLE = True
+except Exception as _bae:
+    print(f"[NOVA] WARN: browser_agent failed: {_bae}")
+    _BROWSER_AGENT_AVAILABLE = False
+    def get_browser_agent(): return None
+
+try:
+    from modules.secure_vault import get_secure_vault
+    _VAULT_AVAILABLE = True
+except Exception as _ve:
+    print(f"[NOVA] WARN: secure_vault failed: {_ve}")
+    _VAULT_AVAILABLE = False
+    def get_secure_vault(): return None
+
+try:
+    from modules.voice_engine import get_voice_engine
+    _VOICE_ENGINE_AVAILABLE = True
+except Exception as _vee:
+    print(f"[NOVA] WARN: voice_engine failed: {_vee}")
+    _VOICE_ENGINE_AVAILABLE = False
+    def get_voice_engine(): return None
+
+try:
+    from modules.os_agent import get_os_agent
+    _OS_AGENT_AVAILABLE = True
+except Exception as _oae:
+    print(f"[NOVA] WARN: os_agent failed: {_oae}")
+    _OS_AGENT_AVAILABLE = False
+    def get_os_agent(): return None
+
+try:
+    from modules.whatsapp_agent import get_whatsapp_agent
+    _WA_AGENT_AVAILABLE = True
+except Exception as _wae:
+    print(f"[NOVA] WARN: whatsapp_agent failed: {_wae}")
+    _WA_AGENT_AVAILABLE = False
+    def get_whatsapp_agent(): return None
+
 # ════════════════════════════════════════════════════════════════
 # LOGGING — structured JSON
 # ════════════════════════════════════════════════════════════════
@@ -507,6 +562,23 @@ async def add_request_id(request: Request, call_next):
     logger.info(f"[{req_id}] {request.method} {request.url.path} → {response.status_code} ({duration}ms)")
     response.headers["X-Request-ID"] = req_id
     return response
+
+# ── JARVIS: Startup hook — initialize WebSocket event loop ────────
+@app.on_event("startup")
+async def jarvis_startup():
+    """Initialize all JARVIS modules on server startup."""
+    if _REALTIME_AVAILABLE:
+        init_realtime_sync()
+        logger.info("[NOVA] Real-time sync engine ready ✓")
+    logger.info("[NOVA] JARVIS modules initialized ✓")
+
+# ── JARVIS: WebSocket endpoint (Module 6 — Real-Time UI Sync) ─────
+if _REALTIME_AVAILABLE:
+    from fastapi import WebSocket
+    @app.websocket("/ws/nova-status")
+    async def ws_nova_status(websocket: WebSocket):
+        """Real-time Nova activity feed — ws://localhost:8000/ws/nova-status"""
+        await websocket_nova_status(websocket)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -2167,3 +2239,329 @@ def plan_status():
     from modules.task_planner import get_autonomous_agent
     agent = get_autonomous_agent()
     return agent.get_status()
+
+
+# ════════════════════════════════════════════════════════════════════
+# JARVIS MODULE ROUTES
+# ════════════════════════════════════════════════════════════════════
+
+# ── Pydantic models for new routes ───────────────────────────────
+class BrowserOpenRequest(BaseModel):
+    url: str
+    wait_for_load: Optional[bool] = True
+
+class BrowserCloseTabsRequest(BaseModel):
+    keep_n: Optional[int] = 2
+    keep_urls: Optional[list] = []
+
+class VaultSaveRequest(BaseModel):
+    key: str
+    value: str
+    sensitive: Optional[bool] = None  # None = auto-detect
+
+class VaultQueryRequest(BaseModel):
+    query: str
+
+class VaultRememberRequest(BaseModel):
+    text: str  # Natural language: "my wifi password is XYZ"
+
+class VoiceSpeakRequest(BaseModel):
+    text: str
+    emotion: Optional[str] = None  # neutral/excited/caring/focused/playful
+    stream: Optional[bool] = False
+
+class WhatsAppSendRequest(BaseModel):
+    contact: str
+    message: str
+
+class OSBuildRequest(BaseModel):
+    task: str  # Natural language task description
+    session_id: Optional[str] = "default"
+
+
+# ════════════════════════════════════════════════════════════════
+# MODULE 1 — Active Browser Integration
+# ════════════════════════════════════════════════════════════════
+
+@app.get("/api/browser/status", tags=["jarvis-browser"])
+def browser_status():
+    """Check if Chrome CDP connection is active."""
+    if not _BROWSER_AGENT_AVAILABLE:
+        return {"available": False, "error": "browser_agent module not loaded"}
+    agent = get_browser_agent()
+    return agent.get_status()
+
+
+@app.post("/api/browser/open", tags=["jarvis-browser"])
+def browser_open_tab(req: BrowserOpenRequest):
+    """Open a URL in the user's active Chrome window as a new tab."""
+    if not _BROWSER_AGENT_AVAILABLE:
+        raise HTTPException(503, "browser_agent module not available")
+    agent = get_browser_agent()
+    result = agent.open_tab(req.url, wait_for_load=req.wait_for_load)
+    return result
+
+
+@app.post("/api/browser/close-tabs", tags=["jarvis-browser"])
+def browser_close_tabs(req: BrowserCloseTabsRequest):
+    """Close excess tabs in Chrome, keeping the most recent N."""
+    if not _BROWSER_AGENT_AVAILABLE:
+        raise HTTPException(503, "browser_agent module not available")
+    agent = get_browser_agent()
+    return agent.close_excess_tabs(keep_n=req.keep_n, keep_urls=req.keep_urls)
+
+
+@app.post("/api/browser/search", tags=["jarvis-browser"])
+def browser_search_and_read(req: VaultQueryRequest):
+    """Search the web and return the page text (used by Nova's self-correction)."""
+    if not _BROWSER_AGENT_AVAILABLE:
+        raise HTTPException(503, "browser_agent module not available")
+    agent = get_browser_agent()
+    text = agent.search_and_read(req.query)
+    return {"query": req.query, "content": text[:3000]}
+
+
+@app.get("/api/browser/launch-chrome", tags=["jarvis-browser"])
+def browser_launch_chrome():
+    """Force-launch Chrome with --remote-debugging-port=9222."""
+    if not _BROWSER_AGENT_AVAILABLE:
+        raise HTTPException(503, "browser_agent module not available")
+    from modules.browser_agent import ChromeLauncher
+    launcher = ChromeLauncher()
+    success = launcher.launch_chrome_with_cdp()
+    launcher.create_chrome_shortcut()
+    return {"success": success, "cdp_url": "http://localhost:9222",
+            "message": "Chrome launched with remote debugging. Shortcut created on Desktop."}
+
+
+# ════════════════════════════════════════════════════════════════
+# MODULE 2 — Deep OS & Autonomous Task Execution
+# ════════════════════════════════════════════════════════════════
+
+@app.post("/api/os/build-project", tags=["jarvis-os"])
+def os_build_project(req: OSBuildRequest):
+    """
+    Trigger Nova's full autonomous project builder.
+    Nova silently plans, creates folder, writes code, opens VS Code.
+    Returns immediately — progress is streamed via WebSocket.
+    """
+    if not _OS_AGENT_AVAILABLE:
+        raise HTTPException(503, "os_agent module not available")
+
+    agent = get_os_agent()
+
+    # Launch in background — don't block the HTTP response
+    thread = agent.run_async(req.task)
+
+    nova_broadcast("NOVA_THINKING", {
+        "message": f"🚀 Starting: {req.task}",
+        "task": req.task,
+    })
+
+    return {
+        "success": True,
+        "message": "Task started in background. Watch the activity feed for live updates!",
+        "task": req.task,
+        "websocket": "ws://localhost:8000/ws/nova-status",
+    }
+
+
+@app.get("/api/os/task-status", tags=["jarvis-os"])
+def os_task_status():
+    """Get the current OS agent task status."""
+    if not _OS_AGENT_AVAILABLE:
+        return {"available": False}
+    agent = get_os_agent()
+    return agent.get_status()
+
+
+# ════════════════════════════════════════════════════════════════
+# MODULE 3 — WhatsApp Automation
+# ════════════════════════════════════════════════════════════════
+
+@app.post("/api/whatsapp/send", tags=["jarvis-whatsapp"])
+def whatsapp_send(req: WhatsAppSendRequest):
+    """
+    Send a WhatsApp message to a contact by name.
+    Uses existing Chrome WhatsApp Web session — no QR scan needed.
+    """
+    if not _WA_AGENT_AVAILABLE:
+        raise HTTPException(503, "whatsapp_agent module not available")
+    agent = get_whatsapp_agent()
+    result = agent.send_message(req.contact, req.message)
+    return result
+
+
+@app.get("/api/whatsapp/status", tags=["jarvis-whatsapp"])
+def whatsapp_status():
+    """Check WhatsApp Web connection status."""
+    if not _WA_AGENT_AVAILABLE:
+        return {"available": False}
+    # Status check is lightweight — just check if Chrome tab exists
+    if _BROWSER_AGENT_AVAILABLE:
+        agent = get_browser_agent()
+        wa_page = agent.find_tab_by_url("web.whatsapp.com")
+        return {"available": True, "whatsapp_tab_open": wa_page is not None}
+    return {"available": True, "whatsapp_tab_open": False}
+
+
+# ════════════════════════════════════════════════════════════════
+# MODULE 4 — Secure Memory Vault
+# ════════════════════════════════════════════════════════════════
+
+@app.post("/api/vault/remember", tags=["jarvis-vault"])
+def vault_remember(req: VaultRememberRequest):
+    """
+    Store a natural language memory.
+    Auto-detects sensitivity (passwords → AES-256, facts → ChromaDB).
+    Example: {"text": "my wifi password is XYZ123"}
+    """
+    if not _VAULT_AVAILABLE:
+        raise HTTPException(503, "secure_vault module not available")
+    vault = get_secure_vault()
+    return vault.remember(req.text)
+
+
+@app.post("/api/vault/save", tags=["jarvis-vault"])
+def vault_save(req: VaultSaveRequest):
+    """Directly save a key-value pair to the vault."""
+    if not _VAULT_AVAILABLE:
+        raise HTTPException(503, "secure_vault module not available")
+    vault = get_secure_vault()
+    return vault.save(req.key, req.value, sensitive=req.sensitive)
+
+
+@app.post("/api/vault/query", tags=["jarvis-vault"])
+def vault_query(req: VaultQueryRequest):
+    """
+    Semantic search the vault using natural language.
+    Example: {"query": "what is my netflix password"}
+    """
+    if not _VAULT_AVAILABLE:
+        raise HTTPException(503, "secure_vault module not available")
+    vault = get_secure_vault()
+    return vault.recall(req.query)
+
+
+@app.get("/api/vault/list", tags=["jarvis-vault"])
+def vault_list():
+    """List all stored memories (secret values are masked)."""
+    if not _VAULT_AVAILABLE:
+        return {"available": False}
+    vault = get_secure_vault()
+    return vault.list_all()
+
+
+@app.delete("/api/vault/{key}", tags=["jarvis-vault"])
+def vault_forget(key: str):
+    """Delete a memory from the vault."""
+    if not _VAULT_AVAILABLE:
+        raise HTTPException(503, "secure_vault module not available")
+    vault = get_secure_vault()
+    return vault.forget(key)
+
+
+# ════════════════════════════════════════════════════════════════
+# MODULE 5 — Sweet Voice Engine
+# ════════════════════════════════════════════════════════════════
+
+@app.post("/api/voice/speak", tags=["jarvis-voice"])
+def voice_speak(req: VoiceSpeakRequest):
+    """
+    Convert text to Nova's sweet ElevenLabs voice.
+    Returns MP3 audio bytes as a streaming response.
+    """
+    if not _VOICE_ENGINE_AVAILABLE:
+        raise HTTPException(503, "voice_engine module not available")
+
+    from fastapi.responses import StreamingResponse
+    import io
+    engine = get_voice_engine()
+
+    if req.stream:
+        # Streaming mode — yields chunks as they're generated
+        def audio_stream():
+            for chunk in engine.speak_stream(req.text, req.emotion):
+                yield chunk
+        return StreamingResponse(audio_stream(), media_type="audio/mpeg")
+    else:
+        # Full audio — generate then return
+        audio_bytes = engine.speak(req.text, req.emotion)
+        if not audio_bytes:
+            raise HTTPException(500, "Voice generation failed")
+        return StreamingResponse(io.BytesIO(audio_bytes), media_type="audio/mpeg")
+
+
+@app.get("/api/voice/status", tags=["jarvis-voice"])
+def voice_status():
+    """Get ElevenLabs voice engine status and parameters."""
+    if not _VOICE_ENGINE_AVAILABLE:
+        return {"available": False}
+    engine = get_voice_engine()
+    return engine.get_status()
+
+
+@app.get("/api/voice/voices", tags=["jarvis-voice"])
+def voice_list_voices():
+    """List available ElevenLabs voices."""
+    if not _VOICE_ENGINE_AVAILABLE:
+        return {"available": False}
+    engine = get_voice_engine()
+    return {"voices": engine.get_available_voices()}
+
+
+# ════════════════════════════════════════════════════════════════
+# MODULE 6 — Real-Time Sync Status
+# ════════════════════════════════════════════════════════════════
+
+@app.get("/api/realtime/status", tags=["jarvis-realtime"])
+def realtime_status():
+    """Get real-time sync WebSocket status."""
+    if not _REALTIME_AVAILABLE:
+        return {"available": False}
+    manager = get_connection_manager()
+    return {
+        "available": True,
+        "websocket_url": "ws://localhost:8000/ws/nova-status",
+        "active_connections": manager.connection_count,
+    }
+
+
+@app.post("/api/realtime/broadcast", tags=["jarvis-realtime"])
+async def realtime_broadcast_test(body: dict):
+    """Test broadcast — send a custom event to all connected frontends."""
+    if not _REALTIME_AVAILABLE:
+        raise HTTPException(503, "realtime_sync not available")
+    await nova_broadcast_async(
+        body.get("event", "TEST"),
+        body.get("data", {"message": "Test broadcast"})
+    )
+    return {"sent": True}
+
+
+# ════════════════════════════════════════════════════════════════
+# JARVIS UNIFIED STATUS
+# ════════════════════════════════════════════════════════════════
+
+@app.get("/api/jarvis/status", tags=["jarvis"])
+def jarvis_status():
+    """Get overall JARVIS upgrade status — all 6 modules."""
+    return {
+        "jarvis_version": "1.0.0",
+        "modules": {
+            "browser_agent":    {"loaded": _BROWSER_AGENT_AVAILABLE,  "route": "/api/browser/"},
+            "os_agent":         {"loaded": _OS_AGENT_AVAILABLE,        "route": "/api/os/"},
+            "whatsapp_agent":   {"loaded": _WA_AGENT_AVAILABLE,        "route": "/api/whatsapp/"},
+            "secure_vault":     {"loaded": _VAULT_AVAILABLE,           "route": "/api/vault/"},
+            "voice_engine":     {"loaded": _VOICE_ENGINE_AVAILABLE,    "route": "/api/voice/"},
+            "realtime_sync":    {"loaded": _REALTIME_AVAILABLE,        "route": "ws://localhost:8000/ws/nova-status"},
+        },
+        "all_systems_go": all([
+            _BROWSER_AGENT_AVAILABLE,
+            _OS_AGENT_AVAILABLE,
+            _WA_AGENT_AVAILABLE,
+            _VAULT_AVAILABLE,
+            _VOICE_ENGINE_AVAILABLE,
+            _REALTIME_AVAILABLE,
+        ])
+    }

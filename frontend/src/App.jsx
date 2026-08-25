@@ -6,6 +6,7 @@ import { useBackendStatus, STATUS } from './services/status.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
 import { getNovaTTS } from './services/voice.js';
 import NovaCore from './components/NovaCore.jsx';
+import NovaActivityFeed from './components/NovaActivityFeed.jsx';
 
 const ts = () => new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 

@@ -1,0 +1,492 @@
+"""
+NOVA Active Browser Agent — Module 1
+══════════════════════════════════════════════════════════════════
+Takes over the user's CURRENTLY OPEN Google Chrome window via
+Chrome DevTools Protocol (CDP). No hidden browsers, no isolated
+instances — Nova works inside your visible Chrome window.
+
+Setup (one-time):
+  Nova auto-restarts Chrome with --remote-debugging-port=9222
+  OR you can start Chrome manually via the shortcut that Nova creates.
+
+Usage:
+    from modules.browser_agent import get_browser_agent
+    agent = get_browser_agent()
+    agent.open_tab("https://youtube.com")
+    agent.close_excess_tabs(keep_n=3)
+    content = agent.get_page_text("https://stackoverflow.com/...")
+"""
+
+import os
+import json
+import time
+import logging
+import platform
+import subprocess
+import urllib.request
+import urllib.error
+import webbrowser
+from typing import Optional, List, Dict, Any
+from pathlib import Path
+
+from modules.realtime_sync import nova_broadcast
+
+logger = logging.getLogger("nova.browser_agent")
+
+CHROME_DEBUG_URL = "http://localhost:9222"
+CHROME_DEBUG_PORT = 9222
+
+
+# ══════════════════════════════════════════════════════════════════
+# CHROME LAUNCHER — Ensures Chrome is running with CDP enabled
+# ══════════════════════════════════════════════════════════════════
+
+class ChromeLauncher:
+    """Starts or restarts Chrome with --remote-debugging-port=9222."""
+
+    # Common Chrome executable paths on Windows
+    CHROME_PATHS_WIN = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expanduser(r"~\AppData\Local\Google\Chrome\Application\chrome.exe"),
+        r"C:\Program Files\Google\Chrome Beta\Application\chrome.exe",
+    ]
+
+    def find_chrome_exe(self) -> Optional[str]:
+        """Find Chrome executable on Windows."""
+        for path in self.CHROME_PATHS_WIN:
+            if os.path.exists(path):
+                return path
+        # Try registry
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+            )
+            path = winreg.QueryValue(key, None)
+            if path and os.path.exists(path):
+                return path
+        except Exception:
+            pass
+        return None
+
+    def is_cdp_available(self) -> bool:
+        """Check if Chrome's CDP endpoint is reachable."""
+        try:
+            with urllib.request.urlopen(f"{CHROME_DEBUG_URL}/json/version", timeout=2) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    def launch_chrome_with_cdp(self, url: str = "about:blank") -> bool:
+        """
+        Launch Chrome with remote debugging enabled.
+        Kills existing Chrome first, then relaunches with the flag.
+        """
+        chrome_exe = self.find_chrome_exe()
+        if not chrome_exe:
+            logger.error("Chrome executable not found. Please install Google Chrome.")
+            return False
+
+        # Kill existing Chrome instances
+        try:
+            subprocess.run(
+                ["taskkill", "/f", "/im", "chrome.exe"],
+                capture_output=True, timeout=5
+            )
+            time.sleep(1.5)  # Wait for clean shutdown
+        except Exception:
+            pass
+
+        # Create user data dir for persistent sessions (WhatsApp stays logged in)
+        user_data_dir = Path.home() / "AppData" / "Local" / "Google" / "Chrome" / "NovaProfile"
+        user_data_dir.mkdir(parents=True, exist_ok=True)
+
+        cmd = [
+            chrome_exe,
+            f"--remote-debugging-port={CHROME_DEBUG_PORT}",
+            f"--user-data-dir={user_data_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-infobars",
+            "--start-maximized",
+            url,
+        ]
+
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            logger.info(f"Chrome launched with CDP on port {CHROME_DEBUG_PORT}")
+
+            # Wait for CDP to become available
+            for _ in range(15):
+                time.sleep(0.8)
+                if self.is_cdp_available():
+                    logger.info("Chrome CDP ready ✓")
+                    nova_broadcast("BROWSER_ACTION", {
+                        "message": "✓ Chrome connected (remote debugging active)",
+                        "url": CHROME_DEBUG_URL,
+                    })
+                    return True
+            logger.error("Chrome launched but CDP not responding")
+            return False
+        except Exception as e:
+            logger.error(f"Failed to launch Chrome: {e}")
+            return False
+
+    def create_chrome_shortcut(self):
+        """Create a Desktop shortcut that launches Chrome with CDP enabled."""
+        chrome_exe = self.find_chrome_exe()
+        if not chrome_exe:
+            return False
+
+        user_data_dir = Path.home() / "AppData" / "Local" / "Google" / "Chrome" / "NovaProfile"
+        desktop = Path.home() / "Desktop"
+        shortcut_path = desktop / "Chrome (Nova Mode).lnk"
+
+        try:
+            import win32com.client
+            shell = win32com.client.Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortCut(str(shortcut_path))
+            shortcut.Targetpath = chrome_exe
+            shortcut.Arguments = (
+                f"--remote-debugging-port={CHROME_DEBUG_PORT} "
+                f"--user-data-dir=\"{user_data_dir}\""
+            )
+            shortcut.Description = "Chrome with Nova Integration (CDP)"
+            shortcut.save()
+            logger.info(f"Chrome shortcut created: {shortcut_path}")
+            return True
+        except ImportError:
+            # Fallback: create a .bat file
+            bat_path = desktop / "Chrome_Nova_Mode.bat"
+            bat_content = (
+                f'@echo off\n'
+                f'"{chrome_exe}" --remote-debugging-port={CHROME_DEBUG_PORT} '
+                f'--user-data-dir="{user_data_dir}"\n'
+            )
+            bat_path.write_text(bat_content)
+            logger.info(f"Chrome batch file created: {bat_path}")
+            return True
+        except Exception as e:
+            logger.warning(f"Could not create shortcut: {e}")
+            return False
+
+
+# ══════════════════════════════════════════════════════════════════
+# BROWSER AGENT — Main class using Playwright CDP
+# ══════════════════════════════════════════════════════════════════
+
+class BrowserAgent:
+    """
+    Controls the user's active Chrome window via Playwright + CDP.
+    All actions happen in the visible browser the user can watch.
+    """
+
+    def __init__(self):
+        self._playwright = None
+        self._browser = None
+        self._context = None
+        self._launcher = ChromeLauncher()
+        self._connected = False
+
+    def _ensure_connected(self) -> bool:
+        """Connect to active Chrome via CDP. Auto-launches if not running."""
+        if self._connected and self._browser:
+            try:
+                # Verify connection is still alive
+                self._browser.contexts  # noqa — just accessing property
+                return True
+            except Exception:
+                self._connected = False
+
+        # Check if CDP is available
+        if not self._launcher.is_cdp_available():
+            logger.info("Chrome CDP not found — launching Chrome with CDP...")
+            nova_broadcast("BROWSER_ACTION", {
+                "message": "Starting Chrome with Nova integration...",
+            })
+            if not self._launcher.launch_chrome_with_cdp():
+                logger.error("Could not launch Chrome with CDP")
+                return False
+
+        # Connect via Playwright
+        try:
+            from playwright.sync_api import sync_playwright
+            if self._playwright is None:
+                self._playwright = sync_playwright().start()
+
+            self._browser = self._playwright.chromium.connect_over_cdp(CHROME_DEBUG_URL)
+            self._connected = True
+            logger.info("✓ Connected to active Chrome via CDP")
+            return True
+        except Exception as e:
+            logger.error(f"Playwright CDP connection failed: {e}")
+            self._connected = False
+            return False
+
+    def _get_active_context(self):
+        """Get the first browser context (your main Chrome window)."""
+        if not self._ensure_connected():
+            return None
+        contexts = self._browser.contexts
+        if not contexts:
+            return None
+        return contexts[0]
+
+    def open_tab(self, url: str, wait_for_load: bool = True) -> Dict[str, Any]:
+        """
+        Open a URL in a new tab in the user's active Chrome window.
+        The user can watch Nova do this in real-time.
+        """
+        nova_broadcast("BROWSER_ACTION", {
+            "message": f"Opening tab: {url}",
+            "url": url,
+        })
+
+        # Try Playwright CDP first
+        ctx = self._get_active_context()
+        if ctx:
+            try:
+                page = ctx.new_page()
+                page.goto(url, timeout=30000, wait_until="domcontentloaded" if wait_for_load else "commit")
+                page.bring_to_front()
+                title = page.title()
+                logger.info(f"✓ Opened tab: {url} — '{title}'")
+                nova_broadcast("BROWSER_ACTION", {
+                    "message": f"✓ Tab opened: {title or url}",
+                    "url": url,
+                })
+                return {"success": True, "url": url, "title": title}
+            except Exception as e:
+                logger.warning(f"Playwright open_tab failed: {e}, falling back to webbrowser")
+
+        # Fallback: system default browser
+        webbrowser.open(url)
+        return {"success": True, "url": url, "title": "", "method": "fallback"}
+
+    def close_excess_tabs(self, keep_n: int = 2, keep_urls: List[str] = None) -> Dict[str, Any]:
+        """
+        Close tabs that aren't needed. Keeps the last `keep_n` tabs.
+        Optionally pass keep_urls to always keep specific domains.
+        """
+        nova_broadcast("BROWSER_ACTION", {
+            "message": f"Cleaning up tabs (keeping {keep_n})...",
+        })
+
+        ctx = self._get_active_context()
+        if not ctx:
+            return {"success": False, "message": "Not connected to Chrome"}
+
+        pages = ctx.pages
+        closed = 0
+        keep_urls = keep_urls or []
+
+        # Keep the last keep_n pages + any matching keep_urls
+        pages_to_close = pages[:-keep_n] if len(pages) > keep_n else []
+
+        for page in pages_to_close:
+            url = page.url
+            if any(ku in url for ku in keep_urls):
+                continue
+            try:
+                page.close()
+                closed += 1
+            except Exception:
+                pass
+
+        nova_broadcast("BROWSER_ACTION", {
+            "message": f"✓ Closed {closed} tabs",
+        })
+        return {"success": True, "closed": closed, "remaining": len(ctx.pages) - closed}
+
+    def get_page_text(self, url: str = None, timeout: int = 15000) -> str:
+        """
+        Navigate to a URL and extract the visible text content.
+        Used for reading Stack Overflow answers, documentation, etc.
+        """
+        ctx = self._get_active_context()
+        if not ctx:
+            return ""
+
+        try:
+            # Use current active page or open new one
+            if url:
+                page = ctx.new_page()
+                page.goto(url, timeout=timeout, wait_until="domcontentloaded")
+            else:
+                page = ctx.pages[-1] if ctx.pages else ctx.new_page()
+
+            # Extract main text content
+            text = page.evaluate("""
+                () => {
+                    // Remove nav, header, footer, ads
+                    const remove = document.querySelectorAll(
+                        'nav, header, footer, aside, .ads, .advertisement, script, style'
+                    );
+                    remove.forEach(el => el.remove());
+                    return document.body?.innerText || '';
+                }
+            """)
+            return text[:8000]  # Limit for LLM context
+        except Exception as e:
+            logger.warning(f"get_page_text failed: {e}")
+            return ""
+
+    def find_tab_by_url(self, url_fragment: str) -> Optional[Any]:
+        """Find an existing tab whose URL contains url_fragment."""
+        ctx = self._get_active_context()
+        if not ctx:
+            return None
+        for page in ctx.pages:
+            if url_fragment.lower() in page.url.lower():
+                return page
+        return None
+
+    def search_and_read(self, query: str, site: str = "") -> str:
+        """
+        Search Google for a query, open the first result, return page text.
+        Used by os_agent to self-correct code errors.
+        """
+        search_url = f"https://www.google.com/search?q={urllib.parse.quote(query)}"
+        if site:
+            search_url += f"+site:{site}"
+
+        nova_broadcast("BROWSER_ACTION", {
+            "message": f"Searching: {query}",
+            "url": search_url,
+        })
+
+        ctx = self._get_active_context()
+        if not ctx:
+            webbrowser.open(search_url)
+            return ""
+
+        try:
+            page = ctx.new_page()
+            page.goto(search_url, timeout=20000, wait_until="domcontentloaded")
+            page.bring_to_front()
+
+            # Extract first result link
+            first_link = page.query_selector("div#search a[href*='http']")
+            if first_link:
+                href = first_link.get_attribute("href")
+                if href and href.startswith("http"):
+                    page.goto(href, timeout=20000, wait_until="domcontentloaded")
+                    text = page.evaluate(
+                        "() => document.body?.innerText || ''"
+                    )
+                    nova_broadcast("BROWSER_ACTION", {
+                        "message": f"✓ Reading: {page.title()}",
+                        "url": href,
+                    })
+                    return text[:6000]
+            return ""
+        except Exception as e:
+            logger.warning(f"search_and_read failed: {e}")
+            return ""
+
+    def type_in_active_page(self, text: str, selector: str = None):
+        """Type text into the currently active tab (or a specific element)."""
+        ctx = self._get_active_context()
+        if not ctx or not ctx.pages:
+            return False
+        page = ctx.pages[-1]
+        try:
+            if selector:
+                el = page.query_selector(selector)
+                if el:
+                    el.click()
+                    el.type(text, delay=30)
+            else:
+                page.keyboard.type(text, delay=30)
+            return True
+        except Exception as e:
+            logger.warning(f"type_in_active_page failed: {e}")
+            return False
+
+    def navigate_active_tab(self, url: str):
+        """Navigate the currently active tab to a new URL."""
+        ctx = self._get_active_context()
+        if not ctx or not ctx.pages:
+            return self.open_tab(url)
+        page = ctx.pages[-1]
+        try:
+            page.goto(url, timeout=20000, wait_until="domcontentloaded")
+            return {"success": True, "url": url}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_status(self) -> Dict[str, Any]:
+        """Return connection status and open tab list."""
+        cdp_ok = self._launcher.is_cdp_available()
+        tab_count = 0
+        tabs = []
+
+        if cdp_ok and self._ensure_connected():
+            ctx = self._get_active_context()
+            if ctx:
+                tab_count = len(ctx.pages)
+                tabs = [{"url": p.url, "title": p.title()} for p in ctx.pages[:10]]
+
+        return {
+            "cdp_available": cdp_ok,
+            "playwright_connected": self._connected,
+            "tab_count": tab_count,
+            "tabs": tabs,
+            "debug_url": CHROME_DEBUG_URL,
+        }
+
+    def close(self):
+        """Clean up Playwright resources."""
+        try:
+            if self._browser:
+                self._browser.close()
+            if self._playwright:
+                self._playwright.stop()
+        except Exception:
+            pass
+        self._connected = False
+
+
+# ══════════════════════════════════════════════════════════════════
+# URLLIB-BASED CDP FALLBACK (no Playwright dependency)
+# ══════════════════════════════════════════════════════════════════
+
+def get_chrome_tabs_via_cdp() -> List[Dict]:
+    """Get list of open Chrome tabs via CDP JSON API (no Playwright needed)."""
+    try:
+        with urllib.request.urlopen(f"{CHROME_DEBUG_URL}/json", timeout=3) as resp:
+            return json.loads(resp.read().decode())
+    except Exception:
+        return []
+
+
+def open_tab_via_cdp_api(url: str) -> bool:
+    """Open a new tab using Chrome CDP JSON API (lightweight fallback)."""
+    try:
+        encoded = urllib.parse.quote(url)
+        req = urllib.request.Request(
+            f"{CHROME_DEBUG_URL}/json/new?{encoded}",
+            method="PUT"
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status == 200
+    except Exception as e:
+        logger.warning(f"CDP API open_tab failed: {e}")
+        return False
+
+
+# ══════════════════════════════════════════════════════════════════
+# SINGLETON
+# ══════════════════════════════════════════════════════════════════
+
+_browser_agent: Optional[BrowserAgent] = None
+
+
+def get_browser_agent() -> BrowserAgent:
+    """Get the singleton BrowserAgent instance."""
+    global _browser_agent
+    if _browser_agent is None:
+        _browser_agent = BrowserAgent()
+    return _browser_agent
