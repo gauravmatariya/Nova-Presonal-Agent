@@ -54,43 +54,45 @@ ELEVENLABS_VOICE_ID  = os.environ.get(
 )
 ELEVENLABS_MODEL_ID  = "eleven_multilingual_v2"
 
-# Locked voice settings — exact match to user's custom voice
-VOICE_STABILITY      = 0.35   # Expressive & emotional (not robotic)
-VOICE_SIMILARITY     = 0.85   # Locks voice DNA — exact texture match
-VOICE_STYLE          = 0.50   # Warm, conversational energy
-VOICE_SPEAKER_BOOST  = True   # ElevenLabs clarity enhancement
+# ── LOCKED VOICE SETTINGS — exact clone match (user-specified) ───
+# similarity_boost=1.0 CRITICAL: forces AI to sound exactly like the
+# original Kanika voice, not a hallucinated approximation.
+VOICE_STABILITY      = 0.30   # Expressive natural variation (not robotic)
+VOICE_SIMILARITY     = 1.0    # 100% clone match — forces exact voice DNA
+VOICE_STYLE          = 0.25   # Controlled, natural conversational style
+VOICE_SPEAKER_BOOST  = True   # ElevenLabs clarity enhancement — always on
 
-# ── Emotion Presets (all anchored to the locked base) ─────────────
+# ── Emotion Presets (all anchored around the locked base) ─────────
 EMOTION_PRESETS = {
     "neutral": {
-        "stability": VOICE_STABILITY,
-        "similarity_boost": VOICE_SIMILARITY,
-        "style": VOICE_STYLE,
+        "stability": VOICE_STABILITY,        # 0.30
+        "similarity_boost": VOICE_SIMILARITY, # 1.0
+        "style": VOICE_STYLE,                 # 0.25
     },
-    "excited": {        # "Yaar! Mil gaya!" moments
-        "stability": 0.25,
-        "similarity_boost": 0.85,
-        "style": 0.70,
+    "excited": {        # "Yaar! Mil gaya!" energy
+        "stability": 0.22,
+        "similarity_boost": 1.0,
+        "style": 0.40,
     },
     "caring": {         # Emotional support, soft moments
-        "stability": 0.42,
-        "similarity_boost": 0.85,
-        "style": 0.35,
+        "stability": 0.38,
+        "similarity_boost": 1.0,
+        "style": 0.18,
     },
     "focused": {        # Task narration — "Main yeh kar rahi hoon"
-        "stability": 0.44,
-        "similarity_boost": 0.85,
-        "style": 0.38,
+        "stability": 0.40,
+        "similarity_boost": 1.0,
+        "style": 0.20,
     },
     "playful": {        # Teasing, jokes, light banter
-        "stability": 0.28,
-        "similarity_boost": 0.85,
-        "style": 0.65,
+        "stability": 0.25,
+        "similarity_boost": 1.0,
+        "style": 0.35,
     },
     "dramatic": {       # Reel narration, storytelling
-        "stability": 0.30,
-        "similarity_boost": 0.85,
-        "style": 0.75,
+        "stability": 0.28,
+        "similarity_boost": 1.0,
+        "style": 0.30,
     },
 }
 
@@ -174,7 +176,20 @@ class AudioPlayer:
     @staticmethod
     def _play_bytes(audio_bytes: bytes) -> None:
         """Internal: try multiple playback strategies."""
-        # Strategy 1: pyaudio (most reliable on Windows)
+        # Strategy 1: Pygame (most reliable on Windows without external dependencies)
+        try:
+            import pygame
+            import io
+            pygame.mixer.init()
+            pygame.mixer.music.load(io.BytesIO(audio_bytes))
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                pygame.time.Clock().tick(10)
+            return
+        except Exception as e:
+            logger.debug(f"[VOICE] pygame playback failed: {e}")
+
+        # Strategy 2: pyaudio (requires pydub)
         try:
             import pyaudio
             from pydub import AudioSegment
@@ -236,16 +251,16 @@ class AudioPlayer:
 
     @staticmethod
     def _play_stream(audio_gen) -> None:
-        """Internal: use ElevenLabs stream() helper or fallback to collecting chunks."""
-        # Strategy 1: elevenlabs.stream() — designed for real-time playback
+        """Internal: use ElevenLabs stream() helper or fallback to pygame."""
+        # Strategy 1: elevenlabs.stream() — designed for real-time playback (needs mpv)
         try:
             from elevenlabs import stream as el_stream
             el_stream(audio_gen)
             return
         except Exception as e:
-            logger.debug(f"[VOICE] el_stream failed: {e} — falling back to chunk collect")
+            logger.debug(f"[VOICE] el_stream failed: {e} — falling back to pygame")
 
-        # Strategy 2: Collect all chunks → play as full bytes
+        # Strategy 2: Collect all chunks → play via Pygame
         try:
             chunks = b"".join(audio_gen)
             if chunks:
@@ -381,8 +396,8 @@ class NovaVoiceEngine:
             if result is not None:
                 return result
 
-        # Fallback to edge-tts (offline)
-        return self._speak_edge_tts(clean_text)
+        # Fallback: Coqui TTS (offline) → edge-tts (online)
+        return self._speak_coqui(clean_text)
 
     def _stream_elevenlabs(self, text: str, emotion: str = "neutral",
                             blocking: bool = False) -> Optional[bytes]:
@@ -486,13 +501,47 @@ class NovaVoiceEngine:
         except Exception as e:
             logger.error(f"[VOICE] Async stream failed: {e}")
 
-    # ── Edge-TTS Fallback (offline) ────────────────────────────────
+    # ── Fallback Tier 2: Coqui TTS (fully offline, local model) ───
+
+    def _speak_coqui(self, text: str) -> Optional[bytes]:
+        """
+        Offline fallback using Coqui TTS — the same model already used
+        in h:\\Nova Presonal Agent\\voice\\voice_test.py.
+        No internet needed. Generates WAV, plays it, returns bytes.
+        """
+        try:
+            from TTS.api import TTS as CoquiTTS
+            import wave
+
+            tts = CoquiTTS(model_name="tts_models/en/vctk/vits", progress_bar=False)
+            out_path = Path(__file__).parent.parent.parent / "voice" / "_nova_tmp.wav"
+            out_path.parent.mkdir(exist_ok=True)
+
+            tts.tts_to_file(
+                text=text,
+                speaker="p236",          # Same speaker as voice_test.py
+                file_path=str(out_path)
+            )
+
+            audio_bytes = out_path.read_bytes()
+            AudioPlayer.play_bytes_nonblocking(audio_bytes)
+            logger.info(f"[VOICE] Coqui TTS fallback used ({len(audio_bytes)} bytes)")
+            return audio_bytes
+
+        except ImportError:
+            logger.warning("[VOICE] Coqui TTS not installed — trying edge-tts")
+        except Exception as e:
+            logger.error(f"[VOICE] Coqui TTS failed: {e}")
+
+        return self._speak_edge_tts(text)
+
+    # ── Fallback Tier 3: Edge-TTS (online Microsoft TTS) ──────────
 
     def _speak_edge_tts(self, text: str) -> Optional[bytes]:
         """
-        Offline fallback using Microsoft Edge TTS.
-        Activates when ElevenLabs is unavailable.
-        Uses a Hindi/Hinglish-capable voice.
+        Online fallback using Microsoft Edge TTS.
+        Activates when both ElevenLabs and Coqui TTS are unavailable.
+        Hindi/Hinglish-capable — uses Swara Neural voice.
         """
         try:
             import edge_tts
@@ -501,8 +550,8 @@ class NovaVoiceEngine:
             async def _generate():
                 communicate = edge_tts.Communicate(
                     text,
-                    voice="hi-IN-SwaraNeural",   # Hindi female — closest to Nova's warmth
-                    rate="+8%",                   # Slightly faster — natural pace
+                    voice="hi-IN-SwaraNeural",
+                    rate="+8%",
                     pitch="+2Hz",
                 )
                 chunks = []
@@ -518,7 +567,7 @@ class NovaVoiceEngine:
                 return audio
 
         except ImportError:
-            logger.warning("[VOICE] edge-tts not installed. No audio playback.")
+            logger.warning("[VOICE] edge-tts not installed.")
         except Exception as e:
             logger.error(f"[VOICE] edge-tts failed: {e}")
 

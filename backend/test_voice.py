@@ -24,10 +24,10 @@ ELEVENLABS_API_KEY  = "sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12"
 ELEVENLABS_VOICE_ID = "1OdiWcH5rqjTEaU7fGu0"
 ELEVENLABS_MODEL_ID = "eleven_multilingual_v2"
 
-# Exact voice settings — user-specified
-STABILITY        = 0.35
-SIMILARITY_BOOST = 0.85
-STYLE            = 0.50
+# Exact voice settings — 100% clone match to Kanika voice
+STABILITY        = 0.30
+SIMILARITY_BOOST = 1.0    # CRITICAL: 100% clone match
+STYLE            = 0.25
 SPEAKER_BOOST    = True
 
 # ── TEST SCRIPT (user-specified Reel narration) ──────────────────────
@@ -47,11 +47,11 @@ EXTRA_TESTS = {
 }
 
 EMOTION_PRESETS = {
-    "neutral":  {"stability": 0.35, "similarity_boost": 0.85, "style": 0.50},
-    "excited":  {"stability": 0.25, "similarity_boost": 0.85, "style": 0.70},
-    "caring":   {"stability": 0.42, "similarity_boost": 0.85, "style": 0.35},
-    "playful":  {"stability": 0.28, "similarity_boost": 0.85, "style": 0.65},
-    "dramatic": {"stability": 0.30, "similarity_boost": 0.85, "style": 0.75},
+    "neutral":  {"stability": 0.30, "similarity_boost": 1.0, "style": 0.25},
+    "excited":  {"stability": 0.22, "similarity_boost": 1.0, "style": 0.40},
+    "caring":   {"stability": 0.38, "similarity_boost": 1.0, "style": 0.18},
+    "playful":  {"stability": 0.25, "similarity_boost": 1.0, "style": 0.35},
+    "dramatic": {"stability": 0.28, "similarity_boost": 1.0, "style": 0.30},
 }
 
 
