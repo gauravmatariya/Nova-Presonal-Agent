@@ -51,45 +51,46 @@ _VOICE_CFG = _load_voice_config()
 # These are the carefully tuned parameters for Nova's best-friend personality
 ELEVENLABS_VOICE_ID = os.environ.get(
     "ELEVENLABS_VOICE_ID",
-    _VOICE_CFG.get("voice_id", "EXAVITQu4vr4xnSDxMaL")  # Sarah — warm, natural
+    _VOICE_CFG.get("voice_id", "1OdiWcH5rqjTEaU7fGu0")  # Nova's sweet custom voice
 )
 ELEVENLABS_MODEL_ID = _VOICE_CFG.get("model_id", "eleven_multilingual_v2")
 
-# The "sweet spot" parameters — tuned for warmth and expressiveness
-VOICE_STABILITY = float(_VOICE_CFG.get("stability", 0.38))         # Low = more expressive
-VOICE_SIMILARITY = float(_VOICE_CFG.get("similarity_boost", 0.90)) # High = consistent character
-VOICE_STYLE = float(_VOICE_CFG.get("style", 0.52))                  # Medium = warm conversational
-VOICE_SPEAKER_BOOST = True                                           # Always on for clarity
+# ── EXACT user-specified parameters ──────────────────────────────
+# These are tuned for Nova's warm, empathetic best-friend personality
+VOICE_STABILITY      = float(_VOICE_CFG.get("stability",        0.35))  # 0.35 = expressive & human
+VOICE_SIMILARITY     = float(_VOICE_CFG.get("similarity_boost", 0.80))  # 0.80 = consistent character
+VOICE_STYLE          = float(_VOICE_CFG.get("style",            0.50))  # 0.50 = natural conversational
+VOICE_SPEAKER_BOOST  = True                                              # Always on for clarity
 
 # ── Available Nova Voice Options ──────────────────────────────────
 VOICE_CATALOG = {
+    "nova": {
+        "id": "1OdiWcH5rqjTEaU7fGu0",
+        "description": "Nova's own sweet voice — warm, empathetic best-friend",
+        "stability": 0.35,
+        "similarity_boost": 0.80,
+        "style": 0.50,
+    },
     "sarah": {
         "id": "EXAVITQu4vr4xnSDxMaL",
-        "description": "Warm, clear, friendly — default Nova voice",
-        "stability": 0.38,
-        "similarity_boost": 0.90,
-        "style": 0.52,
+        "description": "Warm, clear, friendly — backup voice",
+        "stability": 0.35,
+        "similarity_boost": 0.80,
+        "style": 0.50,
     },
     "aria": {
         "id": "9BWtsMINqrJLrRacOk9x",
         "description": "Expressive, energetic, youthful",
-        "stability": 0.35,
-        "similarity_boost": 0.88,
-        "style": 0.60,
-    },
-    "charlotte": {
-        "id": "XB0fDUnXU5powFXDhCwa",
-        "description": "Swedish accent, sophisticated, sweet",
-        "stability": 0.42,
-        "similarity_boost": 0.85,
-        "style": 0.45,
+        "stability": 0.32,
+        "similarity_boost": 0.80,
+        "style": 0.58,
     },
     "jessica": {
         "id": "cgSgspJ2msm6clMCkdW9",
         "description": "Expressive, American, warm",
-        "stability": 0.40,
-        "similarity_boost": 0.88,
-        "style": 0.55,
+        "stability": 0.38,
+        "similarity_boost": 0.80,
+        "style": 0.52,
     },
 }
 
@@ -234,35 +235,36 @@ class ElevenLabsVoiceEngine:
         except ImportError:
             return None
 
+        # ── All presets are calibrated around base: stability=0.35, similarity=0.80 ──
         presets = {
             "neutral": VoiceSettings(
-                stability=VOICE_STABILITY,
-                similarity_boost=VOICE_SIMILARITY,
-                style=VOICE_STYLE,
+                stability=VOICE_STABILITY,        # 0.35
+                similarity_boost=VOICE_SIMILARITY, # 0.80
+                style=VOICE_STYLE,                 # 0.50
                 use_speaker_boost=VOICE_SPEAKER_BOOST,
             ),
             "excited": VoiceSettings(  # "Yaar! Mil gaya!" moments
-                stability=0.28,
-                similarity_boost=0.90,
-                style=0.72,
+                stability=0.25,
+                similarity_boost=0.80,
+                style=0.70,
                 use_speaker_boost=True,
             ),
             "caring": VoiceSettings(   # Emotional support moments
-                stability=0.45,
-                similarity_boost=0.92,
-                style=0.38,
+                stability=0.40,
+                similarity_boost=0.82,
+                style=0.35,
                 use_speaker_boost=True,
             ),
             "focused": VoiceSettings(  # "Okay, main yeh kar rahi hoon" moments
-                stability=0.48,
-                similarity_boost=0.88,
-                style=0.42,
+                stability=0.42,
+                similarity_boost=0.80,
+                style=0.38,
                 use_speaker_boost=True,
             ),
             "playful": VoiceSettings(  # Teasing/joking moments
-                stability=0.30,
-                similarity_boost=0.88,
-                style=0.68,
+                stability=0.28,
+                similarity_boost=0.80,
+                style=0.65,
                 use_speaker_boost=True,
             ),
         }
