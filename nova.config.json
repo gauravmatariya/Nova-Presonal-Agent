@@ -38,14 +38,17 @@
 
   "voice": {
     "tts": {
+      "_LOCKED": "⚠️ DO NOT CHANGE — voice is hardcoded in main.py and voice_engine.py. Config values here are IGNORED.",
       "provider": "elevenlabs",
       "_providers": ["browser", "openai", "elevenlabs", "edge-tts"],
       "voice_id": "1OdiWcH5rqjTEaU7fGu0",
+      "_voice_id_note": "LOCKED — Cloned Nova voice. Change here has NO effect.",
       "model_id": "eleven_multilingual_v2",
       "stability": 0.40,
       "similarity_boost": 0.85,
       "style": 0.30,
       "use_speaker_boost": true,
+      "_settings_note": "LOCKED — stability=0.40, similarity=0.85, style=0.30. Hardcoded in backend.",
       "openai_voice": "nova",
       "openai_model": "tts-1",
       "voice_name": "Google Hindi",
