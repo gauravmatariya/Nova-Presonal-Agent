@@ -40,7 +40,9 @@ from pathlib import Path
 logger = logging.getLogger("nova.voice_engine")
 
 # ══════════════════════════════════════════════════════════════════
-# LOCKED CONFIGURATION — DO NOT CHANGE
+# ⚠️  VOICE LOCKED — DO NOT MODIFY THESE CONSTANTS
+# These credentials and settings are PERMANENT. Any change here
+# will break Nova's voice. User confirmed: keep exactly as-is.
 # ══════════════════════════════════════════════════════════════════
 
 ELEVENLABS_API_KEY   = os.environ.get(
@@ -388,17 +390,10 @@ class NovaVoiceEngine:
         Generates full audio in memory and plays via pygame — zero external deps.
         """
         try:
-            from elevenlabs import VoiceSettings
+            from elevenlabs import Voice, VoiceSettings
 
             # Get preset for detected emotion
             preset = EMOTION_PRESETS.get(emotion, EMOTION_PRESETS["neutral"])
-
-            voice_settings = VoiceSettings(
-                stability=preset["stability"],
-                similarity_boost=preset["similarity_boost"],
-                style=preset["style"],
-                use_speaker_boost=VOICE_SPEAKER_BOOST,
-            )
 
             logger.info(
                 f"[VOICE] Generating | emotion={emotion} | "
@@ -408,13 +403,19 @@ class NovaVoiceEngine:
                 f"len={len(text)}"
             )
 
-            # ── CONVERT CALL — returns bytes iterator, no mpv needed ──
-            audio_gen = self._client.text_to_speech.convert(
+            # ── EXACT USER-SPECIFIED VOICE CALL — DO NOT CHANGE ──────
+            audio_gen = self._client.generate(
                 text=text,
-                voice_id=ELEVENLABS_VOICE_ID,
-                model_id=ELEVENLABS_MODEL_ID,
-                voice_settings=voice_settings,
-                output_format="mp3_44100_128",
+                voice=Voice(
+                    voice_id=ELEVENLABS_VOICE_ID,
+                    settings=VoiceSettings(
+                        stability=preset["stability"],
+                        similarity_boost=preset["similarity_boost"],
+                        style=preset["style"],
+                        use_speaker_boost=VOICE_SPEAKER_BOOST,
+                    )
+                ),
+                model=ELEVENLABS_MODEL_ID,
             )
             # Collect all chunks into memory
             audio_bytes = b"".join(
@@ -467,26 +468,26 @@ class NovaVoiceEngine:
         preset = EMOTION_PRESETS.get(detected_emotion, EMOTION_PRESETS["neutral"])
 
         try:
-            from elevenlabs import VoiceSettings
+            from elevenlabs import Voice, VoiceSettings
             import asyncio
-
-            voice_settings = VoiceSettings(
-                stability=preset["stability"],
-                similarity_boost=preset["similarity_boost"],
-                style=preset["style"],
-                use_speaker_boost=VOICE_SPEAKER_BOOST,
-            )
 
             # Run blocking generate in thread executor to avoid blocking event loop
             loop = asyncio.get_event_loop()
 
             def _generate():
-                gen = self._client.text_to_speech.convert(
+                # ── EXACT USER-SPECIFIED VOICE CALL — DO NOT CHANGE ──
+                gen = self._client.generate(
                     text=clean_text,
-                    voice_id=ELEVENLABS_VOICE_ID,
-                    model_id=ELEVENLABS_MODEL_ID,
-                    voice_settings=voice_settings,
-                    output_format="mp3_44100_128",
+                    voice=Voice(
+                        voice_id=ELEVENLABS_VOICE_ID,
+                        settings=VoiceSettings(
+                            stability=preset["stability"],
+                            similarity_boost=preset["similarity_boost"],
+                            style=preset["style"],
+                            use_speaker_boost=VOICE_SPEAKER_BOOST,
+                        )
+                    ),
+                    model=ELEVENLABS_MODEL_ID,
                 )
                 return b"".join(chunk for chunk in gen if chunk)
 
