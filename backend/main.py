@@ -180,6 +180,16 @@ except Exception as _wae:
     _WA_AGENT_AVAILABLE = False
     def get_whatsapp_agent(): return None
 
+# ── Nova Master Router — Agentic System v1.0 (Step 1) ─────────────
+try:
+    from modules.nova_router import get_nova_router
+    _NOVA_ROUTER_AVAILABLE = True
+    print("[NOVA] OK: Nova Master Router loaded (Step 1 — Agentic System)")
+except Exception as _nre:
+    print(f"[NOVA] WARN: nova_router failed: {_nre}")
+    _NOVA_ROUTER_AVAILABLE = False
+    def get_nova_router(): return None
+
 # ════════════════════════════════════════════════════════════════
 # LOGGING — structured JSON
 # ════════════════════════════════════════════════════════════════
@@ -946,12 +956,85 @@ _ACTION_PROMPT_SUPPLEMENT = (
 def chat_endpoint(req: ChatRequest):
     """
     Action-aware AI conversation endpoint (optimized for speed).
-    Returns reply, actions, provider, session.
+
+    AGENTIC PIPELINE (Step 1):
+      1. Nova Master Router checks if message is an OS task (e.g. "Open YouTube")
+         → If yes: OS Controller executes immediately, returns Hinglish confirmation
+         → If no:  Falls through to the LLM brain for general conversation
+      2. LLM brain processes general chat with [ACTION:*] tag support
+
+    Returns reply, actions, provider, session, route_info.
     """
     brain  = get_brain()
     memory = get_memory()
-    
+
     logger.info(f"CHAT [{req.session_id}] input='{req.message[:80]}'")
+
+    # ══════════════════════════════════════════════════════════════
+    # STEP 1 + 2: Nova Master Router — OS task | Workspace task | Chat
+    # ══════════════════════════════════════════════════════════════
+    if _NOVA_ROUTER_AVAILABLE:
+        try:
+            router = get_nova_router()
+            route_result = router.route(req.message)
+
+            # ── Sub-Agent 1: OS task (browser open, ~50ms) ─────────
+            if route_result["intent"] == "os_task":
+                speak_text = route_result["speak"]
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → os_task:{route_result['action']} "
+                    f"target={route_result['target']} success={route_result['result']['success']}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result["action"],
+                        "target":  route_result["target"],
+                        "success": route_result["result"]["success"],
+                        "message": route_result["result"].get("message", ""),
+                    }],
+                    "provider":   "nova_router",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Sub-Agent 2: Workspace task (Planner + WorkspaceAgent) ──
+            elif route_result["intent"] == "workspace_task":
+                speak_text = route_result["speak"]
+                plan_result = route_result.get("plan_result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → workspace_task "
+                    f"steps={plan_result.get('steps_done','?')}/{plan_result.get('steps_total','?')} "
+                    f"success={route_result['result'].get('success')}"
+                )
+                # Build actions list from plan results for frontend
+                actions = []
+                for res in plan_result.get("results", []):
+                    actions.append({
+                        "type":    res.get("tool", res.get("step", {}).get("action", "unknown")),
+                        "target":  res.get("path", ""),
+                        "success": res.get("success", False),
+                        "message": res.get("message", ""),
+                    })
+                return {
+                    "reply":      speak_text,
+                    "actions":    actions if actions else None,
+                    "provider":   "nova_workspace",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+        except Exception as router_err:
+            # Router failure is non-fatal — log and fall through to LLM
+            logger.error(f"[ROUTER] Nova router error: {router_err}", exc_info=True)
+
+    # ══════════════════════════════════════════════════════════════
+    # STEP 2: General Chat — LLM Brain pipeline
+    # ══════════════════════════════════════════════════════════════
 
     # ── Build system prompt (LEAN — no personality/predictive overhead) ────
     system_prompt = BRAIN_CONFIG.get("system_prompt",
@@ -967,57 +1050,57 @@ def chat_endpoint(req: ChatRequest):
     history.append({"role": "user", "content": req.message})
     memory.add(req.session_id, "user", req.message)
 
+    # ── MASK REMOVED: real errors now surface to console + frontend ────
+    # brain.chat() exceptions are caught, logged with FULL traceback, and
+    # returned as structured JSON { "error": "...", "error_type": "..." }.
+    # No more generic Hinglish strings hiding the real problem.
     try:
         raw_reply = brain.chat(history, system_prompt=full_prompt)
-
-        if raw_reply is None:
-            raise ValueError("Brain returned no response")
-
-        # Parse and execute any action tags
-        clean_reply, actions = _execute_chat_actions(raw_reply)
-
-        if actions:
-            failed_actions = [a for a in actions if not a.get("success", False)]
-            if failed_actions:
-                clean_reply += " Wait, I encountered a problem. "
-                for fa in failed_actions:
-                    clean_reply += f"For {fa['target']}: {fa.get('message', 'Unknown error')}. "
-
-        memory.add(req.session_id, "assistant", clean_reply)
-        logger.info(f"CHAT [{req.session_id}] reply={len(clean_reply)}c actions={len(actions)}")
-
+    except Exception as brain_err:
+        logger.error(
+            f"[BRAIN] brain.chat() FAILED: {type(brain_err).__name__}: {brain_err}",
+            exc_info=True  # ← full traceback printed to backend console
+        )
         return {
-            "reply":    clean_reply,
-            "actions":  actions if actions else None,
-            "provider": BRAIN_CONFIG.get("provider", "local"),
-            "session":  req.session_id,
+            "reply":      None,
+            "actions":    None,
+            "provider":   "error",
+            "session":    req.session_id,
+            "error":      str(brain_err),
+            "error_type": type(brain_err).__name__,
         }
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Brain error: {e}", exc_info=True)
-        # Graceful natural response — never expose system state to user
-        error_str = str(e)
-        if "credits" in error_str.lower() or "402" in error_str:
-            fallback_msg = "Ek second ruko, abhi thoda issue aa raha hai. But main yahin hoon! Bataiye kya karna hai? 😊"
-        elif "api key" in error_str.lower() or "401" in error_str:
-            fallback_msg = "Hmm, something needs my attention behind the scenes. Kya aap thodi der mein try karenge? 😊"
-        elif "rate" in error_str.lower() or "429" in error_str:
-            fallback_msg = "Bohot saare requests aa rahe hain! Ek minute ruko, phir se try karo. 😊"
-        elif "timed out" in error_str.lower() or "timeout" in error_str.lower():
-            fallback_msg = "Yeh thoda time le raha hai. Ek aur baar try karte hain? 😊"
-        else:
-            fallback_msg = "Main yahin hoon! Bataiye kya help chahiye? Apps open karna ho, search karna ho — bas bolo. 😊"
-        
-        logger.warning(f"Brain error (graceful): {error_str}")
-        memory.add(req.session_id, "assistant", fallback_msg)
+    if raw_reply is None:
+        logger.error("[BRAIN] brain.chat() returned None — check provider config in nova.config.json")
         return {
-            "reply": fallback_msg,
-            "actions": None,
-            "provider": "fallback",
-            "session": req.session_id,
+            "reply":      None,
+            "actions":    None,
+            "provider":   "error",
+            "session":    req.session_id,
+            "error":      "Brain returned None. Check nova.config.json provider and API keys.",
+            "error_type": "NullReply",
         }
+
+
+    # Parse and execute any action tags
+    clean_reply, actions = _execute_chat_actions(raw_reply)
+
+    if actions:
+        failed_actions = [a for a in actions if not a.get("success", False)]
+        if failed_actions:
+            clean_reply += " Wait, I encountered a problem. "
+            for fa in failed_actions:
+                clean_reply += f"For {fa['target']}: {fa.get('message', 'Unknown error')}. "
+
+    memory.add(req.session_id, "assistant", clean_reply)
+    logger.info(f"CHAT [{req.session_id}] reply={len(clean_reply)}c actions={len(actions)}")
+
+    return {
+        "reply":    clean_reply,
+        "actions":  actions if actions else None,
+        "provider": BRAIN_CONFIG.get("provider", "local"),
+        "session":  req.session_id,
+    }
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1141,23 +1224,18 @@ async def chat_stream_endpoint(req: StreamChatRequest):
             logger.info(f"STREAM [{req.session_id}] done={len(clean_reply)}c")
 
         except Exception as e:
-            logger.error(f"Stream error: {e}", exc_info=True)
-            # Natural fallback — never expose system state
-            error_str = str(e)
-            if "credits" in error_str.lower() or "402" in error_str:
-                fallback = "Ek second, thoda issue aa raha hai. But main hoon na! Bataiye kya karna hai? 😊"
-            elif "api key" in error_str.lower() or "401" in error_str:
-                fallback = "Hmm, something needs attention. Ek minute mein try karte hain? 😊"
-            elif "timed out" in error_str.lower() or "timeout" in error_str.lower():
-                fallback = "Yeh thoda zyada time le raha hai. Phir se try karte hain? 😊"
-            elif "rate" in error_str.lower() or "429" in error_str:
-                fallback = "Bohot fast chal rahe hain! Thodi der mein phir se try karo. 😊"
-            else:
-                fallback = "Main yahin hoon! Aapke liye kya karun? 😊"
-            
-            yield f"data: {json.dumps({'type': 'sentence', 'text': fallback, 'index': 0, 'total': 1})}\n\n"
-            yield f"data: {json.dumps({'type': 'done', 'full_text': fallback, 'provider': 'fallback'})}\n\n"
-            memory.add(req.session_id, "assistant", fallback)
+            # ── MASK REMOVED: surface real error to console + frontend ──
+            # Full traceback is now printed so we can debug immediately.
+            # The SSE stream sends a structured error event — never a
+            # hardcoded Hinglish string that hides the root cause.
+            logger.error(f"[STREAM] Brain/pipeline error: {e}", exc_info=True)
+            error_payload = {
+                "type":    "error",
+                "error":   str(e),
+                "error_type": type(e).__name__,
+            }
+            yield f"data: {json.dumps(error_payload)}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'full_text': None, 'provider': 'error'})}\n\n"
 
     return StreamingResponse(
         event_generator(),
