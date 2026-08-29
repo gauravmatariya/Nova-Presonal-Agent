@@ -605,6 +605,7 @@ export default function App() {
   const chatRef      = useRef();
   const engineRef    = useRef(null);   // wake word engine
   const sendRef      = useRef(null);   // always-current send fn
+  const speakRef     = useRef(null);   // always-current speak fn (used by SA-9 alert handler)
   const cmdQueueRef  = useRef([]);     // command queue
   const processingRef= useRef(false);  // one command at a time
   const stuckTimer   = useRef(null);   // processing-stuck watchdog
@@ -882,6 +883,8 @@ export default function App() {
   };
 
   useLayoutEffect(() => { sendRef.current = send; });
+  // ── speakRef: always-current speak fn — prevents stale closure in SA-9 WS handler ──
+  useLayoutEffect(() => { speakRef.current = speak; });
 
   // ── Wake Word Engine — Always-On Passive Listening + Interrupt ─
   useEffect(() => {
@@ -999,8 +1002,17 @@ export default function App() {
             }]);
 
             // Speak it out loud immediately via ElevenLabs
-            speak(speak_text);
+            // Use speakRef to avoid stale closure (effect has empty [] deps)
+            speakRef.current?.(speak_text);
             console.log(`[NOVA-SA9] Proactive alert: ${alert_type} → "${speak_text}"`);
+            // Also add to chat log so user sees it in the bubble
+            setLog(p => [...p, {
+              id:   alertId + 2,
+              icon: '🔔',
+              text: `SA-9 alert spoken via ElevenLabs`,
+              time: ts(),
+              type: 'active',
+            }]);
           } catch (parseErr) {
             // Ignore malformed events
           }

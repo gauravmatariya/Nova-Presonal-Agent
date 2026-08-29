@@ -34,6 +34,7 @@ import os
 import re
 import json
 import logging
+import traceback
 from pathlib import Path
 from typing import Optional
 
@@ -164,7 +165,12 @@ def _extract_json(raw_text: str) -> list:
     except json.JSONDecodeError as e:
         pass
 
-    # 5. Last resort — log raw for debugging and raise
+    # 5. Last resort — print FULL raw LLM output to console for debugging, then raise
+    print(f"\n[PLANNER] \u274c JSON extraction FAILED. Full raw LLM output below:")
+    print("─" * 60)
+    print(raw_text)
+    print("─" * 60)
+    traceback.print_exc()
     logger.error(f"[PLANNER] JSON extraction failed. Raw LLM output:\n{raw_text[:500]}")
     raise ValueError(f"Could not extract valid JSON array from LLM response: {raw_text[:200]}")
 
@@ -296,7 +302,7 @@ class NovaPlanner:
             except ValueError as parse_err:
                 logger.warning(f"[PLANNER] Attempt 1 parse failed: {parse_err} — retrying")
 
-            # ── Attempt 2: retry with stricter prompt ─────────────
+            # ── Attempt 2: retry with stricter prompt ─────────
             try:
                 raw = _call_groq_planner(message, self._api_key, retry=True)
                 plan = _extract_json(raw)
@@ -304,6 +310,9 @@ class NovaPlanner:
                     logger.info(f"[PLANNER] LLM retry plan OK ({len(plan)} steps)")
                     return self._validate_plan(plan)
             except Exception as retry_err:
+                print(f"\n[PLANNER] \u274c Both LLM attempts failed. Final error:")
+                traceback.print_exc()
+                print(f"[PLANNER] Falling back to rule-based plan for: '{message[:80]}'\n")
                 logger.warning(f"[PLANNER] Attempt 2 failed: {retry_err} — using rule-based fallback")
 
         # ── Fallback: rule-based ───────────────────────────────────

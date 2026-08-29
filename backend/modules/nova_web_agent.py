@@ -29,6 +29,7 @@ import os
 import re
 import json
 import logging
+import traceback
 from typing import Optional
 
 logger = logging.getLogger("nova.web_agent")
@@ -536,11 +537,17 @@ class NovaWebAgent:
             }
 
         except Exception as e:
+            # ── CRITICAL: Always print full traceback to backend console ──
+            print(f"\n[WEB_AGENT] ❌ handle() EXCEPTION — Full traceback:")
+            traceback.print_exc()
+            print(f"[WEB_AGENT] Input was: '{message[:120]}'\n")
             logger.error(f"[WEB_AGENT] handle() failed: {e}", exc_info=True)
+            # Generate a natural Hinglish apology (not a hardcoded error string)
+            apology = self._generate_apology(str(e))
             return {
                 "intent":  "web_task",
                 "action":  "error",
-                "speak":   f"Boss, web search mein thodi problem aayi: {str(e)[:100]}. Phir se try karein?",
+                "speak":   apology,
                 "data":    {"error": str(e)},
                 "success": False,
             }
@@ -565,6 +572,8 @@ class NovaWebAgent:
                 if tool_info.get("tool"):
                     return tool_info
             except Exception as e:
+                print(f"[WEB_AGENT] LLM classification error — traceback:")
+                traceback.print_exc()
                 logger.warning(f"[WEB_AGENT] LLM classification failed: {e}")
 
         # ── Fallback: treat as web search ──────────────────────────
@@ -608,6 +617,8 @@ class NovaWebAgent:
                 if speak and len(speak.strip()) > 10:
                     return speak.strip()
             except Exception as e:
+                print(f"[WEB_AGENT] LLM response generation error — traceback:")
+                traceback.print_exc()
                 logger.warning(f"[WEB_AGENT] LLM response generation failed: {e}")
 
         # ── Fallback: rule-based Hinglish ──────────────────────────
@@ -615,6 +626,40 @@ class NovaWebAgent:
             return _build_hinglish_currency_response(data)
         else:
             return _build_hinglish_search_response(data)
+
+    def _generate_apology(self, error_context: str = "") -> str:
+        """
+        Generate a natural Hinglish apology via Groq LLM when a tool fails.
+        Falls back to a warm hardcoded Hinglish string if LLM is unavailable.
+        """
+        if self._use_llm:
+            try:
+                apology_prompt = (
+                    "You are Nova, a warm Hinglish AI assistant. A tool just failed with this error: "
+                    f"'{error_context[:80]}'. Generate a short, natural, warm Hinglish apology "
+                    "(1-2 sentences). Start with 'Boss,' and sound genuinely sorry. "
+                    "Do NOT mention technical details. Output ONLY the apology text."
+                )
+                apology = _call_groq(
+                    "You are a warm Hinglish AI assistant.",
+                    apology_prompt,
+                    self._api_key,
+                    max_tokens=80,
+                    temperature=0.8,
+                )
+                if apology and len(apology.strip()) > 10:
+                    return apology.strip()
+            except Exception as apology_err:
+                print(f"[WEB_AGENT] Apology generation also failed: {apology_err}")
+
+        # Hardcoded fallback — still natural Hinglish, NOT a generic error string
+        apologies = [
+            "Boss, abhi web search mein kuch dikkat aayi. Ek baar phir try karein? 🙏",
+            "Yaar Boss, is baar kuch gadbad ho gayi. Thoda wait karke dobara bolein!",
+            "Boss, sorry! Abhi internet se connect nahi ho paya. Phir se try karein na.",
+        ]
+        import random
+        return random.choice(apologies)
 
 
 # ══════════════════════════════════════════════════════════════════

@@ -63,10 +63,69 @@ Design:
 
 import re
 import logging
+import traceback
 import webbrowser
 from typing import Optional
 
 logger = logging.getLogger("nova.router")
+
+
+# ══════════════════════════════════════════════════════════════════
+# HINGLISH APOLOGY GENERATOR — used by all handler except blocks
+# ══════════════════════════════════════════════════════════════════
+
+_HINGLISH_APOLOGIES = [
+    "Boss, is baar kuch gadbad ho gayi. Thoda wait karke dobara bolein!",
+    "Boss, abhi yeh kaam nahi ho paya. Ek baar aur try karein na?",
+    "Yaar Boss, kuch issue aaya. Sorry! Phir se bolo, main try karti hoon.",
+    "Boss, sorry! Is waqt kuch problem aayi. Dobara try karein?",
+    "Boss, abhi system ne saath nahi diya. Ek second baad try karein.",
+]
+
+
+def _generate_hinglish_apology(context: str = "") -> str:
+    """
+    Generate a natural Hinglish apology for TTS when a sub-agent fails.
+    Always prints the full traceback to the backend console first.
+    Tries Groq LLM; falls back to a warm pre-written Hinglish apology.
+    """
+    import os, random
+    # ── Always print full traceback to backend console for debugging ──
+    traceback.print_exc()
+    print(f"[ROUTER] ❌ Sub-agent error context: {context[:120]}\n")
+
+    api_key = os.environ.get("GROQ_API_KEY", "")
+    if api_key:
+        try:
+            import requests
+            payload = {
+                "model": "llama3-8b-8192",
+                "messages": [
+                    {"role": "system", "content": (
+                        "You are Nova, a warm Hinglish AI assistant. Generate a 1-sentence natural, "
+                        "warm Hinglish apology. Start with 'Boss,'. Sound genuinely sorry. "
+                        "Do NOT reveal technical details. Output ONLY the apology text."
+                    )},
+                    {"role": "user", "content": f"A tool failed: {context[:80]}. Generate apology."},
+                ],
+                "temperature": 0.8,
+                "max_tokens": 60,
+                "stream": False,
+            }
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                json=payload,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                apology = resp.json()["choices"][0]["message"]["content"].strip()
+                if apology and len(apology) > 10:
+                    return apology
+        except Exception:
+            pass  # LLM apology failed — use hardcoded fallback
+
+    return random.choice(_HINGLISH_APOLOGIES)
 
 # ══════════════════════════════════════════════════════════════════
 # SITE REGISTRY — keyword → URL
@@ -722,7 +781,7 @@ class NovaRouter:
                 "site_name":    None,
                 "confirmation": None,
                 "result":       {"success": False},
-                "speak":        f"Boss, system command mein problem aayi: {str(e)[:80]}. Phir try karein?",
+                "speak":        _generate_hinglish_apology(f"system_power: {e}"),
                 "plan":         None,
                 "plan_result":  None,
             }
@@ -764,7 +823,7 @@ class NovaRouter:
                 "site_name":    None,
                 "confirmation": None,
                 "result":       {"success": False},
-                "speak":        f"Boss, screen dekh nahi paya: {str(e)[:80]}.",
+                "speak":        _generate_hinglish_apology(f"vision: {e}"),
                 "plan":         None,
                 "plan_result":  None,
             }
@@ -806,7 +865,7 @@ class NovaRouter:
                 "site_name":    None,
                 "confirmation": None,
                 "result":       {"success": False},
-                "speak":        f"Boss, memory mein problem: {str(e)[:80]}.",
+                "speak":        _generate_hinglish_apology(f"memory: {e}"),
                 "plan":         None,
                 "plan_result":  None,
             }
@@ -856,7 +915,7 @@ class NovaRouter:
                 "site_name":    None,
                 "confirmation": None,
                 "result":       {"success": False},
-                "speak":        f"Boss, web search mein problem aayi: {str(e)[:100]}. Phir se try karein?",
+                "speak":        _generate_hinglish_apology(f"web_search: {e}"),
                 "plan":         None,
                 "plan_result":  None,
             }
@@ -920,7 +979,7 @@ def _handle_code_task(self, message: str) -> dict:
             "site_name":   None,
             "confirmation": None,
             "result":      {"success": False, "error": str(e)},
-            "speak":       f"Boss, code execute nahi ho paya: {str(e)[:80]}",
+            "speak":       _generate_hinglish_apology(f"code_exec: {e}"),
             "plan":        None,
             "plan_result": None,
         }
@@ -959,7 +1018,7 @@ def _handle_network_task(self, message: str) -> dict:
             "site_name":   None,
             "confirmation": None,
             "result":      {"success": False, "error": str(e)},
-            "speak":       f"Boss, network scan nahi ho paya: {str(e)[:80]}",
+            "speak":       _generate_hinglish_apology(f"network_scan: {e}"),
             "plan":        None,
             "plan_result": None,
         }

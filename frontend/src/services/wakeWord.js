@@ -283,6 +283,30 @@ export function createWakeWordEngine({
     let final = '';
     let done  = false;
 
+    // ── 5-SECOND SILENCE FALLBACK TIMER ──────────────────────────
+    // Windows Chrome's onspeechend is unreliable. If the recognizer
+    // doesn't fire onend within 5s of listen() start, we submit
+    // whatever partial transcript we have and return to passive.
+    const SILENCE_FALLBACK_MS = 5000;
+    const silenceFallback = setTimeout(() => {
+      if (done) return;
+      done = true;
+      clearTimeout(S.watchdog);
+      const rawCmd = final.trim();
+      const cleanCmd = stripWakeWord(rawCmd);
+      const dispatch = cleanCmd.length >= MIN_CMD_CHARS ? cleanCmd
+                     : rawCmd.length >= MIN_CMD_CHARS   ? rawCmd : '';
+      console.log(`[NOVA] 5s silence fallback fired. captured="${rawCmd}" dispatch="${dispatch}"`);
+      try { r.abort(); } catch { /* ignore */ }
+      if (dispatch) {
+        phase(WAKE_PHASE.PASSIVE);
+        onCommand?.(dispatch);
+        schedPassive(POST_CMD_GRACE_MS);
+      } else {
+        toPassive();
+      }
+    }, SILENCE_FALLBACK_MS);
+
     r.onresult = (e) => {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -294,6 +318,7 @@ export function createWakeWordEngine({
     };
 
     r.onerror = (e) => {
+      clearTimeout(silenceFallback);
       clearTimeout(S.watchdog);
       if (e.error === 'not-allowed') {
         S.blocked = true;
@@ -307,6 +332,7 @@ export function createWakeWordEngine({
     };
 
     r.onend = () => {
+      clearTimeout(silenceFallback);
       clearTimeout(S.watchdog);
       if (done) return;
       done = true;
@@ -325,7 +351,7 @@ export function createWakeWordEngine({
     };
 
     S.rec = r;
-    try { r.start(); } catch { toPassive(); }
+    try { r.start(); } catch { clearTimeout(silenceFallback); toPassive(); }
   }
 
   function toPassive(delay = PASSIVE_GAP_MS) {
