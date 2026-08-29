@@ -220,11 +220,49 @@ except Exception as _mga:
     _MEM_AGENT_AVAILABLE = False
     def get_memory_agent(): return None
 
-# ── Nova Master Router — Agentic System v5.0 (Steps 1–5) ────────────
+# ── Step 6: Sub-Agent 9 — Proactive System Monitor ───────────────
+try:
+    from modules.proactive_monitor import (
+        start_proactive_monitor,
+        get_monitor_status,
+        trigger_test_alert,
+    )
+    _MONITOR_AVAILABLE = True
+    print("[NOVA] OK: Proactive Monitor loaded (Step 6 — Sub-Agent 9: Battery + CPU)")
+except Exception as _pme:
+    print(f"[NOVA] WARN: proactive_monitor failed: {_pme}")
+    _MONITOR_AVAILABLE = False
+    def start_proactive_monitor(): return False
+    def get_monitor_status(): return {"running": False}
+    def trigger_test_alert(t="battery"): return {"fired": False}
+
+# -- Step 7: Sub-Agent 10 -- Auto-Coder & Terminal Executor -----------
+try:
+    from modules.coder_agent import get_coder_agent, execute_python_code
+    _CODER_AGENT_AVAILABLE = True
+    print("[NOVA] OK: Coder Agent loaded (Step 7 -- Sub-Agent 10: Auto-Coder)")
+except Exception as _cae:
+    print(f"[NOVA] WARN: coder_agent failed: {_cae}")
+    _CODER_AGENT_AVAILABLE = False
+    def get_coder_agent(): return None
+    def execute_python_code(code, **kw): return {"success": False, "error": "unavailable"}
+
+# -- Step 7: Sub-Agent 11 -- Network & Security Node -------------------
+try:
+    from modules.network_agent import get_network_agent, run_network_scan
+    _NETWORK_AGENT_AVAILABLE = True
+    print("[NOVA] OK: Network Agent loaded (Step 7 -- Sub-Agent 11: Network Scanner)")
+except Exception as _nae:
+    print(f"[NOVA] WARN: network_agent failed: {_nae}")
+    _NETWORK_AGENT_AVAILABLE = False
+    def get_network_agent(): return None
+    def run_network_scan(target): return {"success": False, "error": "unavailable"}
+
+# -- Nova Master Router -- Agentic System v7.0 (Steps 1-7) -------------
 try:
     from modules.nova_router import get_nova_router
     _NOVA_ROUTER_AVAILABLE = True
-    print("[NOVA] OK: Nova Master Router v5.0 loaded (Steps 1–5 — Agentic System)")
+    print("[NOVA] OK: Nova Master Router v7.0 loaded (Steps 1-7 -- Agentic System)")
 except Exception as _nre:
     print(f"[NOVA] WARN: nova_router failed: {_nre}")
     _NOVA_ROUTER_AVAILABLE = False
@@ -619,8 +657,17 @@ async def jarvis_startup():
     """Initialize all JARVIS modules on server startup."""
     if _REALTIME_AVAILABLE:
         init_realtime_sync()
-        logger.info("[NOVA] Real-time sync engine ready ✓")
-    logger.info("[NOVA] JARVIS modules initialized ✓")
+        logger.info("[NOVA] Real-time sync engine ready")
+
+    # ── Step 6: Launch SA-9 proactive monitor daemon ──────────────
+    if _MONITOR_AVAILABLE:
+        try:
+            ok = start_proactive_monitor()
+            logger.info(f"[NOVA] Proactive Monitor (SA-9): started={ok}")
+        except Exception as _me:
+            logger.warning(f"[NOVA] Proactive Monitor failed to start: {_me}")
+
+    logger.info("[NOVA] JARVIS v6.0 fully initialized (Steps 1-6)")
 
 # ── JARVIS: WebSocket endpoint (Module 6 — Real-Time UI Sync) ─────
 if _REALTIME_AVAILABLE:
@@ -629,6 +676,106 @@ if _REALTIME_AVAILABLE:
     async def ws_nova_status(websocket: WebSocket):
         """Real-time Nova activity feed — ws://localhost:8000/ws/nova-status"""
         await websocket_nova_status(websocket)
+
+
+# ── Step 6: Proactive Monitor test endpoint ──────────────────────
+@app.post("/api/proactive/test-alert", tags=["proactive"])
+async def proactive_test_alert(alert_type: str = "battery"):
+    """
+    Manually fire a proactive alert (bypasses cooldown).
+    Useful for testing the full audio push pipeline.
+    Query param: alert_type = 'battery' | 'cpu'
+    """
+    if not _MONITOR_AVAILABLE:
+        return {"error": "Proactive monitor not available"}
+    result = trigger_test_alert(alert_type)
+    logger.info(f"[NOVA] Test alert fired: {alert_type}")
+    return result
+
+
+@app.get("/api/proactive/status", tags=["proactive"])
+def proactive_status():
+    """Return current state of the proactive monitor daemon."""
+    return {
+        "monitor": get_monitor_status(),
+        "available": _MONITOR_AVAILABLE,
+    }
+
+
+# -- Step 7: SA-10 Code Execution endpoint -----------------------
+@app.post("/api/code/execute", tags=["code"])
+async def code_execute(request: Request):
+    """
+    Execute arbitrary Python code via SA-10.
+    Body: {"code": "print('hello')", "timeout": 30}
+    Returns: {success, stdout, stderr, returncode, exec_time_ms, speak}
+    """
+    if not _CODER_AGENT_AVAILABLE:
+        return {"error": "Coder Agent not available", "success": False}
+    try:
+        body = await request.json()
+        code    = body.get("code", "")
+        timeout = int(body.get("timeout", 30))
+        if not code.strip():
+            return {"error": "No code provided", "success": False}
+        agent  = get_coder_agent()
+        result = agent.handle("", generated_code=code)
+        logger.info(f"[NOVA] SA-10 execute: success={result['success']} time={result.get('exec_time_ms')}ms")
+        return result
+    except Exception as e:
+        logger.error(f"[NOVA] SA-10 execute error: {e}")
+        return {"error": str(e), "success": False}
+
+
+@app.get("/api/code/demo", tags=["code"])
+async def code_demo(task: str = "svm"):
+    """
+    Run a built-in ML/crypto demo via SA-10.
+    Query param: task = 'svm' | 'knn' | 'pca' | 'blockchain' | 'svr'
+    """
+    if not _CODER_AGENT_AVAILABLE:
+        return {"error": "Coder Agent not available", "success": False}
+    try:
+        agent  = get_coder_agent()
+        result = agent.handle(f"run {task} model")
+        logger.info(f"[NOVA] SA-10 demo({task}): success={result['success']}")
+        return result
+    except Exception as e:
+        return {"error": str(e), "success": False}
+
+
+# -- Step 7: SA-11 Network Scan endpoint -------------------------
+@app.post("/api/network/scan", tags=["network"])
+async def network_scan_endpoint(request: Request):
+    """
+    Run network scan via SA-11.
+    Body: {"target": "192.168.1.1"} or {"target": "localhost"}
+    Returns: {success, ping, ports, local, speak}
+    """
+    if not _NETWORK_AGENT_AVAILABLE:
+        return {"error": "Network Agent not available", "success": False}
+    try:
+        body   = await request.json()
+        target = body.get("target", "127.0.0.1")
+        agent  = get_network_agent()
+        result = agent.handle(f"scan {target}")
+        logger.info(f"[NOVA] SA-11 scan({target}): success={result['success']}")
+        return result
+    except Exception as e:
+        logger.error(f"[NOVA] SA-11 scan error: {e}")
+        return {"error": str(e), "success": False}
+
+
+@app.get("/api/network/local", tags=["network"])
+def network_local_info():
+    """Get local network info (hostname, IP, ARP devices) via SA-11."""
+    if not _NETWORK_AGENT_AVAILABLE:
+        return {"error": "Network Agent not available", "success": False}
+    try:
+        from modules.network_agent import get_local_network_info
+        return get_local_network_info()
+    except Exception as e:
+        return {"error": str(e), "success": False}
 
 
 # ════════════════════════════════════════════════════════════════

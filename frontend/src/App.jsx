@@ -957,6 +957,78 @@ export default function App() {
   useEffect(() => { if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight; }, [msgs, typing]);
   useEffect(() => { try { localStorage.setItem('nova-chat', JSON.stringify(msgs.slice(-50))); } catch { /* storage full or private mode */ } }, [msgs]);
 
+  // ── Step 6: SA-9 Proactive Alert WebSocket Listener ─────────────
+  // Connects to the same /ws/nova-status channel.
+  // On NOVA_ALERT: Nova speaks proactively WITHOUT any user input.
+  useEffect(() => {
+    let ws = null;
+    let reconnectTimer = null;
+    let dead = false;
+
+    function connect() {
+      if (dead) return;
+      try {
+        ws = new WebSocket('ws://127.0.0.1:8000/ws/nova-status');
+
+        ws.onmessage = (e) => {
+          try {
+            const event = JSON.parse(e.data);
+            if (event.event !== 'NOVA_ALERT') return;
+
+            const { speak_text, alert_type, severity } = event.data || {};
+            if (!speak_text) return;
+
+            // Add a system message bubble so user can see it in chat
+            const alertId = Date.now();
+            const icon = alert_type === 'battery' ? '🔋' : alert_type === 'cpu' ? '⚡' : '⚠️';
+            setMsgs(p => [...p, {
+              id:   alertId,
+              role: 'nova',
+              text: speak_text,
+              time: ts(),
+              system: true,
+              alertType: alert_type,
+              severity,
+            }]);
+            setLog(p => [...p, {
+              id:   alertId + 1,
+              icon,
+              text: `Proactive alert: ${alert_type}`,
+              time: ts(),
+              type: severity === 'critical' ? 'error' : 'active',
+            }]);
+
+            // Speak it out loud immediately via ElevenLabs
+            speak(speak_text);
+            console.log(`[NOVA-SA9] Proactive alert: ${alert_type} → "${speak_text}"`);
+          } catch (parseErr) {
+            // Ignore malformed events
+          }
+        };
+
+        ws.onerror = () => { /* suppress — onclose handles reconnect */ };
+
+        ws.onclose = () => {
+          if (!dead) {
+            reconnectTimer = setTimeout(connect, 5000);
+          }
+        };
+      } catch {
+        if (!dead) reconnectTimer = setTimeout(connect, 5000);
+      }
+    }
+
+    // Slight delay so the main WS (ActivityFeed) connects first
+    reconnectTimer = setTimeout(connect, 2000);
+
+    return () => {
+      dead = true;
+      clearTimeout(reconnectTimer);
+      try { ws?.close(); } catch { /* ignore */ }
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const clearChat = () => {
     setMsgs([]);
     localStorage.removeItem('nova-chat');

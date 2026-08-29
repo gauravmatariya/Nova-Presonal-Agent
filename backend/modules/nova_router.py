@@ -1,5 +1,5 @@
 """
-NOVA Master Router — Agentic System v5.0 (Steps 1–5)
+NOVA Master Router -- Agentic System v7.0 (Steps 1-7)
 ══════════════════════════════════════════════════════════════════
 Nova's multi-tier decision engine:
 
@@ -13,6 +13,8 @@ Nova's multi-tier decision engine:
         • "system_power_task" → Sub-Agent 5 (System Power Controller) — Step 4
         • "vision_task"       → Sub-Agent 6 (Vision Controller) — Step 5
         • "memory_task"       → Sub-Agent 7 (Persistent Memory Engine) — Step 5
+        • "code_task"         → Sub-Agent 10 (Auto-Coder & Terminal Executor) — Step 7
+        • "network_task"      → Sub-Agent 11 (Network & Security Node) — Step 7
 
   Tier 2a — OS CONTROLLER  (Sub-Agent 1, NovaOSController)
       Browser / app open tasks:
@@ -258,7 +260,62 @@ _MEMORY_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-# ── Step 3: Web / Research intent patterns ────────────────────────
+# -- Step 7: Code execution intent patterns (Sub-Agent 10) ------------
+# Matches: "ML model chalao", "run this python code", "SVM train karo"
+_CODE_EXEC_PATTERNS = re.compile(
+    r"\b("
+    # Hinglish code/run triggers
+    r"(?:yeh|ye|is)\s+code\s+(?:chalao?|run\s+karo?|execute\s+karo?|chalana)|"
+    r"python\s+(?:code\s+)?(?:run|chalao?|execute)|"
+    r"(?:run|execute|chalao?)\s+(?:yeh|ye|is)?\s*(?:python\s+)?(?:code|script)|"
+    r"code\s+(?:likhna|banao?|generate)\s+aur\s+(?:chalao?|run)|"
+    # ML/AI/Data Science triggers
+    r"(?:train|run|chalao?)\s+(?:a\s+)?(?:ml|machine\s+learning|ai|deep\s+learning)\s+model|"
+    r"(?:svm|support\s+vector|knn|k.nearest|pca|principal\s+component|random\s+forest|neural\s+net|svr)\s+(?:model|classifier|regressor|chalao?|run|train)|"
+    r"(?:train|fit|run)\s+(?:svm|knn|pca|svr|random\s+forest|neural)|"
+    r"machine\s+learning|data\s+science|ml\s+model|"
+    # Blockchain / crypto hashing
+    r"blockchain\s+(?:hash|simulate|banao?|chalao?)|"
+    r"sha256\s+hash|cryptographic\s+hash|"
+    # CSS/animation generation
+    r"css\s+(?:animation|code|generate|likho?)\s+(?:banao?|generate|likho?|do)|"
+    r"generate\s+css\s+(?:animation|code)|"
+    # General script execution
+    r"script\s+(?:run|execute|chalao?)|"
+    r"terminal\s+mein\s+(?:run|chalao?|execute)|"
+    r"(?:run|execute)\s+in\s+terminal"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# -- Step 7: Network scan intent patterns (Sub-Agent 11) --------------
+# Matches: "ping 192.168.1.1", "network scan karo", "IP check karo"
+_NETWORK_SCAN_PATTERNS = re.compile(
+    r"\b("
+    # Ping / reachability
+    r"ping\s+(?:\d{1,3}\.){3}\d{1,3}|"
+    r"ping\s+(?:localhost|google\.com|\w+\.\w+)|"
+    r"(?:is|kya)\s+(?:\d{1,3}\.){3}\d{1,3}\s+(?:reachable|accessible|alive|up)|"
+    # Network scan
+    r"network\s+(?:scan|check|analyse|analyze|dekho?|status)|"
+    r"scan\s+(?:the\s+)?(?:network|ports?|ip)|"
+    r"port\s+scan|"
+    r"active\s+devices?\s+(?:on|in)\s+(?:my\s+)?network|"
+    # IP / security check
+    r"(?:mera|local|ghar\s+ka)\s+(?:network|ip|wifi)\s+(?:check|scan|dekho?)|"
+    r"network\s+(?:secure|security)\s+(?:check|scan|hai\s+kya)|"
+    r"kaunse\s+(?:devices?|log)\s+(?:connected|online)\s+(?:hain|hai)|"
+    # Internet speed (simple check)
+    r"internet\s+speed\s+(?:check|test|kitna)|"
+    r"connection\s+(?:check|test|stable\s+hai\s+kya)|"
+    # ARP
+    r"arp\s+(?:table|scan|-a)|"
+    r"local\s+(?:network\s+)?devices?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# -- Step 3: Web / Research intent patterns ----------------------------
 # Currency conversion patterns — high priority, unambiguous
 _CURRENCY_PATTERNS = re.compile(
     r"\b("
@@ -463,11 +520,19 @@ class NovaRouter:
         if _VISION_PATTERNS.search(msg):
             return self._handle_vision_task(msg)
 
-        # ── Priority 9: Memory save/recall (Step 5 — Sub-Agent 7) ───
+        # -- Priority 9: Memory save/recall (Step 5 -- Sub-Agent 7) ---
         if _MEMORY_PATTERNS.search(msg):
             return self._handle_memory_task(msg)
 
-        # ── Fallback: general chat ─────────────────────────────────
+        # -- Priority 10: Code execution (Step 7 -- Sub-Agent 10) ------
+        if _CODE_EXEC_PATTERNS.search(msg):
+            return self._handle_code_task(msg)
+
+        # -- Priority 11: Network scan (Step 7 -- Sub-Agent 11) --------
+        if _NETWORK_SCAN_PATTERNS.search(msg):
+            return self._handle_network_task(msg)
+
+        # -- Fallback: general chat ------------------------------------
         return {
             "intent": "chat", "action": None, "target": None,
             "site_name": None, "confirmation": None, "result": None,
@@ -817,3 +882,89 @@ def get_nova_router() -> NovaRouter:
     if _router is None:
         _router = NovaRouter()
     return _router
+
+
+# ── Step 7 handlers (appended to NovaRouter) ──────────────────────────────────
+# These are monkey-patched in after class definition to keep Step 1-5 untouched.
+
+def _handle_code_task(self, message: str) -> dict:
+    """
+    Step 7 -- SA-10: Auto-Coder & Terminal Executor.
+    Generates (or extracts) Python code, executes it, captures
+    stdout/stderr, and speaks ONE professional Hinglish summary.
+    """
+    logger.info(f"[ROUTER] code_task triggered: {message[:60]}")
+    try:
+        from modules.coder_agent import get_coder_agent
+        agent  = get_coder_agent()
+        result = agent.handle(message)
+        speak  = result.get("speak", "Boss, code execution complete ho gaya!")
+        logger.info(f"[ROUTER] code_task done: success={result['success']} time={result.get('exec_time_ms')}ms")
+        return {
+            "intent":      "code_task",
+            "action":      "execute_python_code",
+            "target":      None,
+            "site_name":   None,
+            "confirmation": "Boss, code likh ke run kar rahi hoon...",
+            "result":      result,
+            "speak":       speak,
+            "plan":        None,
+            "plan_result": None,
+        }
+    except Exception as e:
+        logger.error(f"[ROUTER] code_task error: {e}", exc_info=True)
+        return {
+            "intent":      "code_task",
+            "action":      "execute_python_code",
+            "target":      None,
+            "site_name":   None,
+            "confirmation": None,
+            "result":      {"success": False, "error": str(e)},
+            "speak":       f"Boss, code execute nahi ho paya: {str(e)[:80]}",
+            "plan":        None,
+            "plan_result": None,
+        }
+
+
+def _handle_network_task(self, message: str) -> dict:
+    """
+    Step 7 -- SA-11: Network & Security Node.
+    Runs ping + port scan + ARP sweep on target IP/hostname and
+    speaks ONE professional Hinglish security summary.
+    """
+    logger.info(f"[ROUTER] network_task triggered: {message[:60]}")
+    try:
+        from modules.network_agent import get_network_agent
+        agent  = get_network_agent()
+        result = agent.handle(message)
+        speak  = result.get("speak", "Boss, network scan complete ho gaya!")
+        logger.info(f"[ROUTER] network_task done: success={result['success']}")
+        return {
+            "intent":      "network_task",
+            "action":      "network_scan",
+            "target":      result.get("target"),
+            "site_name":   None,
+            "confirmation": "Boss, network scan shuru kar rahi hoon...",
+            "result":      result,
+            "speak":       speak,
+            "plan":        None,
+            "plan_result": None,
+        }
+    except Exception as e:
+        logger.error(f"[ROUTER] network_task error: {e}", exc_info=True)
+        return {
+            "intent":      "network_task",
+            "action":      "network_scan",
+            "target":      None,
+            "site_name":   None,
+            "confirmation": None,
+            "result":      {"success": False, "error": str(e)},
+            "speak":       f"Boss, network scan nahi ho paya: {str(e)[:80]}",
+            "plan":        None,
+            "plan_result": None,
+        }
+
+
+# Bind Step 7 handlers to NovaRouter (non-invasive monkey-patch)
+NovaRouter._handle_code_task    = _handle_code_task
+NovaRouter._handle_network_task = _handle_network_task
