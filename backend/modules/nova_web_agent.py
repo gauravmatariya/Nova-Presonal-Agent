@@ -39,7 +39,7 @@ logger = logging.getLogger("nova.web_agent")
 # ══════════════════════════════════════════════════════════════════
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "llama3-8b-8192"
+GROQ_MODEL = "qwen/qwen3.8-27b"
 
 
 # ══════════════════════════════════════════════════════════════════

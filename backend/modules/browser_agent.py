@@ -261,8 +261,38 @@ class BrowserAgent:
             except Exception as e:
                 logger.warning(f"Playwright open_tab failed: {e}, falling back to webbrowser")
 
-        # Fallback: system default browser
-        webbrowser.open(url)
+        # Fallback: Google Chrome / system browser
+        import os, shutil, subprocess
+        candidates = [
+            os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+            shutil.which("chrome"),
+            shutil.which("google-chrome"),
+        ]
+        opened = False
+        for exe in candidates:
+            if exe and os.path.exists(exe):
+                try:
+                    subprocess.Popen([exe, url])
+                    opened = True
+                    break
+                except Exception:
+                    pass
+        if not opened:
+            try:
+                subprocess.Popen(f'start chrome "{url}"', shell=True)
+                opened = True
+            except Exception:
+                pass
+        if not opened and hasattr(os, "startfile"):
+            try:
+                os.startfile(url)
+                opened = True
+            except Exception:
+                pass
+        if not opened:
+            webbrowser.open(url, new=2)
         return {"success": True, "url": url, "title": "", "method": "fallback"}
 
     def close_excess_tabs(self, keep_n: int = 2, keep_urls: List[str] = None) -> Dict[str, Any]:
@@ -359,7 +389,37 @@ class BrowserAgent:
 
         ctx = self._get_active_context()
         if not ctx:
-            webbrowser.open(search_url)
+            import os, shutil, subprocess
+            candidates = [
+                os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+                os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+                shutil.which("chrome"),
+                shutil.which("google-chrome"),
+            ]
+            opened = False
+            for exe in candidates:
+                if exe and os.path.exists(exe):
+                    try:
+                        subprocess.Popen([exe, search_url])
+                        opened = True
+                        break
+                    except Exception:
+                        pass
+            if not opened:
+                try:
+                    subprocess.Popen(f'start chrome "{search_url}"', shell=True)
+                    opened = True
+                except Exception:
+                    pass
+            if not opened and hasattr(os, "startfile"):
+                try:
+                    os.startfile(search_url)
+                    opened = True
+                except Exception:
+                    pass
+            if not opened:
+                webbrowser.open(search_url, new=2)
             return ""
 
         try:

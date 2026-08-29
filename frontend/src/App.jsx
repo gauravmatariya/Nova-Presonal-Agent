@@ -2,9 +2,10 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import { getReply, QUICK_COMMANDS } from './data/replies.js';
 import { executeAction } from './data/actions.js';
 import { askBrain, askBrainStream, abortBrainRequest, clearMemory, getSmartGreeting, getLastEmotion, getLastSuggestion } from './services/brain.js';
-import { useBackendStatus, STATUS } from './services/status.js';
+import { useBackendStatus, STATUS, markBackendOnline } from './services/status.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
 import { getNovaTTS } from './services/voice.js';
+import NovaLive2D from './components/NovaLive2D.jsx';
 import NovaCore from './components/NovaCore.jsx';
 import NovaActivityFeed from './components/NovaActivityFeed.jsx';
 
@@ -38,12 +39,10 @@ const MODULES = [
 function Bg({ state }) {
   const isSpeaking = state === 'speaking';
   return (
-    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden' }}>
-      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 80% 60% at 50% 0%,rgba(26,108,255,0.08),transparent 70%)', transition: 'all 2s ease', opacity: isSpeaking ? 0.8 : 0.5 }} />
-      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 55% 45% at 15% 85%,rgba(139,92,246,0.07),transparent 70%)' }} />
-      <div className="bg-grid-motion" style={{ position: 'absolute', inset: -200, backgroundImage: 'linear-gradient(rgba(0,229,255,0.025) 1px,transparent 1px),linear-gradient(90deg,rgba(0,229,255,0.025) 1px,transparent 1px)', backgroundSize: '72px 72px', transform: 'perspective(1000px) rotateX(60deg) translateY(-100px) translateZ(-200px)', opacity: 0.6 }} />
-      {/* Subtle floating particles */}
-      <div className="particles-container"></div>
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden', background: '#020510' }}>
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 60% 80% at 50% 50%, rgba(26,108,255,0.05), transparent 70%)', transition: 'all 2s ease', opacity: isSpeaking ? 0.8 : 0.5 }} />
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(circle at 50% 100%, rgba(139,92,246,0.1), transparent 60%)' }} />
+      {/* Subtle floating particles are disabled for cleaner Live2D focus */}
     </div>
   );
 }
@@ -280,10 +279,11 @@ function StatusPanel({ tick, onClose }) {
   useEffect(() => {
     const fetchMetrics = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/metrics');
+        const res = await fetch('http://127.0.0.1:8000/api/metrics');
         if (res.ok) {
           const data = await res.json();
           setMetricsData(data);
+          markBackendOnline();
         }
       } catch {
         console.warn("Backend metrics unavailable, using mock data.");
@@ -780,7 +780,8 @@ export default function App() {
             // Fallback: If backend sends open_url or search_web, make sure frontend opens it too
             // just in case backend's os.startfile didn't pop up over the browser.
             actions.forEach(a => {
-              if ((a.action === 'open_url' || a.action === 'search_web') && a.target) {
+              // FIX: Use a.type (not a.action) — matches the shape from nova_router
+              if ((a.type === 'open_url' || a.type === 'search_web' || a.type === 'open_website') && a.target) {
                 const url = a.target.startsWith('http') ? a.target : `https://${a.target}`;
                 window.open(url, '_blank');
               }
@@ -789,8 +790,8 @@ export default function App() {
         },
 
         onDone: (finalText) => {
-          console.log('[NOVA Debug] AI response received:', finalText);
-          // Ensure the message shows the complete text
+          console.log('[NOVA Debug] Stream done, full text length:', finalText?.length);
+          // Update the message bubble with the final complete text
           if (finalText) {
             setMsgs(p => {
               const msgs = [...p];
@@ -800,8 +801,8 @@ export default function App() {
               }
               return msgs;
             });
-            console.log('[NOVA Debug] TTS request sent');
-            speak(finalText); // Speak full response once complete
+            // Speak the full response via TTS (single speak call — cleaner than per-sentence)
+            speak(finalText);
           }
           release(300);
         },
@@ -973,7 +974,12 @@ export default function App() {
       try {
         ws = new WebSocket('ws://127.0.0.1:8000/ws/nova-status');
 
+        ws.onopen = () => {
+          markBackendOnline();
+        };
+
         ws.onmessage = (e) => {
+          markBackendOnline();
           try {
             const event = JSON.parse(e.data);
             if (event.event !== 'NOVA_ALERT') return;
@@ -1022,16 +1028,16 @@ export default function App() {
 
         ws.onclose = () => {
           if (!dead) {
-            reconnectTimer = setTimeout(connect, 5000);
+            reconnectTimer = setTimeout(connect, 2500);
           }
         };
       } catch {
-        if (!dead) reconnectTimer = setTimeout(connect, 5000);
+        if (!dead) reconnectTimer = setTimeout(connect, 2500);
       }
     }
 
     // Slight delay so the main WS (ActivityFeed) connects first
-    reconnectTimer = setTimeout(connect, 2000);
+    reconnectTimer = setTimeout(connect, 1000);
 
     return () => {
       dead = true;
@@ -1210,14 +1216,8 @@ export default function App() {
           </div>
 
           {/* Living AI Core */}
-          <div className="anim-fade-up" style={{ animationDelay: '0.2s', opacity: 0, flexShrink: 0 }}>
-            <NovaCore 
-              state={orbState} 
-              audioAmplitude={audioAmplitude} 
-              size={300} 
-              liveMode={liveMode}
-              onClick={toggleLiveMode}
-            />
+          <div className="anim-fade-up" style={{ animationDelay: '0.2s', opacity: 0, flexShrink: 0, width: '100%', height: '100%' }}>
+            <NovaLive2D audioAmplitude={audioAmplitude} />
           </div>
 
         </section>

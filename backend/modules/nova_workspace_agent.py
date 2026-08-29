@@ -311,11 +311,42 @@ class NovaWorkspaceAgent:
 
         elif action in ("open_website", "open_url"):
             try:
-                import webbrowser
+                import os, shutil, subprocess, webbrowser
                 url = step.get("url", step.get("path", ""))
                 if not url.startswith(("http://", "https://")):
                     url = "https://" + url
-                webbrowser.open(url, new=2)
+
+                candidates = [
+                    os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                    os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+                    os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+                    shutil.which("chrome"),
+                    shutil.which("google-chrome"),
+                ]
+                opened = False
+                for exe in candidates:
+                    if exe and os.path.exists(exe):
+                        try:
+                            subprocess.Popen([exe, url])
+                            opened = True
+                            break
+                        except Exception:
+                            pass
+                if not opened:
+                    try:
+                        subprocess.Popen(f'start chrome "{url}"', shell=True)
+                        opened = True
+                    except Exception:
+                        pass
+                if not opened and hasattr(os, "startfile"):
+                    try:
+                        os.startfile(url)
+                        opened = True
+                    except Exception:
+                        pass
+                if not opened:
+                    webbrowser.open(url, new=2)
+
                 return {"success": True, "path": url, "message": f"Opened: {url}", "tool": action}
             except Exception as e:
                 return {"success": False, "path": "", "message": str(e), "tool": action}

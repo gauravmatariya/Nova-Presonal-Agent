@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { markBackendOnline } from '../services/status.js';
 
 // ══════════════════════════════════════════════════════════════════
 // EVENT TYPE CONFIG — colors, icons, labels
@@ -37,6 +38,7 @@ function useNovaWebSocket(wsUrl, onEvent) {
 
       ws.onopen = () => {
         setStatus('connected');
+        markBackendOnline();
         // Send a ping every 25 seconds to keep alive
         const pingInterval = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.send('ping');
@@ -45,6 +47,7 @@ function useNovaWebSocket(wsUrl, onEvent) {
       };
 
       ws.onmessage = (e) => {
+        markBackendOnline();
         try {
           const event = JSON.parse(e.data);
           if (event.event !== 'HEARTBEAT') {

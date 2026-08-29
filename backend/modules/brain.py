@@ -465,7 +465,7 @@ class HybridBrain(BrainProvider):
         # === 1. GROQ — Primary (fastest, free Llama 70B) ===
         if groq_key:
             try:
-                groq_model = hybrid_cfg.get("conversation", "llama-3.3-70b-versatile")
+                groq_model = hybrid_cfg.get("conversation", "qwen/qwen3.8-27b")
                 groq_brain = GroqBrain(model=groq_model)
                 if groq_brain.health().get("ok"):
                     self._providers["groq"] = groq_brain
@@ -643,16 +643,18 @@ class HybridBrain(BrainProvider):
 
 class GroqBrain(BrainProvider):
     """
-    Groq API — Runs Llama 3.3 70B at lightning speed (100+ tokens/sec).
+    Groq API — Ultra-fast inference.
     FREE tier: 14,400 requests/day, 500,000 tokens/min.
     Get key: https://console.groq.com
-    Models: llama-3.3-70b-versatile, llama-3.1-70b-versatile, mixtral-8x7b-32768
+    Current free models: qwen/qwen3.8-27b, groq/compound-mini, groq/compound
+    NOTE: llama-3.3-70b-versatile was deprecated on Groq free tier (August 2026)
     """
 
     GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
     def __init__(self, model: str = None):
-        self.model = model or BRAIN_CONFIG.get("model", "llama-3.3-70b-versatile")
+        # Default: qwen/qwen3.8-27b — fast, multilingual, available on free tier
+        self.model = model or BRAIN_CONFIG.get("model", "qwen/qwen3.8-27b")
         self.api_key = os.environ.get("GROQ_API_KEY")
 
     def chat(self, messages: List[Dict], system_prompt: str = "") -> str:

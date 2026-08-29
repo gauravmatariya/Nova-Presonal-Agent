@@ -8,9 +8,9 @@
 import { useState, useEffect, useCallback } from 'react';
 
 const BACKEND = 'http://127.0.0.1:8000';
-const POLL_INTERVAL_MS  = 20_000; // poll every 20s when online (stable)
-const RETRY_INTERVAL_MS = 8_000;  // retry every 8s when offline
-const TIMEOUT_MS        = 4_000;  // 4s timeout — tolerates slow backend startup
+const POLL_INTERVAL_MS  = 10_000; // poll every 10s when online (stable)
+const RETRY_INTERVAL_MS = 2_500;  // retry every 2.5s when offline (fast reconnect)
+const TIMEOUT_MS        = 5_000;  // 5s timeout — tolerates slow backend startup or heavy AI calls
 let _retryCount = 0;
 
 export const STATUS = {
@@ -25,6 +25,7 @@ const _listeners = new Set();
 let _currentStatus = STATUS.CHECKING;
 let _brainInfo = null;
 let _pollTimer = null;
+let _isPolling = false;
 
 function _notify(status, brainInfo) {
   _currentStatus = status;
@@ -32,22 +33,55 @@ function _notify(status, brainInfo) {
   _listeners.forEach(fn => fn({ status, brainInfo }));
 }
 
+/** Immediately mark online from external signals (e.g. active WebSocket) */
+export function markBackendOnline(brainInfo = null) {
+  _retryCount = 0;
+  if (_currentStatus !== STATUS.ONLINE || (brainInfo && !_brainInfo)) {
+    _notify(STATUS.ONLINE, brainInfo || _brainInfo);
+  }
+}
+
 async function _poll() {
+  if (_isPolling) return;
+  _isPolling = true;
+
   try {
-    // Fast liveness check first
-    const healthRes = await fetch(`${BACKEND}/health`, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (!healthRes.ok) {
+    // Fast liveness check first — try /health, fallback to /
+    let healthOk = false;
+    try {
+      const healthRes = await fetch(`${BACKEND}/health`, {
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      healthOk = healthRes.ok;
+    } catch {
+      // Fallback probe to root
+      try {
+        const rootRes = await fetch(`${BACKEND}/`, {
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        healthOk = rootRes.ok;
+      } catch {
+        healthOk = false;
+      }
+    }
+
+    if (!healthOk) {
       _retryCount++;
+      // Grace period: don't flicker to OFFLINE on 1st or 2nd transient fail
+      if (_currentStatus === STATUS.ONLINE && _retryCount <= 2) {
+        _schedule(RETRY_INTERVAL_MS);
+        _isPolling = false;
+        return;
+      }
       _notify(STATUS.OFFLINE, null);
-      // Exponential backoff — but cap at 30s
-      const backoff = Math.min(RETRY_INTERVAL_MS * Math.pow(1.5, Math.min(_retryCount - 1, 3)), 30_000);
-      _schedule(Math.round(backoff));
+      _schedule(RETRY_INTERVAL_MS);
+      _isPolling = false;
       return;
     }
+
     // Online — reset retry count
     _retryCount = 0;
+
     // Full status for brain info
     try {
       const statusRes = await fetch(`${BACKEND}/api/status`, {
@@ -57,23 +91,23 @@ async function _poll() {
         const data = await statusRes.json();
         _notify(STATUS.ONLINE, data.brain || null);
       } else {
-        _notify(STATUS.ONLINE, null); // server up but status failed — still online
+        _notify(STATUS.ONLINE, _brainInfo); // server up — stay online
       }
     } catch {
-      _notify(STATUS.ONLINE, null); // health ok, status failed — still online
+      _notify(STATUS.ONLINE, _brainInfo); // health ok — stay online
     }
+
     _schedule(POLL_INTERVAL_MS);
   } catch {
     _retryCount++;
-    // Don't flip to OFFLINE immediately if we were recently online (prevents flicker)
     if (_currentStatus === STATUS.ONLINE && _retryCount <= 2) {
-      // Grace period: stay 'online' for first 2 failed pings
       _schedule(RETRY_INTERVAL_MS);
-      return;
+    } else {
+      _notify(STATUS.OFFLINE, null);
+      _schedule(RETRY_INTERVAL_MS);
     }
-    _notify(STATUS.OFFLINE, null);
-    const backoff = Math.min(RETRY_INTERVAL_MS * Math.pow(1.5, Math.min(_retryCount - 1, 3)), 30_000);
-    _schedule(Math.round(backoff));
+  } finally {
+    _isPolling = false;
   }
 }
 
@@ -88,6 +122,24 @@ function _startPoller() {
   _poll();
 }
 
+// Auto-trigger immediate ping on window focus or network resume
+if (typeof window !== 'undefined') {
+  window.addEventListener('focus', () => {
+    clearTimeout(_pollTimer);
+    _poll();
+  });
+  window.addEventListener('online', () => {
+    clearTimeout(_pollTimer);
+    _poll();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      clearTimeout(_pollTimer);
+      _poll();
+    }
+  });
+}
+
 /**
  * React hook — returns { status, brainInfo, recheck }.
  * Re-renders whenever backend status changes.
@@ -100,7 +152,7 @@ export function useBackendStatus() {
     _listeners.add(listener);
     _startPoller();
 
-    // Sync with current known state after mount (not during effect body)
+    // Sync with current known state after mount
     const syncTimer = setTimeout(() => {
       setState({ status: _currentStatus, brainInfo: _brainInfo });
     }, 0);
@@ -125,11 +177,17 @@ export function useBackendStatus() {
 /** Plain async check — used by non-React code (action launcher, etc.) */
 export async function checkBackendOnce() {
   try {
-    const res = await fetch(`${BACKEND}/`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetch(`${BACKEND}/health`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
     return res.ok;
   } catch {
-    return false;
+    try {
+      const res2 = await fetch(`${BACKEND}/`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+      return res2.ok;
+    } catch {
+      return false;
+    }
   }
 }
 
 export const BACKEND_URL = BACKEND;
+

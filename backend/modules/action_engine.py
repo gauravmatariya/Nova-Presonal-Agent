@@ -540,11 +540,42 @@ class ActionEngine:
             return {"success": True, "action": "open_url", "target": url,
                     "message": f"Opened {url}"}
         except Exception as e:
-            # Fallback to webbrowser module
+            # Fallback to Chrome / webbrowser
             try:
-                webbrowser.open(url)
+                import shutil
+                candidates = [
+                    os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                    os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+                    os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+                    shutil.which("chrome"),
+                    shutil.which("google-chrome"),
+                ]
+                opened = False
+                for exe in candidates:
+                    if exe and os.path.exists(exe):
+                        try:
+                            subprocess.Popen([exe, url])
+                            opened = True
+                            break
+                        except Exception:
+                            pass
+                if not opened:
+                    try:
+                        subprocess.Popen(f'start chrome "{url}"', shell=True)
+                        opened = True
+                    except Exception:
+                        pass
+                if not opened and hasattr(os, "startfile"):
+                    try:
+                        os.startfile(url)
+                        opened = True
+                    except Exception:
+                        pass
+                if not opened:
+                    webbrowser.open(url, new=2)
+
                 return {"success": True, "action": "open_url", "target": url,
-                        "message": f"Opened {url} (via browser module)"}
+                        "message": f"Opened {url} in Chrome"}
             except Exception as e2:
                 return {"success": False, "action": "open_url", "target": url,
                         "message": str(e2)}

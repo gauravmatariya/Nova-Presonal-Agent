@@ -39,9 +39,12 @@ Kill-Port 8000
 $BackendJob = Start-Job -ScriptBlock {
     param($Dir)
     Set-Location $Dir
-    . "venv\Scripts\Activate.ps1"
     while ($true) {
-        .\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+        if (Test-Path ".\venv\Scripts\python.exe") {
+            .\venv\Scripts\python.exe main.py
+        } else {
+            python main.py
+        }
         Write-Host "⚠️ Backend crashed or stopped. Restarting in 2s..."
         Start-Sleep -Seconds 2
     }

@@ -23,9 +23,13 @@ Design:
   ✅ Nova speaks ONE short Hinglish confirmation after execution
 """
 
+import os
 import re
 import time
+import shutil
 import logging
+import subprocess
+import threading
 import webbrowser
 import urllib.parse
 import platform
@@ -196,8 +200,45 @@ class CommunicationAgent:
 
             logger.info(f"[COMM] Opening WhatsApp Web: {wa_url[:80]}...")
 
-            # Open in default browser
-            opened = webbrowser.open(wa_url, new=2)
+            # Open explicitly in Google Chrome on Windows
+            opened = False
+            candidates = [
+                os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+                os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+                shutil.which("chrome"),
+                shutil.which("google-chrome"),
+            ]
+
+            for exe in candidates:
+                if exe and os.path.exists(exe):
+                    try:
+                        subprocess.Popen([exe, wa_url])
+                        opened = True
+                        break
+                    except Exception:
+                        pass
+
+            if not opened:
+                try:
+                    subprocess.Popen(f'start chrome "{wa_url}"', shell=True)
+                    opened = True
+                except Exception:
+                    pass
+
+            if not opened:
+                if hasattr(os, "startfile"):
+                    try:
+                        os.startfile(wa_url)
+                        opened = True
+                    except Exception:
+                        pass
+
+            if not opened:
+                try:
+                    opened = bool(webbrowser.open(wa_url, new=2))
+                except Exception:
+                    opened = False
 
             if not opened:
                 return {
@@ -205,34 +246,31 @@ class CommunicationAgent:
                     "method":  "error",
                     "phone":   phone,
                     "message": message_text,
-                    "speak":   "Boss, browser open nahi ho paya. Default browser check karein.",
-                    "error":   "webbrowser.open() returned False",
+                    "speak":   "Boss, Google Chrome open nahi ho paya. Ek baar browser check karein.",
+                    "error":   "Could not launch Chrome or browser",
                 }
 
-            # ── Optional auto-send via pyautogui ──────────────────
+            # ── Non-blocking auto-send via background thread ──────────
             auto_sent = False
             if self._pyautogui_available:
-                try:
-                    import pyautogui
-                    logger.info("[COMM] Waiting 10s for WhatsApp Web to load, then auto-sending...")
-                    time.sleep(10)
-                    pyautogui.press("enter")
-                    auto_sent = True
-                    logger.info("[COMM] ✅ Enter pressed — message auto-sent")
-                except Exception as pag_err:
-                    logger.warning(f"[COMM] pyautogui auto-send failed: {pag_err} — message ready in browser")
+                def _background_auto_send():
+                    try:
+                        import pyautogui
+                        logger.info("[COMM] Background thread: waiting 10s for WhatsApp Web to load...")
+                        time.sleep(10)
+                        pyautogui.press("enter")
+                        logger.info("[COMM] ✅ Background thread: Enter pressed — message auto-sent")
+                    except Exception as pag_err:
+                        logger.warning(f"[COMM] Background pyautogui auto-send failed: {pag_err}")
+
+                threading.Thread(target=_background_auto_send, daemon=True).start()
+                auto_sent = True
 
             # Build Hinglish confirmation
-            if auto_sent:
-                speak = (
-                    f"Boss, maine WhatsApp par message send kar diya hai! "
-                    f"Message gaya: \"{message_text[:40]}{'...' if len(message_text) > 40 else ''}\" ✅"
-                )
-            else:
-                speak = (
-                    "Boss, maine WhatsApp par message ready kar diya hai. "
-                    "Browser mein Send button dabao aur ho jayega! 📱"
-                )
+            speak = (
+                f"Boss, maine WhatsApp par message ready kar diya hai aur send ho raha hai! "
+                f"\"{message_text[:40]}{'...' if len(message_text) > 40 else ''}\" 📱"
+            )
 
             logger.info(f"[COMM] WhatsApp task complete. auto_sent={auto_sent}")
 

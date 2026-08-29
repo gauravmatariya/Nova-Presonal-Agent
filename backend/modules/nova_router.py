@@ -99,7 +99,7 @@ def _generate_hinglish_apology(context: str = "") -> str:
         try:
             import requests
             payload = {
-                "model": "llama3-8b-8192",
+                "model": "qwen/qwen3.8-27b",
                 "messages": [
                     {"role": "system", "content": (
                         "You are Nova, a warm Hinglish AI assistant. Generate a 1-sentence natural, "
@@ -274,44 +274,42 @@ _SYSTEM_POWER_PATTERNS = re.compile(
 )
 
 # ── Step 5: Vision intent patterns (Sub-Agent 6) ───────────────────
-# Matches: "mera screen dekho", "look at my screen", "screen par kya error"
+# Matches: "mera screen dekho", "look at my screen", "screen par kya error", "screen dekho"
 _VISION_PATTERNS = re.compile(
     r"\b("
-    r"(?:mera?|meri?)\s+(?:screen|code|kaam|window)\s+(?:dekho?|dekh|analyze)|"
-    r"screen\s+(?:par\s+)?(?:dekho?|dekh|bata|kya\s+(?:hai|dikh|ho\s+raha))|"
-    r"(?:dekho?|dekh)\s+(?:mera?|meri?)\s+(?:screen|code|window)|"
+    r"(?:mera?|meri?|computer|pc)?\s*(?:screen|display|window|desktop|code)\s*(?:par|pe)?\s*(?:dekho?|dekh|analyze|check|read|scan|batao?)|"
+    r"(?:dekho?|dekh|analyze|check|read|scan)\s+(?:mera?|meri?|computer|pc)?\s*(?:screen|display|window|desktop|code)|"
+    r"screen\s+(?:par|pe|mein)?\s*(?:kya|koi|problem|error|issue|chal|khula)|"
     r"kya\s+(?:dikh|ho)\s+raha\s+hai(?:\s+screen\s+par)?|"
-    r"screen\s+(?:par\s+)?kya\s+(?:hai|dikh|problem|error|issue)|"
-    r"(?:mera?|meri?)\s+(?:screen|code)\s+(?:mein|pe|par)\s+(?:kya|koi)|"
-    r"screen\s+(?:analyze|check)\s+(?:karo?|kar)|"
-    r"look\s+at\s+(?:my\s+)?(?:screen|code|window|monitor)|"
-    r"(?:analyze|check|read|see|scan)\s+(?:my\s+)?(?:screen|code|window|monitor)|"
+    r"look\s+at\s+(?:my\s+)?(?:screen|code|window|monitor|display)|"
+    r"(?:analyze|check|read|see|scan)\s+(?:my\s+)?(?:screen|code|window|monitor|display)|"
     r"what(?:'?s|\s+is)\s+(?:on\s+)?(?:my\s+)?(?:screen|display|monitor)|"
     r"what\s+(?:error|issue|problem)\s+(?:is|do\s+you\s+see)|"
-    r"screen\s+(?:analysis|check|review)"
+    r"screen\s+(?:analysis|check|review|shot|capture)"
     r")\b",
     re.IGNORECASE,
 )
 
 # ── Step 5: Memory intent patterns (Sub-Agent 7) ───────────────────
-# Matches: "yaad rakhna", "remember this", "yaad hai kya", "recall my schedule"
+# Matches: "yaad rakhna", "remember this", "yaad hai kya", "kya hai yaad hai", "recall my schedule"
 _MEMORY_PATTERNS = re.compile(
     r"\b("
-    r"yaad\s+(?:rakhna|rakho|rakh|kar\s+lo|kar\s+dena|reh\s+jaye)|"
+    r"yaad\s+(?:rakhna|rakho|rakh|kar\s+lo|kar\s+dena|reh\s+jaye|karo|aaya|raha)|"
+    r"yaad\s+hai(?:\s+(?:kya|na|tujhe|tumhe|aapko))?|"
+    r"(?:tujhe|tumhe|aapko)?\s*kya\s+yaad\s+hai|"
+    r"(?:kya|kuch)\s+yaad\s+hai|"
+    r"yaad\s+rakh|"
     r"note\s+(?:karo?|kar\s+lo|kar\s+dena|down)|"
-    r"(?:mera?|meri?)\s+schedule\s+(?:save|note|yaad)\s+(?:karo?|kar)|"
+    r"(?:mera?|meri?)\s+(?:schedule|naam|favorite|phone|email)\s+(?:save|note|yaad)\s*(?:karo?|kar)?|"
     r"schedule\s+(?:mein|me)\s+(?:daalo?|add\s+karo?)|"
     r"bhul\s+mat\s+(?:jana|jaana|jao)|"
-    r"save\s+(?:karo?|kar\s+lo|karna)|"
-    r"yaad\s+hai\s+(?:kya|na|tujhe|tumhe|aapko)|"
-    r"kya\s+yaad\s+(?:hai|raha|rahi)|"
-    r"(?:mujhe\s+)?batao?\s+(?:mera?|meri?|mere?)\s+(?:schedule|meeting|plan|naam)|"
-    r"recall\s+(?:karo?|karna|my)|"
+    r"save\s+(?:karo?|kar\s+lo|karna|this|my)|"
+    r"(?:mujhe\s+)?batao?\s+(?:mera?|meri?|mere?)\s+(?:schedule|meeting|plan|naam|color|favorite)|"
+    r"recall\s+(?:karo?|karna|my|this)|"
     r"remember\s+(?:this|that|my|me|when)|"
     r"don'?t\s+forget|"
     r"keep\s+(?:this\s+)?in\s+mind|"
     r"note\s+(?:this|that|down)|"
-    r"save\s+(?:this|my|to\s+memory|it)|"
     r"store\s+(?:this|my|in\s+memory)|"
     r"what\s+(?:do\s+you|did\s+you)\s+(?:know|remember)\s+about\s+me|"
     r"do\s+you\s+(?:know|remember)\s+my"
@@ -436,13 +434,50 @@ class NovaOSController:
             return {"success": False, "url": url, "message": "No URL provided"}
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
+
+        import os, shutil, subprocess
+
+        # Candidates for Google Chrome executable on Windows
+        candidates = [
+            os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+            shutil.which("chrome"),
+            shutil.which("google-chrome"),
+        ]
+
+        for exe in candidates:
+            if exe and os.path.exists(exe):
+                try:
+                    subprocess.Popen([exe, url])
+                    logger.info(f"[OS_CTRL] ✅ Opened in Chrome: {url}")
+                    return {"success": True, "url": url, "message": ""}
+                except Exception as e:
+                    logger.warning(f"[OS_CTRL] Direct Chrome launch failed ({exe}): {e}")
+
+        # Fallback 1: start chrome <url> via Windows shell
         try:
-            result = webbrowser.open(url, new=2)
-            if result:
-                logger.info(f"[OS_CTRL] ✅ Opened: {url}")
+            subprocess.Popen(f'start chrome "{url}"', shell=True)
+            logger.info(f"[OS_CTRL] ✅ Opened via start chrome: {url}")
+            return {"success": True, "url": url, "message": ""}
+        except Exception as e:
+            logger.warning(f"[OS_CTRL] start chrome failed: {e}")
+
+        # Fallback 2: os.startfile
+        if hasattr(os, "startfile"):
+            try:
+                os.startfile(url)
+                logger.info(f"[OS_CTRL] ✅ Opened via os.startfile: {url}")
                 return {"success": True, "url": url, "message": ""}
-            return {"success": False, "url": url,
-                    "message": "webbrowser.open returned False — no default browser configured?"}
+            except Exception as e:
+                logger.warning(f"[OS_CTRL] os.startfile failed: {e}")
+
+        # Fallback 3: stdlib webbrowser
+        try:
+            res = webbrowser.open(url, new=2)
+            if res:
+                return {"success": True, "url": url, "message": ""}
+            return {"success": False, "url": url, "message": "Could not launch Chrome or default browser"}
         except Exception as e:
             logger.error(f"[OS_CTRL] open_website failed: {e}", exc_info=True)
             return {"success": False, "url": url, "message": str(e)}
@@ -555,43 +590,43 @@ class NovaRouter:
         if site_key and _OPEN_PATTERNS.search(msg):
             return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
 
-        # ── Priority 3: Workspace task (Step 2) ───────────────────
+        # ── Priority 3: Workspace task (Step 2 — Sub-Agent 2) ─────
         if _WORKSPACE_PATTERNS.search(msg):
             return self._handle_workspace_task(msg)
 
-        # ── Priority 4: Currency conversion (Step 3) ──────────────
-        if _CURRENCY_PATTERNS.search(msg):
-            return self._handle_web_task(msg)
-
-        # ── Priority 5: Web search / real-time knowledge (Step 3) ─
-        if _WEB_SEARCH_PATTERNS.search(msg):
-            return self._handle_web_task(msg)
-
-        # ── Priority 6: WhatsApp message (Step 4 — Sub-Agent 4) ───
+        # ── Priority 4: WhatsApp message (Step 4 — Sub-Agent 4) ───
         if _WHATSAPP_PATTERNS.search(msg):
             return self._handle_whatsapp_task(msg)
 
-        # ── Priority 7: System power (Step 4 — Sub-Agent 5) ───────
+        # ── Priority 5: System power (Step 4 — Sub-Agent 5) ───────
         if _SYSTEM_POWER_PATTERNS.search(msg):
             return self._handle_system_power_task(msg)
 
-        # ── Priority 8: Vision / screen analysis (Step 5 — Sub-Agent 6) ─
+        # ── Priority 6: Vision / screen analysis (Step 5 — Sub-Agent 6) ─
         if _VISION_PATTERNS.search(msg):
             return self._handle_vision_task(msg)
 
-        # -- Priority 9: Memory save/recall (Step 5 -- Sub-Agent 7) ---
+        # ── Priority 7: Memory save/recall (Step 5 — Sub-Agent 7) ──
         if _MEMORY_PATTERNS.search(msg):
             return self._handle_memory_task(msg)
 
-        # -- Priority 10: Code execution (Step 7 -- Sub-Agent 10) ------
+        # ── Priority 8: Code execution (Step 7 — Sub-Agent 10) ────
         if _CODE_EXEC_PATTERNS.search(msg):
             return self._handle_code_task(msg)
 
-        # -- Priority 11: Network scan (Step 7 -- Sub-Agent 11) --------
+        # ── Priority 9: Network scan (Step 7 — Sub-Agent 11) ──────
         if _NETWORK_SCAN_PATTERNS.search(msg):
             return self._handle_network_task(msg)
 
-        # -- Fallback: general chat ------------------------------------
+        # ── Priority 10: Currency conversion (Step 3 — Sub-Agent 3) ──
+        if _CURRENCY_PATTERNS.search(msg):
+            return self._handle_web_task(msg)
+
+        # ── Priority 11: Web search / real-time knowledge (Step 3 — Sub-Agent 3) ─
+        if _WEB_SEARCH_PATTERNS.search(msg):
+            return self._handle_web_task(msg)
+
+        # ── Fallback: general chat ────────────────────────────────────
         return {
             "intent": "chat", "action": None, "target": None,
             "site_name": None, "confirmation": None, "result": None,

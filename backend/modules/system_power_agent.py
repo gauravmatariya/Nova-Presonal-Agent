@@ -186,9 +186,28 @@ class SystemPowerAgent:
         # Ensure parent directory exists
         Path(save_path).parent.mkdir(parents=True, exist_ok=True)
 
+        # ── Method 1: mss (Fastest, works on virtual screens) ──────
         try:
-            # ── Method 1: pyautogui ───────────────────────────────
-            if self._pyautogui_available:
+            import mss
+            from PIL import Image
+            with mss.mss() as sct:
+                monitor = sct.monitors[0]
+                raw = sct.grab(monitor)
+                img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+                img.save(save_path)
+            logger.info(f"[POWER] ✅ Screenshot saved via mss: {save_path}")
+            return {
+                "success": True,
+                "path":    save_path,
+                "speak":   "Boss, screenshot le liya! Desktop par save ho gaya. 📸",
+                "method":  "mss",
+            }
+        except Exception as mss_err:
+            logger.debug(f"[POWER] mss screenshot fallback: {mss_err}")
+
+        # ── Method 2: pyautogui ──────────────────────────────────
+        if self._pyautogui_available:
+            try:
                 import pyautogui
                 img = pyautogui.screenshot()
                 img.save(save_path)
@@ -196,12 +215,15 @@ class SystemPowerAgent:
                 return {
                     "success": True,
                     "path":    save_path,
-                    "speak":   f"Boss, screenshot le liya! Desktop par save ho gaya. 📸",
+                    "speak":   "Boss, screenshot le liya! Desktop par save ho gaya. 📸",
                     "method":  "pyautogui",
                 }
+            except Exception as pag_err:
+                logger.debug(f"[POWER] pyautogui screenshot fallback: {pag_err}")
 
-            # ── Method 2: Pillow ImageGrab fallback ──────────────
-            if self._pillow_available:
+        # ── Method 3: Pillow ImageGrab fallback ──────────────────
+        if self._pillow_available:
+            try:
                 from PIL import ImageGrab
                 img = ImageGrab.grab()
                 img.save(save_path)
@@ -209,25 +231,18 @@ class SystemPowerAgent:
                 return {
                     "success": True,
                     "path":    save_path,
-                    "speak":   f"Boss, screenshot le liya! Desktop par save ho gaya. 📸",
+                    "speak":   "Boss, screenshot le liya! Desktop par save ho gaya. 📸",
                     "method":  "pillow",
                 }
+            except Exception as pil_err:
+                logger.debug(f"[POWER] Pillow screenshot fallback: {pil_err}")
 
-        except Exception as e:
-            logger.error(f"[POWER] take_screenshot failed: {e}", exc_info=True)
-            return {
-                "success": False,
-                "path":    None,
-                "speak":   f"Boss, screenshot mein problem aayi: {str(e)[:80]}. Phir try karein?",
-                "error":   str(e),
-            }
-
-        # Should never reach here
+        # If all 3 methods failed
         return {
             "success": False,
             "path":    None,
-            "speak":   "Boss, screenshot nahi le paya. Libraries check karein.",
-            "error":   "Unexpected code path",
+            "speak":   "Boss, screenshot capture nahi ho paya. Ek baar display settings check karein.",
+            "error":   "All screenshot capture methods failed",
         }
 
     # ── ROUTER HANDLER — parse natural language command ───────────

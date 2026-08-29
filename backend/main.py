@@ -25,6 +25,14 @@ Configuration: nova.config.json
 Logs: structured JSON with request IDs
 """
 
+import sys
+if hasattr(sys.stdout, "reconfigure"):
+    try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
+if hasattr(sys.stderr, "reconfigure"):
+    try: sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
+
 import os
 import re
 import json
@@ -1330,6 +1338,52 @@ def chat_endpoint(req: ChatRequest):
                     "route_info": route_result,
                 }
 
+            # ── Sub-Agent 10: Code execution task (Step 7) ─────────────
+            elif route_result["intent"] == "code_task":
+                speak_text  = route_result["speak"]
+                code_result = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → code_task:{route_result.get('action', 'execute_code')} "
+                    f"success={code_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result.get("action", "execute_code"),
+                        "target":  route_result.get("target", ""),
+                        "success": code_result.get("success", True),
+                        "message": str(code_result.get("stdout", ""))[:120],
+                    }],
+                    "provider":   "nova_coder_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Sub-Agent 11: Network task (Step 7) ───────────────────
+            elif route_result["intent"] == "network_task":
+                speak_text   = route_result["speak"]
+                net_result   = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → network_task:{route_result.get('action', 'network_scan')} "
+                    f"success={net_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result.get("action", "network_scan"),
+                        "target":  route_result.get("target", ""),
+                        "success": net_result.get("success", True),
+                        "message": str(net_result.get("message", ""))[:120],
+                    }],
+                    "provider":   "nova_network_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
         except Exception as router_err:
             # Router failure is non-fatal — log and fall through to LLM
             logger.error(f"[ROUTER] Nova router error: {router_err}", exc_info=True)
@@ -1492,7 +1546,8 @@ async def chat_stream_endpoint(req: StreamChatRequest):
 
                     if _intent in ("os_task", "workspace_task", "web_task",
                                    "whatsapp_task", "system_power_task",
-                                   "vision_task", "memory_task"):
+                                   "vision_task", "memory_task",
+                                   "code_task", "network_task"):
                         _speak_text = _route_result.get("speak") or "Ho gaya Boss!"
                         memory.add(req.session_id, "assistant", _speak_text)
 
@@ -1656,8 +1711,22 @@ async def tts_endpoint(req: TTSRequest):
         text = text[:800]
 
     provider = VOICE_CFG.get("provider", "edge-tts")
-    
+
+    # ── Edge-TTS helper (reused as ElevenLabs fallback) ───────────
+    async def _edge_tts_generate(txt: str) -> bytes:
+        import edge_tts
+        voice = "en-IN-NeerjaNeural"   # Sweet, warm Indian female voice
+        communicate = edge_tts.Communicate(txt, voice, rate="+0%")
+        audio_data = b""
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_data += chunk["data"]
+        return audio_data
+
     try:
+        audio_bytes = b""
+        source_label = "edge-tts"
+
         if provider == "elevenlabs":
             # ════════════════════════════════════════════════════════
             # ⚠️  VOICE LOCKED — DO NOT CHANGE THESE VALUES
@@ -1673,13 +1742,13 @@ async def tts_endpoint(req: TTSRequest):
             _LOCKED_SPKR_BOOST    = True
             # ════════════════════════════════════════════════════════
 
-            url = f"https://api.elevenlabs.io/v1/text-to-speech/{_LOCKED_VOICE_ID}"
-            headers = {
+            el_url = f"https://api.elevenlabs.io/v1/text-to-speech/{_LOCKED_VOICE_ID}"
+            el_headers = {
                 "xi-api-key": _LOCKED_API_KEY,
                 "Content-Type": "application/json",
                 "Accept": "audio/mpeg",
             }
-            data = {
+            el_data = {
                 "text": text,
                 "model_id": _LOCKED_MODEL_ID,
                 "voice_settings": {
@@ -1693,30 +1762,24 @@ async def tts_endpoint(req: TTSRequest):
             loop = asyncio.get_event_loop()
             res = await loop.run_in_executor(
                 None,
-                lambda: __import__("requests").post(url, json=data, headers=headers, timeout=15)
+                lambda: __import__("requests").post(el_url, json=el_data, headers=el_headers, timeout=15)
             )
 
-            if not res.ok:
-                logger.error(f"ElevenLabs TTS error: {res.status_code} {res.text[:200]}")
-                raise HTTPException(status_code=503, detail=f"ElevenLabs error: {res.status_code}")
-
-            audio_bytes = res.content
-            source_label = "elevenlabs"
-
+            if res.ok:
+                audio_bytes = res.content
+                source_label = "elevenlabs"
+            else:
+                # ── Auto-fallback to Edge-TTS on ElevenLabs auth/quota errors ──
+                logger.warning(
+                    f"ElevenLabs TTS error {res.status_code} — falling back to Edge-TTS. "
+                    f"Response: {res.text[:200]}"
+                )
+                audio_bytes = await _edge_tts_generate(text)
+                source_label = "edge-tts-fallback"
 
         else:
-            # Fallback / Default: Edge-TTS (Free, High quality, very human-like for Hindi/English)
-            import edge_tts
-            voice = "en-IN-NeerjaNeural"  # Very sweet, soft, medium-paced female Indian voice
-            # Rate controls speed: +0% is normal human speed (not slow motion)
-            rate_str = "+0%"
-            
-            communicate = edge_tts.Communicate(text, voice, rate=rate_str)
-            audio_data = b""
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    audio_data += chunk["data"]
-            audio_bytes = audio_data
+            # Default: Edge-TTS (Free, High quality, Hindi/English)
+            audio_bytes = await _edge_tts_generate(text)
             source_label = "edge-tts"
 
         logger.info(f"TTS ({source_label}): {len(text)}c → {len(audio_bytes)//1024}KB")
@@ -1734,6 +1797,8 @@ async def tts_endpoint(req: TTSRequest):
     except Exception as e:
         logger.error(f"TTS error: {e}")
         raise HTTPException(status_code=500, detail=f"TTS error: {str(e)}")
+
+
 
 
 @app.get("/api/tts/voices", tags=["voice"])
@@ -3037,3 +3102,12 @@ def jarvis_status():
             _REALTIME_AVAILABLE,
         ])
     }
+
+
+if __name__ == "__main__":
+    import uvicorn
+    print("\n" + "=" * 60)
+    print("  🚀 STARTING NOVA COMMAND ENGINE ON http://127.0.0.1:8000")
+    print("=" * 60 + "\n")
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+
