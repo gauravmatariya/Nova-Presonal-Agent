@@ -44,7 +44,9 @@ logger = logging.getLogger("nova.planner")
 # ══════════════════════════════════════════════════════════════════
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_PLANNER_MODEL = "groq/compound-mini"   # Fast, reliable, free
+# llama3-8b-8192 — universally available on ALL Groq accounts (free tier included).
+# NOTE: Groq API uses bare model names (NOT "groq/..." OpenRouter format)
+GROQ_PLANNER_MODEL = "llama3-8b-8192"
 
 _SYSTEM_PROMPT = """\
 You are a task planner for an AI assistant. Convert the user's request into a JSON array of action steps.
@@ -86,7 +88,7 @@ def _call_groq_planner(message: str, api_key: str, retry: bool = False) -> str:
             {"role": "user",   "content": user_content},
         ],
         "temperature": 0.1,       # Very low — we want deterministic structured output
-        "max_tokens":  350,
+        "max_tokens":  400,         # Enough headroom for multi-step plans
         "stream":      False,
     }
 

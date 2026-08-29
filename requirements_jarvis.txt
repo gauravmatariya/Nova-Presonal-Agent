@@ -27,3 +27,21 @@ python-dotenv>=1.0.0
 fastapi>=0.111.0
 uvicorn>=0.29.0
 psutil>=5.9.0
+
+# ── Module 7: Web Research Sub-Agent (Step 3) ──────────────────────
+ddgs>=7.0.0                    # DuckDuckGo search (renamed from duckduckgo-search)
+beautifulsoup4>=4.12.0
+
+# ── Step 4: Sub-Agent 4 & 5 (WhatsApp auto-send + Screenshots) ────
+# Both are OPTIONAL — Nova degrades gracefully if not installed.
+# Sub-Agent 4 (WhatsApp): pyautogui enables 10s wait + Enter auto-send
+# Sub-Agent 5 (System Power): pyautogui or Pillow enables take_screenshot()
+pyautogui>=0.9.54              # Optional: WhatsApp auto-send + screenshots
+Pillow>=10.0.0                 # Optional: Screenshot fallback (PIL.ImageGrab)
+
+# ── Step 5: Sub-Agent 6 & 7 (Vision + Memory) ─────────────────────
+# Sub-Agent 6 (Vision): mss is the fastest screen capture library
+# Sub-Agent 7 (Memory): already uses sqlite3 (stdlib) — no new deps
+# Gemini vision: google-generativeai (GEMINI_API_KEY already in .env)
+mss>=9.0.1                     # Optional: fastest screen capture (ScreenCapture)
+google-generativeai>=0.7.0     # Optional: Gemini 1.5 Flash vision API

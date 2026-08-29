@@ -340,7 +340,7 @@ class WhatsAppAgent:
         nova_broadcast("BROWSER_ACTION", {
             "message": f"📎 Sending file to {contact_name}...",
         })
-
+        
         try:
             # Navigate to contact first
             result = self.send_message(contact_name, "")

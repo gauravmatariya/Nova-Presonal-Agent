@@ -188,6 +188,13 @@
     "source": "migrated",
     "updated_at": "2026-05-02T19:02:41.512872+00:00"
   },
+  "schedule_meeting": {
+    "key": "schedule_meeting",
+    "value": "Friday 2pm",
+    "data_type": "general",
+    "source": "nova_agent",
+    "updated_at": "2026-08-29T07:14:55.822891+00:00"
+  },
   "startup_plans_0": {
     "key": "startup_plans_0",
     "value": "Scaling the eCommerce app to 10k users",
@@ -215,6 +222,13 @@
     "data_type": "struggles",
     "source": "migrated",
     "updated_at": "2026-05-02T19:02:41.536034+00:00"
+  },
+  "test_step5_key": {
+    "key": "test_step5_key",
+    "value": "Step5 test value at 12:40",
+    "data_type": "general",
+    "source": "nova_agent",
+    "updated_at": "2026-08-29T07:14:54.972950+00:00"
   },
   "user_goals": {
     "key": "user_goals",

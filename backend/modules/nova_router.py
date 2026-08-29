@@ -1,13 +1,18 @@
 """
-NOVA Master Router — Agentic System v2.0 (Step 1 + Step 2)
+NOVA Master Router — Agentic System v5.0 (Steps 1–5)
 ══════════════════════════════════════════════════════════════════
-Nova's three-tier decision engine:
+Nova's multi-tier decision engine:
 
   Tier 1 — MASTER ROUTER  (this file, NovaRouter.route())
       Classifies incoming messages into:
-        • "chat"            → LLM brain (general conversation)
-        • "os_task"         → Sub-Agent 1 (OS Controller) — instant
-        • "workspace_task"  → Planner → Sub-Agent 2 (Workspace Agent)
+        • "chat"              → LLM brain (general conversation)
+        • "os_task"           → Sub-Agent 1 (OS Controller) — instant
+        • "workspace_task"    → Planner → Sub-Agent 2 (Workspace Agent)
+        • "web_task"          → Sub-Agent 3 (Web Controller) — Step 3
+        • "whatsapp_task"     → Sub-Agent 4 (Communication Controller) — Step 4
+        • "system_power_task" → Sub-Agent 5 (System Power Controller) — Step 4
+        • "vision_task"       → Sub-Agent 6 (Vision Controller) — Step 5
+        • "memory_task"       → Sub-Agent 7 (Persistent Memory Engine) — Step 5
 
   Tier 2a — OS CONTROLLER  (Sub-Agent 1, NovaOSController)
       Browser / app open tasks:
@@ -27,11 +32,30 @@ Nova's three-tier decision engine:
         • open_file_explorer(path)
         • run_command(cmd, cwd)
 
+  Tier 4 — WEB CONTROLLER  (Sub-Agent 3, nova_web_agent) — Step 3
+      Live internet research:
+        • perform_web_search(query)   — DuckDuckGo + BS4 fallback
+        • convert_currency(amt, from, to) — ExchangeRate API
+
+  Tier 5 — COMMUNICATION CONTROLLER (Sub-Agent 4, communication_agent) — Step 4
+      WhatsApp messaging via WhatsApp Web deep links:
+        • send_whatsapp_message(contact_number, message_text)
+            → webbrowser.open(WhatsApp Web URL)
+            → pyautogui Enter auto-send (if available)
+
+  Tier 6 — SYSTEM POWER CONTROLLER (Sub-Agent 5, system_power_agent) — Step 4
+      Deep Windows OS control:
+        • lock_windows_system()    — ctypes.windll.user32.LockWorkStation()
+        • take_screenshot(path)    — pyautogui / Pillow fallback
+
 Design:
   ✅ OS tasks handled in ~50ms — no LLM round-trip
   ✅ Workspace tasks: plan + execute in background, speak ONE confirmation
+  ✅ Web tasks: live search/currency, Hinglish response, no hallucination
+  ✅ WhatsApp tasks: webbrowser deep link, optional pyautogui auto-send
+  ✅ System power tasks: ctypes lock, pyautogui/Pillow screenshot
   ✅ Dynamic Windows pathing (never hardcoded paths)
-  ✅ Does NOT touch voice_engine.py or ElevenLabs module
+  ✅ Does NOT touch voice_engine.py, ElevenLabs, STT frontend, or existing agents
   ✅ All errors caught, logged, returned — chat loop never breaks
 """
 
@@ -149,6 +173,140 @@ _VSCODE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# ── Step 4: WhatsApp intent patterns ────────────────────────────
+# Matches commands like: "WhatsApp send karo", "WhatsApp pe message bhejo",
+# "send WhatsApp to 9876543210", "message bhejo WhatsApp par"
+_WHATSAPP_PATTERNS = re.compile(
+    r"\b("
+    # Hinglish — most common patterns first
+    r"whatsapp\s+(?:send|bhejo|bhejna|bhej\s+do|message|pe|par|se)|"
+    r"(?:send|bhejo|bhejna)\s+(?:on\s+)?whatsapp|"
+    r"(?:whatsapp\s+)?message\s+(?:bhejo|send\s+karo|kar\s+do|bhejna|bhejna\s+hai)|"
+    r"whatsapp\s+(?:kar|karo|kar\s+do|kr|kro)|"
+    r"wa\s+(?:message|send|bhejo|bhejna)|"
+    # English
+    r"send\s+(?:a\s+)?(?:whatsapp|wa)\s+(?:message|msg)|"
+    r"whatsapp\s+(?:message|msg|send|text)|"
+    r"text\s+(?:on\s+)?whatsapp"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# ── Step 4: System Power intent patterns ─────────────────────────
+# Matches: "PC lock karo", "screenshot lo", "screen capture", etc.
+_SYSTEM_POWER_PATTERNS = re.compile(
+    r"\b("
+    # Lock patterns
+    r"(?:pc|computer|system|windows|laptop)\s+(?:lock|band\s+kar|lock\s+kar|lock\s+karo|lock\s+kar\s+do)|"
+    r"lock\s+(?:the\s+)?(?:pc|computer|system|windows|laptop|screen|workstation)|"
+    r"lock\s+(?:karo|kar|kar\s+do|kar\s+na|karna\s+hai)|"  # "lock karo"
+    r"(?:pc|system)\s+band\s+(?:karo|kar)|"                 # "pc band karo"
+    # Screenshot patterns
+    r"screenshot\s+(?:lo|le|lena|lete\s+hain|le\s+na|kar|karo|lena\s+hai)|"
+    r"(?:le|lo|lena|lete)\s+screenshot|"
+    r"screen\s*(?:shot|capture|grab|snap)|"
+    r"capture\s+(?:screen|screenshot|the\s+screen)|"
+    r"(?:apni|meri|screen\s+ki)\s+photo|"
+    r"screen\s+(?:lo|le|capture\s+karo)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# ── Step 5: Vision intent patterns (Sub-Agent 6) ───────────────────
+# Matches: "mera screen dekho", "look at my screen", "screen par kya error"
+_VISION_PATTERNS = re.compile(
+    r"\b("
+    r"(?:mera?|meri?)\s+(?:screen|code|kaam|window)\s+(?:dekho?|dekh|analyze)|"
+    r"screen\s+(?:par\s+)?(?:dekho?|dekh|bata|kya\s+(?:hai|dikh|ho\s+raha))|"
+    r"(?:dekho?|dekh)\s+(?:mera?|meri?)\s+(?:screen|code|window)|"
+    r"kya\s+(?:dikh|ho)\s+raha\s+hai(?:\s+screen\s+par)?|"
+    r"screen\s+(?:par\s+)?kya\s+(?:hai|dikh|problem|error|issue)|"
+    r"(?:mera?|meri?)\s+(?:screen|code)\s+(?:mein|pe|par)\s+(?:kya|koi)|"
+    r"screen\s+(?:analyze|check)\s+(?:karo?|kar)|"
+    r"look\s+at\s+(?:my\s+)?(?:screen|code|window|monitor)|"
+    r"(?:analyze|check|read|see|scan)\s+(?:my\s+)?(?:screen|code|window|monitor)|"
+    r"what(?:'?s|\s+is)\s+(?:on\s+)?(?:my\s+)?(?:screen|display|monitor)|"
+    r"what\s+(?:error|issue|problem)\s+(?:is|do\s+you\s+see)|"
+    r"screen\s+(?:analysis|check|review)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# ── Step 5: Memory intent patterns (Sub-Agent 7) ───────────────────
+# Matches: "yaad rakhna", "remember this", "yaad hai kya", "recall my schedule"
+_MEMORY_PATTERNS = re.compile(
+    r"\b("
+    r"yaad\s+(?:rakhna|rakho|rakh|kar\s+lo|kar\s+dena|reh\s+jaye)|"
+    r"note\s+(?:karo?|kar\s+lo|kar\s+dena|down)|"
+    r"(?:mera?|meri?)\s+schedule\s+(?:save|note|yaad)\s+(?:karo?|kar)|"
+    r"schedule\s+(?:mein|me)\s+(?:daalo?|add\s+karo?)|"
+    r"bhul\s+mat\s+(?:jana|jaana|jao)|"
+    r"save\s+(?:karo?|kar\s+lo|karna)|"
+    r"yaad\s+hai\s+(?:kya|na|tujhe|tumhe|aapko)|"
+    r"kya\s+yaad\s+(?:hai|raha|rahi)|"
+    r"(?:mujhe\s+)?batao?\s+(?:mera?|meri?|mere?)\s+(?:schedule|meeting|plan|naam)|"
+    r"recall\s+(?:karo?|karna|my)|"
+    r"remember\s+(?:this|that|my|me|when)|"
+    r"don'?t\s+forget|"
+    r"keep\s+(?:this\s+)?in\s+mind|"
+    r"note\s+(?:this|that|down)|"
+    r"save\s+(?:this|my|to\s+memory|it)|"
+    r"store\s+(?:this|my|in\s+memory)|"
+    r"what\s+(?:do\s+you|did\s+you)\s+(?:know|remember)\s+about\s+me|"
+    r"do\s+you\s+(?:know|remember)\s+my"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# ── Step 3: Web / Research intent patterns ────────────────────────
+# Currency conversion patterns — high priority, unambiguous
+_CURRENCY_PATTERNS = re.compile(
+    r"\b("
+    # "convert X dollars to rupees", "X USD to INR", "X dollar in rupees"
+    r"\d+(?:[.,]\d+)?\s*(?:dollar[s]?|rupee[s]?|rupaye?|rupiya|euro[s]?"
+    r"|pound[s]?|yen|yuan|dirham|riyal|won|baht|franc|peso|real|rand"
+    r"|ringgit|taka|rupiah|ruble|lira"
+    r"|usd|inr|eur|gbp|jpy|cny|aed|sar|bdt|idr|thb|myr|chf|rub|mxn|brl|zar|cad|aud|sgd|krw)"
+    r"\s*(?:to|in|into|mein|me|ko|ka|ki|ke|se|=)\s*"
+    r"(?:dollar[s]?|rupee[s]?|rupaye?|rupiya|euro[s]?"
+    r"|pound[s]?|yen|yuan|dirham|riyal|won|baht|franc|peso|real|rand"
+    r"|ringgit|taka|rupiah|ruble|lira"
+    r"|usd|inr|eur|gbp|jpy|cny|aed|sar|bdt|idr|thb|myr|chf|rub|mxn|brl|zar|cad|aud|sgd|krw)"
+    r"|convert\s+\d+\s+\w+\s+to\s+\w+"  # generic "convert X Y to Z"
+    r"|kitne?\s+(?:dollar|rupee|rupaye?|euro|pound|yen).*\d+"  # "kitne rupees hain 50 dollar"
+    r"|\d+\s+(?:dollar|rupee|rupaye?|euro|pound).*kitne?"  # "50 dollar kitne rupees"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Web search patterns — catch-all for real-time / knowledge queries
+_WEB_SEARCH_PATTERNS = re.compile(
+    r"\b("
+    # English question starters
+    r"search\s+(?:for|about)|google\s+(?:for|about|search)?"
+    r"|what\s+is\s+the\s+(?:latest|current|today|price|value|score|status|weather)"
+    r"|what(?:'s|\s+is)\s+(?:happening|trending|going\s+on)"
+    r"|who\s+(?:is|was|are|won|invented|discovered)"
+    r"|when\s+(?:is|was|did|will)"
+    r"|where\s+(?:is|was|can|do)"
+    r"|how\s+(?:much|many|old|tall|far|long)\s+(?:is|are|was|does|do|did)"
+    r"|latest\s+(?:news|update|score|result)"
+    r"|current\s+(?:price|rate|value|time|temperature|weather|status)"
+    r"|today(?:'s|\s+)\s*(?:news|weather|temperature|date|score|match|headline)"
+    r"|weather\s+(?:in|at|of|for|today|tomorrow|aaj)"
+    r"|price\s+of\s+"
+    r"|stock\s+price|share\s+price|market\s+(?:price|value)"
+    r"|score\s+of|match\s+(?:score|result)"
+    # Hinglish
+    r"|(?:kya|kaun|kab|kahan|kitna|kitne|kitni)\s+(?:hai|tha|hain|the|hota|hoti|hote)"
+    r"|aaj\s+(?:ka|ki|ke)\s+(?:news|weather|temperature|date|score|match|rate|price|mausam|taapman)"
+    r"|(?:batao|bata\s+do|bata\s+na)\s+(?:ki|ke|ka)?"
+    r"|internet\s+(?:pe|par|se)\s+(?:search|dhundh|find)"
+    r"|(?:search|dhundh|find)\s+(?:karo|kar\s+do|kar\s+na)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 # ══════════════════════════════════════════════════════════════════
 # SUB-AGENT 1 — OS CONTROLLER
@@ -248,11 +406,11 @@ def _build_workspace_confirmation(plan: list, plan_result: dict, folder_name: st
 
 class NovaRouter:
     """
-    Nova Master Agent Router — v2.0 (Step 1 + Step 2).
+    Nova Master Agent Router — v3.0 (Step 1 + Step 2 + Step 3).
 
     route() returns a RouteResult dict:
       {
-        "intent":       "chat" | "os_task" | "workspace_task",
+        "intent":       "chat" | "os_task" | "workspace_task" | "web_task",
         "action":       str | None,
         "target":       str | None,
         "site_name":    str | None,
@@ -284,6 +442,30 @@ class NovaRouter:
         # ── Priority 3: Workspace task (Step 2) ───────────────────
         if _WORKSPACE_PATTERNS.search(msg):
             return self._handle_workspace_task(msg)
+
+        # ── Priority 4: Currency conversion (Step 3) ──────────────
+        if _CURRENCY_PATTERNS.search(msg):
+            return self._handle_web_task(msg)
+
+        # ── Priority 5: Web search / real-time knowledge (Step 3) ─
+        if _WEB_SEARCH_PATTERNS.search(msg):
+            return self._handle_web_task(msg)
+
+        # ── Priority 6: WhatsApp message (Step 4 — Sub-Agent 4) ───
+        if _WHATSAPP_PATTERNS.search(msg):
+            return self._handle_whatsapp_task(msg)
+
+        # ── Priority 7: System power (Step 4 — Sub-Agent 5) ───────
+        if _SYSTEM_POWER_PATTERNS.search(msg):
+            return self._handle_system_power_task(msg)
+
+        # ── Priority 8: Vision / screen analysis (Step 5 — Sub-Agent 6) ─
+        if _VISION_PATTERNS.search(msg):
+            return self._handle_vision_task(msg)
+
+        # ── Priority 9: Memory save/recall (Step 5 — Sub-Agent 7) ───
+        if _MEMORY_PATTERNS.search(msg):
+            return self._handle_memory_task(msg)
 
         # ── Fallback: general chat ─────────────────────────────────
         return {
@@ -379,6 +561,237 @@ class NovaRouter:
                 "confirmation": confirmation,
                 "result":       {"success": False},
                 "speak":        f"Boss, kuch issue hua: {str(e)[:100]}. Phir se try karein?",
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+    # ── WHATSAPP TASK HANDLER (Step 4 — Sub-Agent 4) ─────────────
+    def _handle_whatsapp_task(self, message: str) -> dict:
+        """
+        Step 4 — Sub-Agent 4 pipeline:
+          1. CommunicationAgent parses phone + message from natural language
+          2. Opens WhatsApp Web deep link (webbrowser)
+          3. Optional pyautogui auto-send (10s wait + Enter)
+          4. Returns ONE Hinglish confirmation for TTS
+        """
+        logger.info(f"[ROUTER] whatsapp_task detected: '{message[:80]}'")
+
+        try:
+            from modules.communication_agent import get_communication_agent
+
+            agent  = get_communication_agent()
+            result = agent.handle(message)
+
+            speak_text = result.get("speak", "Boss, WhatsApp message ready kar diya! 📱")
+            action     = result.get("action", "send_whatsapp")
+            success    = result.get("success", False)
+
+            logger.info(f"[ROUTER] whatsapp_task complete: action={action} success={success}")
+
+            return {
+                "intent":       "whatsapp_task",
+                "action":       action,
+                "target":       result.get("phone", ""),
+                "site_name":    None,
+                "confirmation": "Boss, WhatsApp message bhej rahi hoon...",
+                "result":       {"success": success, "data": result},
+                "speak":        speak_text,
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+        except Exception as e:
+            logger.error(f"[ROUTER] whatsapp_task pipeline error: {e}", exc_info=True)
+            return {
+                "intent":       "whatsapp_task",
+                "action":       "error",
+                "target":       None,
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": False},
+                "speak":        f"Boss, WhatsApp message mein problem aayi: {str(e)[:80]}. Phir try karein?",
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+    # ── SYSTEM POWER TASK HANDLER (Step 4 — Sub-Agent 5) ──────────
+    def _handle_system_power_task(self, message: str) -> dict:
+        """
+        Step 4 — Sub-Agent 5 pipeline:
+          1. SystemPowerAgent detects intent (lock vs screenshot)
+          2. Executes the appropriate tool
+          3. Returns ONE Hinglish confirmation for TTS
+        """
+        logger.info(f"[ROUTER] system_power_task detected: '{message[:80]}'")
+
+        try:
+            from modules.system_power_agent import get_system_power_agent
+
+            agent  = get_system_power_agent()
+            result = agent.handle(message)
+
+            speak_text = result.get("speak", "Ho gaya Boss! 💪")
+            action     = result.get("action", "system_power")
+            success    = result.get("success", False)
+
+            logger.info(f"[ROUTER] system_power_task complete: action={action} success={success}")
+
+            return {
+                "intent":       "system_power_task",
+                "action":       action,
+                "target":       result.get("path", ""),   # screenshot path if applicable
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": success, "data": result},
+                "speak":        speak_text,
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+        except Exception as e:
+            logger.error(f"[ROUTER] system_power_task pipeline error: {e}", exc_info=True)
+            return {
+                "intent":       "system_power_task",
+                "action":       "error",
+                "target":       None,
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": False},
+                "speak":        f"Boss, system command mein problem aayi: {str(e)[:80]}. Phir try karein?",
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+    # ── VISION TASK HANDLER (Step 5 — Sub-Agent 6) ──────────────────
+    def _handle_vision_task(self, message: str) -> dict:
+        """
+        Step 5 — Sub-Agent 6 pipeline:
+          1. VisionAgent captures screen (mss -> Pillow fallback)
+          2. Encodes as base64 JPEG
+          3. Sends to Gemini 1.5 Flash / OpenRouter for analysis
+          4. Returns ONE Hinglish speak for TTS
+        """
+        logger.info(f"[ROUTER] vision_task: '{message[:80]}'")
+        try:
+            from modules.vision_agent import get_vision_agent
+            agent  = get_vision_agent()
+            result = agent.handle(message)
+            speak  = result.get("speak", "Boss, maine screen dekh li!")
+            success = result.get("success", False)
+            logger.info(f"[ROUTER] vision_task done: provider={result.get('provider')} success={success}")
+            return {
+                "intent":       "vision_task",
+                "action":       result.get("action", "analyze_screen"),
+                "target":       result.get("active_app", ""),
+                "site_name":    None,
+                "confirmation": "Boss, screen dekh rahi hoon...",
+                "result":       {"success": success, "data": result},
+                "speak":        speak,
+                "plan":         None,
+                "plan_result":  None,
+            }
+        except Exception as e:
+            logger.error(f"[ROUTER] vision_task error: {e}", exc_info=True)
+            return {
+                "intent":       "vision_task",
+                "action":       "error",
+                "target":       None,
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": False},
+                "speak":        f"Boss, screen dekh nahi paya: {str(e)[:80]}.",
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+    # ── MEMORY TASK HANDLER (Step 5 — Sub-Agent 7) ──────────────────
+    def _handle_memory_task(self, message: str) -> dict:
+        """
+        Step 5 — Sub-Agent 7 pipeline:
+          1. MemoryAgent detects remember vs recall intent
+          2. Calls remember_fact() or recall_fact() on UserMemory (SQLite)
+          3. Returns ONE Hinglish speak for TTS
+        """
+        logger.info(f"[ROUTER] memory_task: '{message[:80]}'")
+        try:
+            from modules.memory_agent import get_memory_agent
+            agent  = get_memory_agent()
+            result = agent.handle(message)
+            speak  = result.get("speak", "Ho gaya Boss!")
+            success = result.get("success", True)
+            action  = result.get("action", "memory")
+            logger.info(f"[ROUTER] memory_task done: action={action} success={success}")
+            return {
+                "intent":       "memory_task",
+                "action":       action,
+                "target":       result.get("key", ""),
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": success, "data": result},
+                "speak":        speak,
+                "plan":         None,
+                "plan_result":  None,
+            }
+        except Exception as e:
+            logger.error(f"[ROUTER] memory_task error: {e}", exc_info=True)
+            return {
+                "intent":       "memory_task",
+                "action":       "error",
+                "target":       None,
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": False},
+                "speak":        f"Boss, memory mein problem: {str(e)[:80]}.",
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+    # ── WEB TASK HANDLER (Step 3) ──────────────────────────────────
+    def _handle_web_task(self, message: str) -> dict:
+        """
+        Step 3 pipeline:
+          1. NovaWebAgent classifies and executes the web tool
+          2. Generates Hinglish response from live data
+          3. Returns route result with intent="web_task"
+        """
+        logger.info(f"[ROUTER] web_task detected: '{message[:80]}'")
+
+        try:
+            from modules.nova_web_agent import get_web_agent
+
+            agent = get_web_agent()
+            result = agent.handle(message)
+
+            speak_text = result.get("speak", "Boss, kuch issue hua web search mein.")
+            action = result.get("action", "web_search")
+            success = result.get("success", False)
+
+            logger.info(
+                f"[ROUTER] web_task complete: action={action} success={success}"
+            )
+
+            return {
+                "intent":       "web_task",
+                "action":       action,
+                "target":       result.get("data", {}).get("query", ""),
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": success, "data": result.get("data")},
+                "speak":        speak_text,
+                "plan":         None,
+                "plan_result":  None,
+            }
+
+        except Exception as e:
+            logger.error(f"[ROUTER] web_task pipeline error: {e}", exc_info=True)
+            return {
+                "intent":       "web_task",
+                "action":       "error",
+                "target":       None,
+                "site_name":    None,
+                "confirmation": None,
+                "result":       {"success": False},
+                "speak":        f"Boss, web search mein problem aayi: {str(e)[:100]}. Phir se try karein?",
                 "plan":         None,
                 "plan_result":  None,
             }

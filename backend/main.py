@@ -180,11 +180,51 @@ except Exception as _wae:
     _WA_AGENT_AVAILABLE = False
     def get_whatsapp_agent(): return None
 
-# ── Nova Master Router — Agentic System v1.0 (Step 1) ─────────────
+# ── Step 4: Sub-Agent 4 — WhatsApp Communication Controller ────────
+try:
+    from modules.communication_agent import get_communication_agent
+    _COMM_AGENT_AVAILABLE = True
+    print("[NOVA] OK: Communication Agent loaded (Step 4 — Sub-Agent 4: WhatsApp)")
+except Exception as _cae:
+    print(f"[NOVA] WARN: communication_agent failed: {_cae}")
+    _COMM_AGENT_AVAILABLE = False
+    def get_communication_agent(): return None
+
+# ── Step 4: Sub-Agent 5 — System Power Controller ───────────────
+try:
+    from modules.system_power_agent import get_system_power_agent
+    _POWER_AGENT_AVAILABLE = True
+    print("[NOVA] OK: System Power Agent loaded (Step 4 — Sub-Agent 5: Lock/Screenshot)")
+except Exception as _spe:
+    print(f"[NOVA] WARN: system_power_agent failed: {_spe}")
+    _POWER_AGENT_AVAILABLE = False
+    def get_system_power_agent(): return None
+
+# ── Step 5: Sub-Agent 6 — Vision Controller ───────────────────────
+try:
+    from modules.vision_agent import get_vision_agent
+    _VISION_AGENT_AVAILABLE = True
+    print("[NOVA] OK: Vision Agent loaded (Step 5 — Sub-Agent 6: Screen Analysis)")
+except Exception as _vga:
+    print(f"[NOVA] WARN: vision_agent failed: {_vga}")
+    _VISION_AGENT_AVAILABLE = False
+    def get_vision_agent(): return None
+
+# ── Step 5: Sub-Agent 7 — Persistent Memory Engine ───────────────
+try:
+    from modules.memory_agent import get_memory_agent
+    _MEM_AGENT_AVAILABLE = True
+    print("[NOVA] OK: Memory Agent loaded (Step 5 — Sub-Agent 7: Persistent Memory)")
+except Exception as _mga:
+    print(f"[NOVA] WARN: memory_agent failed: {_mga}")
+    _MEM_AGENT_AVAILABLE = False
+    def get_memory_agent(): return None
+
+# ── Nova Master Router — Agentic System v5.0 (Steps 1–5) ────────────
 try:
     from modules.nova_router import get_nova_router
     _NOVA_ROUTER_AVAILABLE = True
-    print("[NOVA] OK: Nova Master Router loaded (Step 1 — Agentic System)")
+    print("[NOVA] OK: Nova Master Router v5.0 loaded (Steps 1–5 — Agentic System)")
 except Exception as _nre:
     print(f"[NOVA] WARN: nova_router failed: {_nre}")
     _NOVA_ROUTER_AVAILABLE = False
@@ -1028,10 +1068,124 @@ def chat_endpoint(req: ChatRequest):
                     "route_info": route_result,
                 }
 
+            # ── Sub-Agent 3: Web task (search / currency, Step 3) ───
+            elif route_result["intent"] == "web_task":
+                speak_text = route_result["speak"]
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                web_result = route_result.get("result") or {}
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → web_task:{route_result['action']} "
+                    f"success={web_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result["action"],
+                        "target":  route_result.get("target", ""),
+                        "success": web_result.get("success", False),
+                        "message": "",
+                    }],
+                    "provider":   "nova_web_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Sub-Agent 4: WhatsApp task (Step 4) ──────────────────
+            elif route_result["intent"] == "whatsapp_task":
+                speak_text = route_result["speak"]
+                wa_result  = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → whatsapp_task:{route_result['action']} "
+                    f"success={wa_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result["action"],
+                        "target":  route_result.get("target", ""),
+                        "success": wa_result.get("success", False),
+                        "message": wa_result.get("data", {}).get("error", "") if not wa_result.get("success") else "",
+                    }],
+                    "provider":   "nova_comm_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Sub-Agent 5: System power task (Step 4) ───────────────
+            elif route_result["intent"] == "system_power_task":
+                speak_text   = route_result["speak"]
+                power_result = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → system_power_task:{route_result['action']} "
+                    f"success={power_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result["action"],
+                        "target":  route_result.get("target", ""),
+                        "success": power_result.get("success", False),
+                        "message": power_result.get("data", {}).get("path", ""),
+                    }],
+                    "provider":   "nova_power_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Sub-Agent 6: Vision task (Step 5) ─────────────────────
+            elif route_result["intent"] == "vision_task":
+                speak_text    = route_result["speak"]
+                vision_result = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → vision_task:{route_result['action']} "
+                    f"success={vision_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result["action"],
+                        "target":  route_result.get("target", ""),
+                        "success": vision_result.get("success", False),
+                        "message": vision_result.get("data", {}).get("explanation", "")[:120],
+                    }],
+                    "provider":   "nova_vision_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Sub-Agent 7: Memory task (Step 5) ─────────────────────
+            elif route_result["intent"] == "memory_task":
+                speak_text  = route_result["speak"]
+                mem_result  = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → memory_task:{route_result['action']} "
+                    f"success={mem_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result["action"],
+                        "target":  route_result.get("target", ""),
+                        "success": mem_result.get("success", True),
+                        "message": mem_result.get("data", {}).get("value", "")[:80],
+                    }],
+                    "provider":   "nova_memory_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
         except Exception as router_err:
             # Router failure is non-fatal — log and fall through to LLM
             logger.error(f"[ROUTER] Nova router error: {router_err}", exc_info=True)
-
     # ══════════════════════════════════════════════════════════════
     # STEP 2: General Chat — LLM Brain pipeline
     # ══════════════════════════════════════════════════════════════
@@ -1043,14 +1197,22 @@ def chat_endpoint(req: ChatRequest):
     )
 
     mem_block = get_user_memory().build_context_block()
-    full_prompt = system_prompt + "\n" + mem_block + _ACTION_PROMPT_SUPPLEMENT
+
+    # ── Step 5: Proactive memory recall — inject facts relevant to this message
+    _recall_ctx = ""
+    if _MEM_AGENT_AVAILABLE:
+        try:
+            _recall_ctx = get_memory_agent().build_context_for_prompt(req.message)
+        except Exception:
+            pass
+    full_prompt = system_prompt + "\n" + (_recall_ctx or mem_block) + _ACTION_PROMPT_SUPPLEMENT
 
     max_history = BRAIN_CONFIG.get("max_history", 6)
     history = memory.get_context_messages(req.session_id, max_history=max_history)
     history.append({"role": "user", "content": req.message})
     memory.add(req.session_id, "user", req.message)
 
-    # ── MASK REMOVED: real errors now surface to console + frontend ────
+    # -- MASK REMOVED: real errors now surface to console + frontend ----
     # brain.chat() exceptions are caught, logged with FULL traceback, and
     # returned as structured JSON { "error": "...", "error_type": "..." }.
     # No more generic Hinglish strings hiding the real problem.
@@ -1059,7 +1221,7 @@ def chat_endpoint(req: ChatRequest):
     except Exception as brain_err:
         logger.error(
             f"[BRAIN] brain.chat() FAILED: {type(brain_err).__name__}: {brain_err}",
-            exc_info=True  # ← full traceback printed to backend console
+            exc_info=True
         )
         return {
             "reply":      None,
@@ -1069,6 +1231,7 @@ def chat_endpoint(req: ChatRequest):
             "error":      str(brain_err),
             "error_type": type(brain_err).__name__,
         }
+
 
     if raw_reply is None:
         logger.error("[BRAIN] brain.chat() returned None — check provider config in nova.config.json")
@@ -1163,6 +1326,74 @@ async def chat_stream_endpoint(req: StreamChatRequest):
 
     async def event_generator():
         try:
+            # ══════════════════════════════════════════════════════════
+            # AGENTIC ROUTER INTERCEPTION (Step 1 + 2) — runs BEFORE LLM
+            # OS tasks (~50ms) and workspace tasks bypass the brain entirely.
+            # Hinglish speak text is emitted as a sentence SSE event.
+            # Mirrors /api/chat router so both endpoints behave identically
+            # regardless of which path the frontend voice system uses.
+            # ══════════════════════════════════════════════════════════
+            if _NOVA_ROUTER_AVAILABLE:
+                try:
+                    _stream_loop = asyncio.get_event_loop()
+                    _stream_router = get_nova_router()
+                    # Router may call Groq (network I/O) — run in thread pool
+                    _route_result = await _stream_loop.run_in_executor(
+                        None, lambda: _stream_router.route(req.message)
+                    )
+                    _intent = _route_result.get("intent", "chat")
+
+                    if _intent in ("os_task", "workspace_task", "web_task",
+                                   "whatsapp_task", "system_power_task",
+                                   "vision_task", "memory_task"):
+                        _speak_text = _route_result.get("speak") or "Ho gaya Boss!"
+                        memory.add(req.session_id, "assistant", _speak_text)
+
+                        # Build actions list for the frontend action badge
+                        if _intent == "workspace_task":
+                            _plan_result = _route_result.get("plan_result") or {}
+                            _ws_actions = [
+                                {
+                                    "type":    r.get("tool", "unknown"),
+                                    "target":  r.get("path", ""),
+                                    "success": r.get("success", False),
+                                    "message": r.get("message", ""),
+                                }
+                                for r in _plan_result.get("results", [])
+                            ]
+                        else:
+                            # os_task, web_task, whatsapp_task, system_power_task
+                            _task_res = _route_result.get("result") or {}
+                            _ws_actions = [{
+                                "type":    _route_result.get("action", _intent),
+                                "target":  _route_result.get("target", ""),
+                                "success": _task_res.get("success", False),
+                                "message": _task_res.get("message", ""),
+                            }]
+
+                        if _ws_actions:
+                            yield f"data: {json.dumps({'type': 'actions', 'actions': _ws_actions})}\n\n"
+
+                        # Emit Hinglish confirmation as a single sentence event —
+                        # the frontend voice.js picks this up and speaks it via ElevenLabs
+                        yield f"data: {json.dumps({'type': 'sentence', 'text': _speak_text, 'index': 0, 'total': 1})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'full_text': _speak_text, 'provider': 'nova_router'})}\n\n"
+
+                        logger.info(
+                            f"STREAM [{req.session_id}] routed → {_intent} "
+                            f"action={_route_result.get('action')} "
+                            f"success={_route_result.get('result', {}).get('success')}"
+                        )
+                        return  # ✔ Done — do NOT fall through to LLM brain
+
+                except Exception as _router_stream_err:
+                    # Router failure is non-fatal — log and fall through to LLM
+                    logger.error(
+                        f"[STREAM ROUTER] Nova router error: {_router_stream_err}",
+                        exc_info=True
+                    )
+                    # Falls through to brain.chat() below
+
             # ── Run blocking brain.chat() in thread pool (never block the event loop) ──
             loop = asyncio.get_event_loop()
             raw_reply = await loop.run_in_executor(

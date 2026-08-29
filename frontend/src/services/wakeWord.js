@@ -211,6 +211,47 @@ export function createWakeWordEngine({
     S.schedTimer = setTimeout(passive, delay);
   }
 
+  // ═══════════════════════════════════════════════════════════════
+  // WAKE CHIME — Sub-Agent 8 (Step 6)
+  // 2-note ascending chime via Web Audio API, ~5ms latency, zero deps
+  // ═══════════════════════════════════════════════════════════════
+  function playWakeChime() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const vol = ctx.createGain();
+      vol.connect(ctx.destination);
+      vol.gain.setValueAtTime(0, ctx.currentTime);
+
+      // Two-note ascending chime: 880Hz → 1100Hz
+      const notes = [
+        { freq: 880,  start: 0,    dur: 0.09 },
+        { freq: 1100, start: 0.08, dur: 0.12 },
+      ];
+
+      notes.forEach(({ freq, start, dur }) => {
+        const osc = ctx.createOscillator();
+        const g   = ctx.createGain();
+        osc.type      = 'sine';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+        // Attack
+        g.gain.setValueAtTime(0, ctx.currentTime + start);
+        g.gain.linearRampToValueAtTime(0.18, ctx.currentTime + start + 0.015);
+        // Decay
+        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + dur);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(ctx.currentTime + start);
+        osc.stop(ctx.currentTime + start + dur + 0.01);
+      });
+
+      // Close context after chime finishes
+      setTimeout(() => { try { ctx.close(); } catch { /* ignore */ } }, 400);
+    } catch (e) {
+      // Silent fail — chime is enhancement only
+      console.debug('[NOVA] Wake chime skipped:', e.message);
+    }
+  }
+
   // ── ACTIVATION — wake word detected ───────────────────────────
   function activate() {
     if (S.phase !== WAKE_PHASE.PASSIVE) return;
@@ -220,8 +261,10 @@ export function createWakeWordEngine({
 
     reset();
     phase(WAKE_PHASE.WAKING);
+    playWakeChime();   // SA-8 — 2-note chime: Nova is listening!
     onWake?.();
     armWatchdog(WAKING_FLASH_MS + 800);
+
 
     S.schedTimer = setTimeout(() => {
       if (S.phase === WAKE_PHASE.WAKING) listen();
