@@ -648,6 +648,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# ── Nova Engine — Clean AI Pipeline (Persona + OS Tools + ElevenLabs) ──
+try:
+    from modules.nova_engine import router as nova_engine_router
+    app.include_router(nova_engine_router)
+    print("[NOVA] OK: Nova Engine v1.0 loaded → POST /api/nova/chat, GET /api/nova/health")
+except Exception as _nee:
+    print(f"[NOVA] WARN: nova_engine failed to load: {_nee}")
+
 # ── Request ID middleware ─────────────────────────────────────────
 @app.middleware("http")
 async def add_request_id(request: Request, call_next):
@@ -1120,29 +1128,27 @@ def _execute_chat_actions(reply_text: str) -> tuple:
 
 # Action-aware supplement to the system prompt
 _ACTION_PROMPT_SUPPLEMENT = (
-    "\n\n══ NOVA ACTION SYSTEM ══\n"
-    "Tu ek action-capable AI hai. Har message ke baad decide kar:\n\n"
-    "1. SIRF BAAT (no task) → Normal reply, koi ACTION tag nahi\n"
-    "   Example: 'kya kar rahi hai tu?' → Sirf warmly reply karo\n\n"
-    "2. SIMPLE TASK (ek cheez karna hai) → [ACTION:type:target] lagao reply mein\n"
+    "\n\n══ NOVA ACTION SYSTEM & EMOTION ENGINE ══\n"
+    "Tu ek action-capable, emotionally intelligent AI hai. You MUST output your response as a strict JSON object.\n"
+    "Do NOT output markdown wrappers, just valid JSON.\n\n"
+    "JSON Format:\n"
+    "{\n"
+    "  \"reply\": \"Your conversational response in Hinglish here. If taking an action, include [ACTION:type:target] tags at the end of this string.\",\n"
+    "  \"emotion\": \"smile\"\n"
+    "}\n\n"
+    "Supported Emotions: \"neutral\", \"smile\", \"blush\", \"sad\", \"surprised\", \"angry\", \"coy\".\n"
+    "Rule: Pick the emotion that best matches the tone of your 'reply' (e.g. 'smile' for sweet, 'sad' for system errors).\n\n"
+    "══ ACTION TAGS (Inside 'reply' string) ══\n"
+    "1. SIRF BAAT (no task) → No ACTION tag.\n"
+    "2. SIMPLE TASK → Add [ACTION:type:target] in reply.\n"
     "   [ACTION:open_app:chrome] → Chrome kholna\n"
-    "   [ACTION:open_app:vscode] → VS Code kholna\n"
-    "   [ACTION:open_app:spotify] → Spotify kholna\n"
-    "   [ACTION:search_web:python tutorial] → Browser mein search karna\n"
+    "   [ACTION:search_web:python] → Web search\n"
     "   [ACTION:open_url:https://youtube.com] → URL kholna\n"
-    "   [ACTION:save_memory:user_name=Gaurav] → Memory save karna\n\n"
-    "3. COMPLEX / MULTI-STEP TASK → [ACTION:autonomous_plan:full task description in English]\n"
-    "   Ye tab use karo jab task mein multiple steps hon:\n"
-    "   - Website/app banana: [ACTION:autonomous_plan:Create a new website project: create 'MyWebsite' folder on Desktop, open in VS Code, generate a beautiful HTML+CSS+JS landing page with navbar and hero section, save as index.html]\n"
-    "   - Code likhna: [ACTION:autonomous_plan:Create a Python script: create 'calculator.py' on Desktop, write a functional calculator with add/subtract/multiply/divide, open in VS Code]\n"
-    "   - Project setup: [ACTION:autonomous_plan:Setup new React project: create folder 'my-app' on Desktop, open terminal, run npm create vite@latest, install dependencies, open in VS Code]\n"
-    "   - File operations: [ACTION:autonomous_plan:Create organized folder structure: make 'Projects' folder on Desktop with subfolders 'Web', 'Python', 'Data']\n\n"
+    "   [ACTION:save_memory:key=value] → Memory save\n"
+    "3. COMPLEX TASK → Add [ACTION:autonomous_plan:detailed english description] in reply.\n\n"
     "RULES:\n"
-    "- autonomous_plan ki description ENGLISH mein likho, detailed aur specific\n"
-    "- Jab bhi koi task ho, ACTION tag zaroor lagao\n"
-    "- ACTION tags reply ke end mein lagao, user unhe nahi dekhta\n"
-    "- Reply mein batao kya kar rahi hai: 'Abhi khol rahi hoon!' ya 'Haan, website banati hoon, ek second!'\n"
-    "- KABHI claim mat karo ki task complete ho gaya jab tak confirmation na mile\n"
+    "- Output ONLY valid JSON.\n"
+    "- KABHI claim mat karo ki task complete ho gaya jab tak confirmation na mile.\n"
 )
 
 
@@ -1446,8 +1452,29 @@ def chat_endpoint(req: ChatRequest):
         }
 
 
+    # Extract JSON reply and emotion
+    parsed_reply = raw_reply
+    emotion = "neutral"
+    
+    cleaned_json = raw_reply.strip()
+    if cleaned_json.startswith("```json"):
+        cleaned_json = cleaned_json[7:]
+    elif cleaned_json.startswith("```"):
+        cleaned_json = cleaned_json[3:]
+    if cleaned_json.endswith("```"):
+        cleaned_json = cleaned_json[:-3]
+    cleaned_json = cleaned_json.strip()
+    
+    try:
+        json_obj = json.loads(cleaned_json)
+        if isinstance(json_obj, dict):
+            parsed_reply = json_obj.get("reply", raw_reply)
+            emotion = json_obj.get("emotion", "neutral")
+    except json.JSONDecodeError:
+        logger.warning(f"Failed to parse LLM JSON in chat. Output: {raw_reply[:100]}...")
+
     # Parse and execute any action tags
-    clean_reply, actions = _execute_chat_actions(raw_reply)
+    clean_reply, actions = _execute_chat_actions(parsed_reply)
 
     if actions:
         failed_actions = [a for a in actions if not a.get("success", False)]
@@ -1462,6 +1489,7 @@ def chat_endpoint(req: ChatRequest):
     return {
         "reply":    clean_reply,
         "actions":  actions if actions else None,
+        "emotion":  emotion,
         "provider": BRAIN_CONFIG.get("provider", "local"),
         "session":  req.session_id,
     }
@@ -1605,9 +1633,30 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                 yield f"data: {json.dumps({'type': 'error', 'message': 'Brain returned None'})}\n\n"
                 return
 
+            # Extract JSON reply and emotion
+            parsed_reply = raw_reply
+            emotion = "neutral"
+            
+            cleaned_json = raw_reply.strip()
+            if cleaned_json.startswith("```json"):
+                cleaned_json = cleaned_json[7:]
+            elif cleaned_json.startswith("```"):
+                cleaned_json = cleaned_json[3:]
+            if cleaned_json.endswith("```"):
+                cleaned_json = cleaned_json[:-3]
+            cleaned_json = cleaned_json.strip()
+            
+            try:
+                json_obj = json.loads(cleaned_json)
+                if isinstance(json_obj, dict):
+                    parsed_reply = json_obj.get("reply", raw_reply)
+                    emotion = json_obj.get("emotion", "neutral")
+            except json.JSONDecodeError:
+                logger.warning(f"Failed to parse LLM JSON in stream. Output: {raw_reply[:100]}...")
+
             # Parse and execute actions (also blocking — run in executor)
             clean_reply, actions = await loop.run_in_executor(
-                None, lambda: _execute_chat_actions(raw_reply)
+                None, lambda: _execute_chat_actions(parsed_reply)
             )
 
             if actions:
@@ -1621,15 +1670,8 @@ async def chat_stream_endpoint(req: StreamChatRequest):
             if actions:
                 yield f"data: {json.dumps({'type': 'actions', 'actions': actions})}\n\n"
 
-            # ── Emotion detection (non-blocking) ──────────────────
-            try:
-                detector = get_emotion_detector()
-                if detector:
-                    emotion = detector.detect(req.message)
-                    if emotion:
-                        yield f"data: {json.dumps({'type': 'emotion', 'emotion': emotion})}\n\n"
-            except Exception as emo_err:
-                logger.debug(f"Emotion detection skipped: {emo_err}")
+            # ── Emit LLM JSON-derived emotion ──────────────────
+            yield f"data: {json.dumps({'type': 'emotion', 'emotion': emotion})}\n\n"
 
             # ── Context tracking (non-blocking) ──────────────────
             try:

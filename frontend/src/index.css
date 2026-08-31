@@ -675,3 +675,43 @@ body {
   box-shadow: 0 0 50px rgba(139, 92, 246, 0.1), 0 0 100px rgba(139, 92, 246, 0.04) !important;
   border-color: rgba(139, 92, 246, 0.35) !important;
 }
+
+/* Cinematic Subtitles */
+.cinematic-subtitles {
+  position: absolute;
+  bottom: 8%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 80%;
+  max-width: 800px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 50;
+  
+  /* High-end anime aesthetic */
+  color: #ffffff;
+  font-family: var(--font-body);
+  font-size: clamp(1.2rem, 3vw, 1.8rem);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  
+  /* Outline and shadow for readability over any background */
+  text-shadow: 
+    0px 0px 4px rgba(0, 0, 0, 1),
+    0px 0px 8px rgba(0, 0, 0, 0.8),
+    0px 4px 12px rgba(0, 0, 0, 0.6);
+  
+  /* Gradient background plate */
+  background: radial-gradient(ellipse at center, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0) 70%);
+  padding: 20px 40px;
+  border-radius: 100px;
+  
+  /* Animation */
+  opacity: 0;
+  transition: opacity 0.5s ease-in-out;
+}
+
+.cinematic-subtitles.visible {
+  opacity: 1;
+}

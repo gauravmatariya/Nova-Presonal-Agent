@@ -104,6 +104,13 @@
     "source": "migrated",
     "updated_at": "2026-05-02T19:02:41.547978+00:00"
   },
+  "mood_today": {
+    "key": "mood_today",
+    "value": "extremely happy and excited",
+    "data_type": "general",
+    "source": "ai",
+    "updated_at": "2026-08-29T12:55:52.382739+00:00"
+  },
   "name": {
     "key": "name",
     "value": "Gaurav Patel",

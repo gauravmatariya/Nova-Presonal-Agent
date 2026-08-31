@@ -5,7 +5,8 @@ import { askBrain, askBrainStream, abortBrainRequest, clearMemory, getSmartGreet
 import { useBackendStatus, STATUS, markBackendOnline } from './services/status.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
 import { getNovaTTS } from './services/voice.js';
-import NovaLive2D from './components/NovaLive2D.jsx';
+import Nova3D from './components/Nova3D.jsx';
+import VRMDebug from './components/VRMDebug.jsx';
 import NovaCore from './components/NovaCore.jsx';
 import NovaActivityFeed from './components/NovaActivityFeed.jsx';
 
@@ -35,14 +36,13 @@ const MODULES = [
 ];
 
 
-/* Background */
+/* Background — gradient overlays only, no solid fill so VRM canvas shows through */
 function Bg({ state }) {
   const isSpeaking = state === 'speaking';
   return (
-    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden', background: '#020510' }}>
-      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 60% 80% at 50% 50%, rgba(26,108,255,0.05), transparent 70%)', transition: 'all 2s ease', opacity: isSpeaking ? 0.8 : 0.5 }} />
-      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(circle at 50% 100%, rgba(139,92,246,0.1), transparent 60%)' }} />
-      {/* Subtle floating particles are disabled for cleaner Live2D focus */}
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden', zIndex: 6 }}>
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 60% 80% at 50% 50%, rgba(26,108,255,0.04), transparent 70%)', transition: 'all 2s ease', opacity: isSpeaking ? 0.8 : 0.5 }} />
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(circle at 50% 100%, rgba(139,92,246,0.08), transparent 60%)' }} />
     </div>
   );
 }
@@ -619,6 +619,11 @@ export default function App() {
   const [greeting, setGreeting] = useState(() => localGreetings[Math.floor(Math.random() * localGreetings.length)]);
   const [audioAmplitude, setAudioAmplitude] = useState(0);
   const [suggestion, setSuggestion] = useState(null); // proactive suggestion from AI
+  
+  // Cinematic Subtitles & Emotion State
+  const [currentEmotion, setCurrentEmotion] = useState('neutral');
+  const [currentSubtitle, setCurrentSubtitle] = useState('');
+  const subtitleTimeoutRef = useRef(null);
 
   // ── Fetch smart greeting from backend on mount ─────────────────
   useEffect(() => {
@@ -669,14 +674,22 @@ export default function App() {
     tts.speak(speakText, {
       onStart:     () => { 
         console.log('[NOVA] TTS playback started');
+        if (subtitleTimeoutRef.current) clearTimeout(subtitleTimeoutRef.current);
       },
       onEnd:       () => { 
         console.log('[NOVA] TTS playback ended');
         setIsSpeaking(false); 
         setAudioAmplitude(0); 
         engineRef.current?.notifySpeakingDone?.();
+        
+        // Hide subtitle and reset emotion 3 seconds after speaking stops
+        if (subtitleTimeoutRef.current) clearTimeout(subtitleTimeoutRef.current);
+        subtitleTimeoutRef.current = setTimeout(() => {
+          setCurrentSubtitle('');
+          setCurrentEmotion('neutral');
+        }, 3000);
       },
-      onAmplitude: (v)  => setAudioAmplitude(v),
+      onAmplitude: (v)  => { setAudioAmplitude(v); window.__novaMouth = Math.min(1, v * 2); },
     });
   }
 
@@ -690,6 +703,9 @@ export default function App() {
     // 3. Reset UI state
     setIsSpeaking(false);
     setAudioAmplitude(0);
+    if (subtitleTimeoutRef.current) clearTimeout(subtitleTimeoutRef.current);
+    setCurrentSubtitle('');
+    setCurrentEmotion('neutral');
   }
 
   // ── processCommand: streaming-first with interrupt support ────
@@ -736,6 +752,7 @@ export default function App() {
       const streamSuccess = await askBrainStream(t, {
         onSentence: (text, index, total) => {
           fullReply += (index > 0 ? ' ' : '') + text;
+          setCurrentSubtitle(fullReply);
 
           if (!firstSentenceReceived) {
             firstSentenceReceived = true;
@@ -758,6 +775,7 @@ export default function App() {
 
         onEmotion: (emotion) => {
           emotionData = emotion;
+          setCurrentEmotion(emotion || 'neutral');
         },
 
         onContext: (context) => {
@@ -827,6 +845,8 @@ export default function App() {
       if (brainReply) {
         setTyping(false);
         const emotionData = getLastEmotion();
+        setCurrentSubtitle(brainReply);
+        if (emotionData) setCurrentEmotion(emotionData);
         setMsgs(p => [...p, { id: msgId + 2, role: 'nova', text: brainReply, time: ts(), emotion: emotionData }]);
         setLog(p  => [...p, { id: msgId + 3, icon: '🤖', text: 'Reply', time: ts(), type: 'ok' }]);
         speak(brainReply);
@@ -1069,7 +1089,13 @@ export default function App() {
   else if (typing) orbState = 'thinking';
 
   return (
-    <div style={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--bg-void)', overflow: 'hidden' }}>
+    <div style={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', background: 'transparent', overflow: 'hidden' }}>
+
+      {/* ── LAYER 1: 3D VRM Canvas (fixed, full-screen, under all UI) ── */}
+      <div style={{ position: 'fixed', inset: 0, zIndex: 5, pointerEvents: 'none' }}>
+        <VRMDebug />
+      </div>
+
       <Bg state={orbState} />
 
       {/* Top bar */}
@@ -1215,9 +1241,11 @@ export default function App() {
             <p style={{ color: 'var(--text-secondary)', fontSize: 13, fontWeight: 400 }}>{greeting}</p>
           </div>
 
-          {/* Living AI Core */}
-          <div className="anim-fade-up" style={{ animationDelay: '0.2s', opacity: 0, flexShrink: 0, width: '100%', height: '100%' }}>
-            <NovaLive2D audioAmplitude={audioAmplitude} />
+          {/* (3D Avatar is rendered as a full-screen fixed layer below) */}
+
+          {/* Cinematic Subtitles */}
+          <div className={`cinematic-subtitles ${currentSubtitle ? 'visible' : ''}`}>
+            {currentSubtitle}
           </div>
 
         </section>
