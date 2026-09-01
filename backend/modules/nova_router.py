@@ -485,14 +485,64 @@ class NovaOSController:
             return {"success": False, "url": url, "message": str(e)}
 
     def open_app(self, app_name: str) -> dict:
+        """Open a desktop application by name, with self-contained fallback logic."""
+        import os as _os, subprocess as _sp, shutil as _sh
+
+        _WIN_APPS = {
+            "chrome": "chrome", "google chrome": "chrome",
+            "edge": "msedge", "microsoft edge": "msedge",
+            "firefox": "firefox", "brave": "brave",
+            "opera": "opera", "vivaldi": "vivaldi",
+            "terminal": "wt", "windows terminal": "wt",
+            "cmd": "cmd", "command prompt": "cmd",
+            "powershell": "powershell",
+            "vscode": "code", "code": "code", "vs code": "code",
+            "visual studio code": "code",
+            "cursor": "cursor", "sublime": "subl",
+            "notepad": "notepad", "notepad++": "notepad++",
+            "explorer": "explorer", "file explorer": "explorer",
+            "settings": "ms-settings:", "task manager": "taskmgr",
+            "calculator": "calc", "calc": "calc", "paint": "mspaint",
+            "snipping tool": "snippingtool",
+            "word": "winword", "excel": "excel",
+            "powerpoint": "powerpnt", "outlook": "outlook",
+            "teams": "ms-teams:", "onenote": "onenote",
+            "zoom": "zoom", "discord": "discord", "slack": "slack",
+            "telegram": "telegram", "spotify": "spotify", "vlc": "vlc",
+            "steam": "steam", "figma": "figma",
+            "notion": "notion", "obsidian": "obsidian",
+            "postman": "postman",
+            "photos": "ms-photos:", "camera": "microsoft.windows.camera:",
+            "sticky notes": "ms-stickynotes:",
+            "clock": "ms-clock:", "alarm": "ms-clock:",
+        }
+
+        key = app_name.strip().lower()
+        exe = _WIN_APPS.get(key, key)
+
         try:
-            from main import launch_app
-            result = launch_app(app_name)
-            logger.info(f"[OS_CTRL] open_app '{app_name}' → {result}")
-            return result
-        except Exception as e:
-            logger.error(f"[OS_CTRL] open_app failed: {e}", exc_info=True)
-            return {"success": False, "app": app_name, "message": str(e)}
+            if exe.startswith("ms-"):
+                _os.startfile(exe)
+            else:
+                _sp.Popen(
+                    ["cmd", "/c", "start", "", exe],
+                    creationflags=_sp.CREATE_NEW_PROCESS_GROUP,
+                    close_fds=True,
+                )
+            logger.info(f"[OS_CTRL] ✅ open_app '{app_name}' → {exe}")
+            return {"success": True, "app": app_name, "message": f"Opened {app_name}"}
+        except Exception as first_err:
+            # Fallback: try main.launch_app (only available when running as FastAPI server)
+            try:
+                from main import launch_app
+                result = launch_app(app_name)
+                logger.info(f"[OS_CTRL] open_app via main.launch_app '{app_name}' → {result}")
+                return result
+            except Exception:
+                pass
+            logger.error(f"[OS_CTRL] open_app failed: {first_err}")
+            return {"success": False, "app": app_name, "message": str(first_err)}
+
 
 
 _os_controller: Optional[NovaOSController] = None
@@ -670,6 +720,45 @@ class NovaRouter:
         return {
             "intent": "os_task", "action": "open_website",
             "target": url, "site_name": site_name,
+            "confirmation": confirmation, "result": result,
+            "speak": speak, "plan": None, "plan_result": None,
+        }
+
+    # ── OS TASK HANDLER: app open ─────────────────────────────────
+    # Known app names — match against ActionEngine WIN_APPS keys
+    _APP_NAMES = [
+        "chrome", "google chrome", "edge", "microsoft edge", "firefox", "brave",
+        "opera", "vivaldi", "terminal", "windows terminal", "cmd", "command prompt",
+        "powershell", "vscode", "vs code", "visual studio code", "code", "cursor",
+        "sublime", "notepad", "notepad++", "explorer", "file explorer", "settings",
+        "task manager", "calculator", "calc", "paint", "snipping tool",
+        "word", "excel", "powerpoint", "outlook", "teams", "onenote",
+        "zoom", "discord", "slack", "telegram", "spotify",
+        "vlc", "steam", "figma", "notion", "obsidian", "postman",
+        "photos", "camera", "sticky notes", "clock", "alarm",
+    ]
+
+    def _detect_app(self, message: str) -> Optional[str]:
+        """Return the longest matching app name from the message, or None."""
+        msg_l = message.lower()
+        for app in sorted(self._APP_NAMES, key=len, reverse=True):
+            if app in msg_l:
+                return app
+        return None
+
+    def _handle_open_app(self, app_name: str, original_msg: str) -> dict:
+        """Route an app-open command through NovaOSController.open_app()."""
+        confirmation = f"Boss, {app_name.title()} open kar rahi hoon!"
+        result = self._ctrl.open_app(app_name)
+        speak = (
+            f"Ho gaya Boss! {app_name.title()} open kar diya. 🚀"
+            if result.get("success")
+            else f"Boss, {app_name.title()} open nahi ho paya: {result.get('message', 'unknown error')}"
+        )
+        logger.info(f"[ROUTER] os_task:open_app → {app_name} | success={result.get('success')}")
+        return {
+            "intent": "os_task", "action": "open_app",
+            "target": app_name, "site_name": app_name.title(),
             "confirmation": confirmation, "result": result,
             "speak": speak, "plan": None, "plan_result": None,
         }
