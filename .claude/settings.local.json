@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dir H:\\\\Nova Presonal Agent *)",
+      "Bash(dir H:\\\\Nova Presonal Agent\\\\backend *)",
+      "Bash(dir H:\\\\Nova Presonal Agent\\\\frontend *)",
+      "Bash(venv\\\\Scripts\\\\python --version)"
+    ]
+  }
+}

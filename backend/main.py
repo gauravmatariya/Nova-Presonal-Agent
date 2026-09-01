@@ -1775,8 +1775,8 @@ async def tts_endpoint(req: TTSRequest):
             #     These are hardcoded and IGNORE nova.config.json.
             #     Changing config will have NO effect on the voice.
             # ════════════════════════════════════════════════════════
-            _LOCKED_API_KEY       = "sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12"
-            _LOCKED_VOICE_ID      = "1OdiWcH5rqjTEaU7fGu0"
+            _LOCKED_API_KEY       = "sk_f33ac017c454829365ade72013a1f1b7d1adf315ff256fee"
+            _LOCKED_VOICE_ID      = "y42FdFIOJIsfHvVnCQQY"
             _LOCKED_MODEL_ID      = "eleven_multilingual_v2"
             _LOCKED_STABILITY     = 0.40
             _LOCKED_SIMILARITY    = 0.85

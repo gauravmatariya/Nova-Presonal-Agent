@@ -197,7 +197,9 @@ WEBSITE_MAP: dict = {
 
 # Website/app open patterns
 _OPEN_PATTERNS = re.compile(
-    r"\b(open|kholo|kholdo|launch|start|chalu|chalao|dekho|jao|show me|dikhao)\b",
+    r"\b(open|kholo|kholdo|launch|start|chalu|chalao|dekho|jao|show me|dikhao|"
+    r"chala|chalana|chalado|chala\s+do|band\s+mat|laga|lagao|laga\s+do|dikha|dikhao|"
+    r"visit|go\s+to|navigate|load|browse|jaao|jao\s+par)\b",
     re.IGNORECASE,
 )
 
@@ -585,10 +587,30 @@ class NovaRouter:
         if url_match and _OPEN_PATTERNS.search(msg):
             return self._handle_open_website(url_match.group(0), msg)
 
+        # ── Priority 1b: Direct URL with no open verb (e.g. "youtube.com") ─
+        if url_match and not _OPEN_PATTERNS.search(msg):
+            return self._handle_open_website(url_match.group(0), msg)
+
         # ── Priority 2: Known site name + open-intent ─────────────
         site_key = self._detect_site(msg)
         if site_key and _OPEN_PATTERNS.search(msg):
             return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
+
+        # ── Priority 2b: Known site name alone (verb-less command) ─
+        # e.g. user just says "YouTube" or "boss YouTube khol" (khol not in old list)
+        if site_key:
+            # Only route here if no other workspace/memory intent is stronger
+            msg_words = msg.lower().split()
+            # If message is short (<=5 words) and contains a site key → treat as open
+            if len(msg_words) <= 6:
+                return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
+
+        # ── Priority 2c: Known app name + open-intent (app control) ─
+        # e.g. "open chrome", "notepad kholo", "vlc chala"
+        if _OPEN_PATTERNS.search(msg):
+            app_key = self._detect_app(msg)
+            if app_key:
+                return self._handle_open_app(app_key, msg)
 
         # ── Priority 3: Workspace task (Step 2 — Sub-Agent 2) ─────
         if _WORKSPACE_PATTERNS.search(msg):

@@ -27,8 +27,8 @@ logger = logging.getLogger("nova.voice_test")
 # LOCKED CREDENTIALS — DO NOT CHANGE
 # ══════════════════════════════════════════════════════════════════
 
-API_KEY  = "sk_9d3355619857b2338c477c869b2f8890bfe930e74e733f12"
-VOICE_ID = "1OdiWcH5rqjTEaU7fGu0"
+API_KEY  = "sk_f33ac017c454829365ade72013a1f1b7d1adf315ff256fee"
+VOICE_ID = "y42FdFIOJIsfHvVnCQQY"
 MODEL_ID = "eleven_multilingual_v2"
 
 # Exact VoiceSettings to match your cloned voice preview
