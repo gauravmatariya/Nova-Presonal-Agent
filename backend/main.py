@@ -276,6 +276,16 @@ except Exception as _nre:
     _NOVA_ROUTER_AVAILABLE = False
     def get_nova_router(): return None
 
+# -- Nova Orchestrator -- Autonomous multi-step task engine ---------------
+try:
+    from modules.nova_orchestrator import get_orchestrator
+    _ORCHESTRATOR_AVAILABLE = True
+    print("[NOVA] OK: Nova Orchestrator v1.0 loaded (autonomous multi-step execution)")
+except Exception as _ore:
+    print(f"[NOVA] WARN: nova_orchestrator failed: {_ore}")
+    _ORCHESTRATOR_AVAILABLE = False
+    def get_orchestrator(): return None
+
 # ════════════════════════════════════════════════════════════════
 # LOGGING — structured JSON
 # ════════════════════════════════════════════════════════════════
@@ -1572,10 +1582,84 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                     )
                     _intent = _route_result.get("intent", "chat")
 
+                    # ═══════════════════════════════════════════════════════
+                    # MULTI-STEP ORCHESTRATION — autonomous multi-task goal
+                    # ═══════════════════════════════════════════════════════
+                    if _intent == "multi_step" and _ORCHESTRATOR_AVAILABLE:
+                        orch = get_orchestrator()
+                        goal = _route_result.get("goal", req.message)
+                        logger.info(f"STREAM [{req.session_id}] → orchestrator goal='{goal[:60]}'")
+
+                        all_speaks = []
+                        all_actions = []
+
+                        # execute_goal() is a synchronous generator — run in executor
+                        # to avoid blocking the async event loop, yielding each event
+                        import queue as _queue
+                        _event_queue = _queue.Queue()
+
+                        def _run_orchestrator():
+                            try:
+                                for event in orch.execute_goal(goal, session_id=req.session_id):
+                                    _event_queue.put(event)
+                            except Exception as _oe:
+                                _event_queue.put({"type": "error", "error": str(_oe)})
+                            finally:
+                                _event_queue.put(None)  # sentinel
+
+                        import threading as _threading
+                        _orch_thread = _threading.Thread(target=_run_orchestrator, daemon=True)
+                        _orch_thread.start()
+
+                        # Stream events as they arrive from the orchestrator thread
+                        while True:
+                            try:
+                                event = await _stream_loop.run_in_executor(
+                                    None, lambda: _event_queue.get(timeout=120)
+                                )
+                            except Exception:
+                                break  # timeout or queue error
+
+                            if event is None:
+                                break  # sentinel — orchestrator finished
+
+                            etype = event.get("type")
+                            if etype == "sentence":
+                                text = event.get("text", "")
+                                if text:
+                                    all_speaks.append(text)
+                                    yield f"data: {json.dumps({'type': 'sentence', 'text': text, 'index': len(all_speaks)-1, 'total': -1})}\n\n"
+                            elif etype == "action":
+                                action_data = event.get("action", {})
+                                all_actions.append(action_data)
+                                yield f"data: {json.dumps({'type': 'actions', 'actions': [action_data]})}\n\n"
+                            elif etype == "needs_user":
+                                yield f"data: {json.dumps({'type': 'needs_user', 'task': event.get('task'), 'error': event.get('error')})}\n\n"
+                            elif etype == "error":
+                                yield f"data: {json.dumps({'type': 'error', 'error': event.get('error')})}\n\n"
+                            elif etype == "done":
+                                summary = event.get("summary", {})
+                                logger.info(f"STREAM [{req.session_id}] orchestrator done: {summary}")
+                                # Save final speak to memory
+                                final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss!"
+                                memory.add(req.session_id, "assistant", final_speak)
+                                yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_orchestrator', 'summary': summary})}\n\n"
+                                return
+
+                        # If we exit the loop without a done event, emit done anyway
+                        final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss!"
+                        memory.add(req.session_id, "assistant", final_speak)
+                        yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_orchestrator'})}\n\n"
+                        return
+
+                    # ═══════════════════════════════════════════════════════
+                    # EXISTING SINGLE-ACTION ROUTES (unchanged fast path)
+                    # ═══════════════════════════════════════════════════════
                     if _intent in ("os_task", "workspace_task", "web_task",
                                    "whatsapp_task", "system_power_task",
                                    "vision_task", "memory_task",
                                    "code_task", "network_task"):
+
                         _speak_text = _route_result.get("speak") or "Ho gaya Boss!"
                         memory.add(req.session_id, "assistant", _speak_text)
 

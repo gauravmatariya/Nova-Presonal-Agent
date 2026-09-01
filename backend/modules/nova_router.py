@@ -425,6 +425,53 @@ _WEB_SEARCH_PATTERNS = re.compile(
 
 
 # ══════════════════════════════════════════════════════════════════
+# MULTI-STEP / COMPOUND INTENT DETECTOR
+# ══════════════════════════════════════════════════════════════════
+
+# Action verb groups — presence of 2+ from DIFFERENT groups = compound request
+_STEP_VERBS_FILE   = re.compile(r"\b(create|make|bana[o]?|likhna|likh|folder|directory|mkdir|write|file)\b", re.IGNORECASE)
+_STEP_VERBS_EDITOR = re.compile(r"\b(vscode|vs\s*code|open\s+in|kholo|khol\s+do|editor)\b", re.IGNORECASE)
+_STEP_VERBS_RUN    = re.compile(r"\b(run|chala[o]?|execute|chalao|npm\s+start|python|node|pip\s+install|install\s+karo)\b", re.IGNORECASE)
+_STEP_VERBS_WEB    = re.compile(r"\b(open\s+(?:youtube|google|github|instagram|twitter|facebook|netflix|gmail|whatsapp|spotify)|teen\s+tabs|multiple\s+tabs|alag\s+tabs)\b", re.IGNORECASE)
+_STEP_VERBS_MOVE   = re.compile(r"\b(move|shift|copy|paste|transfer)\b", re.IGNORECASE)
+
+# Connectors that join sequential steps in natural language
+_STEP_CONNECTORS = re.compile(
+    r"\b(aur|or|phir|then|uske\s+baad|its\s+baad|after\s+that|and\s+then|\baur\s+usmein|usmein\s+bhi)\b",
+    re.IGNORECASE,
+)
+
+# Hard minimum: a compound must have at least 2 of these 3 signals
+def _is_multi_step(msg: str) -> bool:
+    """
+    Returns True when the message contains a compound multi-step request
+    spanning at least two different action domains.
+    Single-action requests return False so they continue to use the fast path.
+    """
+    msg_lower = msg.lower()
+    # Signal 1: explicit step connectors
+    has_connector = bool(_STEP_CONNECTORS.search(msg_lower))
+    # Signal 2: multiple distinct action verb groups matched
+    groups_matched = sum([
+        bool(_STEP_VERBS_FILE.search(msg_lower)),
+        bool(_STEP_VERBS_EDITOR.search(msg_lower)),
+        bool(_STEP_VERBS_RUN.search(msg_lower)),
+        bool(_STEP_VERBS_WEB.search(msg_lower)),
+        bool(_STEP_VERBS_MOVE.search(msg_lower)),
+    ])
+    multi_verb = groups_matched >= 2
+    # Signal 3: multiple distinct websites listed together
+    known_sites = ["youtube", "google", "github", "instagram", "twitter",
+                   "facebook", "netflix", "gmail", "linkedin", "reddit",
+                   "spotify", "amazon", "flipkart", "stackoverflow", "whatsapp"]
+    sites_mentioned = sum(1 for s in known_sites if s in msg_lower)
+    multi_site = sites_mentioned >= 2
+
+    # Compound if: (connector AND verb diversity) OR (2+ websites) OR (3+ verb groups)
+    return (has_connector and multi_verb) or multi_site or (groups_matched >= 3)
+
+
+# ══════════════════════════════════════════════════════════════════
 # SUB-AGENT 1 — OS CONTROLLER
 # ══════════════════════════════════════════════════════════════════
 
@@ -432,14 +479,26 @@ class NovaOSController:
     """Sub-Agent 1: handles browser/app open tasks using stdlib only."""
 
     def open_website(self, url: str) -> dict:
+        """
+        Open URL in a NEW Chrome tab and bring Chrome to foreground.
+
+        Execution trace:
+          [CHROME_COMMAND] → detect Chrome exe
+          [CDP_ATTEMPT]    → try CDP path (verified tab creation)
+          [CREATE_TAB]     → subprocess with --new-tab flag
+          [FOCUS_WINDOW]   → bring Chrome to foreground via ctypes
+          [CHROME_RESULT]  → success/failure with reason
+        """
         if not url:
             return {"success": False, "url": url, "message": "No URL provided"}
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
 
-        import os, shutil, subprocess
+        import os, shutil, subprocess, time
 
-        # Candidates for Google Chrome executable on Windows
+        logger.info(f"[CHROME_COMMAND] open_website → {url}")
+
+        # ── Detect Chrome executable ──────────────────────────────────
         candidates = [
             os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
             os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
@@ -447,42 +506,140 @@ class NovaOSController:
             shutil.which("chrome"),
             shutil.which("google-chrome"),
         ]
+        chrome_exe = None
+        for c in candidates:
+            if c and os.path.exists(c):
+                chrome_exe = c
+                break
+        logger.info(f"[CHROME_EXECUTOR] exe={chrome_exe or 'NOT FOUND'}")
 
-        for exe in candidates:
-            if exe and os.path.exists(exe):
-                try:
-                    subprocess.Popen([exe, url])
-                    logger.info(f"[OS_CTRL] ✅ Opened in Chrome: {url}")
-                    return {"success": True, "url": url, "message": ""}
-                except Exception as e:
-                    logger.warning(f"[OS_CTRL] Direct Chrome launch failed ({exe}): {e}")
+        # ── Helper: bring Chrome window to foreground ─────────────────
+        def _focus_chrome():
+            """Use ctypes to find and foreground the Chrome window."""
+            logger.info("[FOCUS_WINDOW] attempting to bring Chrome to foreground...")
+            # Strategy 1: ctypes FindWindowEx
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                # Find Chrome main window
+                hwnd = user32.FindWindowW("Chrome_WidgetWin_1", None)
+                if hwnd:
+                    # Restore if minimized, then set foreground
+                    SW_RESTORE = 9
+                    user32.ShowWindow(hwnd, SW_RESTORE)
+                    user32.SetForegroundWindow(hwnd)
+                    logger.info(f"[FOCUS_WINDOW] ✅ Chrome brought to foreground (hwnd={hwnd})")
+                    return True
+            except Exception as e:
+                logger.warning(f"[FOCUS_WINDOW] ctypes focus failed: {e}")
 
-        # Fallback 1: start chrome <url> via Windows shell
+            # Strategy 2: pygetwindow
+            try:
+                import pygetwindow as gw
+                wins = gw.getWindowsWithTitle("Chrome") or gw.getWindowsWithTitle("Google Chrome")
+                if wins:
+                    w = wins[0]
+                    if w.isMinimized:
+                        w.restore()
+                    w.activate()
+                    logger.info("[FOCUS_WINDOW] ✅ Chrome focused via pygetwindow")
+                    return True
+            except Exception as e:
+                logger.debug(f"[FOCUS_WINDOW] pygetwindow unavailable: {e}")
+
+            logger.warning("[FOCUS_WINDOW] could not bring Chrome to foreground — tab still created")
+            return False
+
+        # ── Path 1: CDP-verified tab creation (when Chrome is debug-port ready) ──
         try:
-            subprocess.Popen(f'start chrome "{url}"', shell=True)
-            logger.info(f"[OS_CTRL] ✅ Opened via start chrome: {url}")
-            return {"success": True, "url": url, "message": ""}
-        except Exception as e:
-            logger.warning(f"[OS_CTRL] start chrome failed: {e}")
+            import urllib.request
+            with urllib.request.urlopen("http://localhost:9222/json/version", timeout=1) as r:
+                cdp_available = r.status == 200
+        except Exception:
+            cdp_available = False
 
-        # Fallback 2: os.startfile
+        if cdp_available:
+            logger.info("[CDP_ATTEMPT] Chrome CDP on port 9222 found — using verified tab creation")
+            try:
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as pw:
+                    browser = pw.chromium.connect_over_cdp("http://localhost:9222")
+                    ctx = browser.contexts[0] if browser.contexts else None
+                    if ctx:
+                        logger.info("[CREATE_TAB] creating new CDP page")
+                        page = ctx.new_page()
+                        logger.info(f"[NAVIGATE_URL] navigating to {url}")
+                        page.goto(url, timeout=15000, wait_until="domcontentloaded")
+                        page.bring_to_front()
+                        title = page.title()
+                        _focus_chrome()
+                        logger.info(f"[CHROME_RESULT] ✅ CDP success — tab '{title}' at {url}")
+                        return {"success": True, "url": url, "message": title, "method": "cdp"}
+            except Exception as cdp_err:
+                logger.warning(f"[CDP_ATTEMPT] CDP path failed: {cdp_err} — falling back to subprocess")
+
+        # ── Path 2: subprocess with --new-tab flag ────────────────────
+        # Using --new-tab ensures Chrome always opens a NEW tab, never
+        # navigates an existing one, even if Chrome is already running.
+        if chrome_exe:
+            try:
+                logger.info(f"[CREATE_TAB] subprocess.Popen --new-tab → {url}")
+                subprocess.Popen(
+                    [chrome_exe, "--new-tab", url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                # Brief wait so Chrome has time to register the new tab
+                time.sleep(0.4)
+                _focus_chrome()
+                logger.info(f"[CHROME_RESULT] ✅ Subprocess --new-tab success: {url}")
+                return {"success": True, "url": url, "message": "", "method": "subprocess_newtab"}
+            except Exception as e:
+                logger.warning(f"[CREATE_TAB] subprocess --new-tab failed ({chrome_exe}): {e}")
+
+        # ── Path 3: start chrome --new-tab via Windows shell ─────────
+        try:
+            logger.info(f"[CREATE_TAB] shell: start chrome --new-tab {url}")
+            subprocess.Popen(
+                f'start chrome --new-tab "{url}"',
+                shell=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.4)
+            _focus_chrome()
+            logger.info(f"[CHROME_RESULT] ✅ Shell start chrome --new-tab success: {url}")
+            return {"success": True, "url": url, "message": "", "method": "shell_newtab"}
+        except Exception as e:
+            logger.warning(f"[CREATE_TAB] shell chrome --new-tab failed: {e}")
+
+        # ── Path 4: os.startfile (default browser, opens new tab) ────
         if hasattr(os, "startfile"):
             try:
+                logger.info(f"[CREATE_TAB] os.startfile fallback → {url}")
                 os.startfile(url)
-                logger.info(f"[OS_CTRL] ✅ Opened via os.startfile: {url}")
-                return {"success": True, "url": url, "message": ""}
+                time.sleep(0.4)
+                _focus_chrome()
+                logger.info(f"[CHROME_RESULT] ✅ os.startfile success: {url}")
+                return {"success": True, "url": url, "message": "", "method": "startfile"}
             except Exception as e:
-                logger.warning(f"[OS_CTRL] os.startfile failed: {e}")
+                logger.warning(f"[CREATE_TAB] os.startfile failed: {e}")
 
-        # Fallback 3: stdlib webbrowser
+        # ── Path 5: stdlib webbrowser (last resort) ───────────────────
         try:
-            res = webbrowser.open(url, new=2)
-            if res:
-                return {"success": True, "url": url, "message": ""}
-            return {"success": False, "url": url, "message": "Could not launch Chrome or default browser"}
+            logger.info(f"[CREATE_TAB] webbrowser.open fallback → {url}")
+            result = webbrowser.open(url, new=2)
+            if result:
+                time.sleep(0.4)
+                _focus_chrome()
+                logger.info(f"[CHROME_RESULT] ✅ webbrowser.open success: {url}")
+                return {"success": True, "url": url, "message": "", "method": "webbrowser"}
         except Exception as e:
-            logger.error(f"[OS_CTRL] open_website failed: {e}", exc_info=True)
-            return {"success": False, "url": url, "message": str(e)}
+            logger.error(f"[CHROME_RESULT] ❌ All Chrome paths failed: {e}")
+
+        logger.error(f"[CHROME_RESULT] ❌ FAILED to open {url} — all paths exhausted")
+        return {"success": False, "url": url, "message": "Could not open Chrome. Is Chrome installed?"}
+
 
     def open_app(self, app_name: str) -> dict:
         """Open a desktop application by name, with self-contained fallback logic."""
@@ -631,6 +788,24 @@ class NovaRouter:
     # ── PUBLIC ENTRY POINT ─────────────────────────────────────────
     def route(self, message: str) -> dict:
         msg = message.strip()
+
+        # ── Priority 0: Compound multi-step request ───────────────
+        # Detected BEFORE single-action routing so compound goals are
+        # handled by the orchestrator, not stopped after one sub-agent.
+        # NOTE: The orchestrator is called from chat_stream_endpoint;
+        # we just signal "multi_step" intent here.
+        if _is_multi_step(msg):
+            logger.info(f"[ROUTER] multi_step detected: '{msg[:60]}'")
+            return {
+                "intent":      "multi_step",
+                "action":      "orchestrate",
+                "target":      msg,
+                "goal":        msg,
+                "result":      None,
+                "speak":       None,
+                "plan":        None,
+                "plan_result": None,
+            }
 
         # ── Priority 1: Direct URL + open-intent ──────────────────
         url_match = _URL_PATTERN.search(msg)
@@ -1173,3 +1348,31 @@ def _handle_network_task(self, message: str) -> dict:
 # Bind Step 7 handlers to NovaRouter (non-invasive monkey-patch)
 NovaRouter._handle_code_task    = _handle_code_task
 NovaRouter._handle_network_task = _handle_network_task
+
+
+# ══════════════════════════════════════════════════════════════════
+# SINGLETONS
+# ══════════════════════════════════════════════════════════════════
+
+_router: Optional[NovaRouter] = None
+_os_controller: Optional[NovaOSController] = None
+
+
+def get_nova_router() -> NovaRouter:
+    """Return (or create) the singleton NovaRouter."""
+    global _router
+    if _router is None:
+        _router = NovaRouter()
+    return _router
+
+
+def get_os_controller() -> NovaOSController:
+    """
+    Return (or create) the singleton NovaOSController.
+    Used by nova_orchestrator.ToolDispatcher to open websites/apps
+    without going through the full router pipeline.
+    """
+    global _os_controller
+    if _os_controller is None:
+        _os_controller = NovaOSController()
+    return _os_controller
