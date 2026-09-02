@@ -109,25 +109,88 @@ class WindowManager:
             logger.warning(f"list_windows error: {e}")
         return results
 
+    # UWP app title aliases — title may differ from app name
+    _UWP_ALIASES = {
+        "calculator": ["calculator", "rechner", "calc"],
+        "settings": ["settings", "einstellungen"],
+        "photos": ["photos", "fotos"],
+        "store": ["microsoft store"],
+    }
+
     def find_window(self, query: str) -> Optional[Any]:
-        if not self._pgw:
-            return None
         q = query.strip().lower()
-        try:
-            # Exact-first, then partial
-            best = None
-            for w in self._pgw.getAllWindows():
-                if not w.title:
-                    continue
-                t = w.title.lower()
-                if t == q:
-                    return w
-                if q in t and (best is None or len(w.title) < len(best.title)):
-                    best = w
-            return best
-        except Exception as e:
-            logger.warning(f"find_window error: {e}")
-            return None
+
+        # Expand search terms for UWP apps
+        search_terms = [q]
+        for key, aliases in self._UWP_ALIASES.items():
+            if q in aliases or q == key:
+                search_terms = aliases + [key]
+                break
+
+        # Layer 1: pygetwindow
+        if self._pgw:
+            try:
+                best = None
+                for w in self._pgw.getAllWindows():
+                    if not w.title:
+                        continue
+                    t = w.title.lower()
+                    if t == q:
+                        return w
+                    if any(term in t for term in search_terms):
+                        if best is None or len(w.title) < len(best.title):
+                            best = w
+                if best:
+                    return best
+            except Exception as e:
+                logger.warning(f"find_window pygetwindow error: {e}")
+
+        # Layer 2: ctypes EnumWindows fallback (catches UWP windows)
+        if platform.system() == "Windows":
+            try:
+                import ctypes
+
+                class _Win32Window:
+                    """Minimal shim matching pygetwindow's interface."""
+                    def __init__(self, hwnd, title):
+                        self._hWnd = hwnd
+                        self.title = title
+                        self.isMinimized = False
+                        self.isActive = False
+                    def restore(self):
+                        ctypes.windll.user32.ShowWindow(self._hWnd, 9)  # SW_RESTORE
+                    def activate(self):
+                        ctypes.windll.user32.SetForegroundWindow(self._hWnd)
+
+                user32 = ctypes.windll.user32
+                found = []
+
+                def callback(hwnd, _):
+                    if not user32.IsWindowVisible(hwnd):
+                        return True
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        buf = ctypes.create_unicode_buffer(length + 1)
+                        user32.GetWindowTextW(hwnd, buf, length + 1)
+                        title_lower = buf.value.lower()
+                        if any(term in title_lower for term in search_terms):
+                            found.append(_Win32Window(hwnd, buf.value))
+                    return True
+
+                WNDENUMPROC = ctypes.WINFUNCTYPE(
+                    ctypes.c_bool,
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                )
+                user32.EnumWindows(WNDENUMPROC(callback), 0)
+                if found:
+                    logger.info(f"find_window: found '{found[0].title}' via EnumWindows")
+                    return found[0]
+            except Exception as e:
+                logger.warning(f"find_window EnumWindows error: {e}")
+
+        return None
+
 
     def focus_window(self, query: str, retry: int = 3) -> Dict:
         for attempt in range(retry + 1):

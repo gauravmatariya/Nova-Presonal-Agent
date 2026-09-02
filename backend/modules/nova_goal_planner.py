@@ -1,4 +1,4 @@
-﻿"""
+"""
 NOVA Goal Planner -- v1.0
 Cross-agent task decomposition engine.
 
@@ -34,6 +34,9 @@ AVAILABLE TOOLS (use EXACTLY these strings in "tool" field):
   run_command       - run a shell/terminal command
   open_website      - open a URL in Chrome new tab
   open_app          - open a desktop application
+  app_input         - type text or keystrokes into an application window
+  focus_window      - bring an application window to foreground
+  wait              - wait N seconds before next step
   move_files        - move files from one folder to another
   list_files        - list files in a folder
   verify_path       - check if a file/folder exists
@@ -47,12 +50,30 @@ PARAMS per tool:
   open_explorer:    {"path": "Desktop/FolderName"}
   run_command:      {"cmd": "python main.py", "cwd": "Desktop/FolderName"}
   open_website:     {"url": "https://example.com"}
-  open_app:         {"app": "chrome"}
+  open_app:         {"app": "calculator"}
+  app_input:        {"window": "Calculator", "keys": ["1","2","5","*","2","5","="]}
+  app_input (text): {"window": "Notepad", "text": "Hello World"}
+  app_input (hotkey): {"window": "Notepad", "hotkey": "ctrl+s"}
+  focus_window:     {"window": "Calculator"}
+  wait:             {"seconds": 2}
   move_files:       {"source": "Downloads", "destination": "Desktop/Folder", "pattern": "*.mp4"}
   list_files:       {"path": "Downloads", "pattern": "*.mp4"}
   verify_path:      {"path": "Desktop/FolderName"}
   install_package:  {"package": "requests"}
   create_venv:      {"path": "Desktop/FolderName"}
+
+KEYS for app_input (common):
+  Numbers: "0"-"9"
+  Math: "*" (multiply), "+" (add), "-" (subtract), "/" (divide), "=" (equals/enter)
+  Letters: "a"-"z"
+  Special: "enter", "backspace", "tab", "escape", "delete"
+
+CALCULATOR EXAMPLE - "125 multiply 25":
+  keys: ["1","2","5","*","2","5","="]
+
+NOTEPAD EXAMPLE - type and save:
+  First step: app_input with text, Second step: app_input with hotkey "ctrl+s"
+
 
 DEPENDENCY RULES:
   - "dependencies" is an array of task_ids that must succeed first

@@ -1,4 +1,4 @@
-﻿"""
+"""
 NOVA Autonomous Task Orchestrator -- v1.0
 Goal-driven multi-step execution engine.
 Reuses ALL existing sub-agents -- no rewrites.
@@ -145,6 +145,8 @@ class ToolDispatcher:
             elif tool == "run_command":       return self._run_command(params, context)
             elif tool in ("open_website", "open_tab"): return self._open_website(params, context)
             elif tool == "open_app":          return self._open_app(params, context)
+            elif tool == "app_input":         return self._app_input(params, context)
+            elif tool == "focus_window":      return self._focus_window(params, context)
             elif tool == "move_files":        return self._move_files(params, context)
             elif tool == "list_files":        return self._list_files(params, context)
             elif tool == "verify_path":       return self._verify_path(params, context)
@@ -152,6 +154,7 @@ class ToolDispatcher:
             elif tool == "verify_output":     return self._verify_output(params, context)
             elif tool == "install_package":   return self._install_package(params, context)
             elif tool == "create_venv":       return self._create_venv(params, context)
+            elif tool == "wait":              return self._wait(params, context)
             else:
                 return {"success": False, "error": f"Unknown tool: {tool}", "tool": tool}
         except Exception as e:
@@ -206,7 +209,205 @@ class ToolDispatcher:
 
     def _open_app(self, p, ctx):
         from modules.nova_router import get_os_controller
-        return get_os_controller().open_app(p.get("app", p.get("name", "")))
+        app = p.get("app", p.get("name", ""))
+        r = get_os_controller().open_app(app)
+        if r.get("success"):
+            ctx["last_app"] = app
+            ctx["last_app_window"] = app  # window search key
+        return r
+
+    def _focus_window(self, p, ctx):
+        """Focus an already-open application window.
+        
+        Uses dual-layer detection:
+        1. pygetwindow (works for most Win32 apps)
+        2. ctypes EnumWindows fallback (for UWP apps like Calculator)
+        """
+        import time
+        window_name = p.get("window", p.get("app", ctx.get("last_app", "")))
+        query = window_name.lower().strip()
+
+        # UWP app title aliases — UWP titles may differ from app names
+        _UWP_ALIASES = {
+            "calculator": ["calculator", "rechner", "calc"],
+            "settings": ["settings", "einstellungen"],
+            "photos": ["photos", "fotos"],
+            "store": ["microsoft store"],
+        }
+        search_terms = [query]
+        for key, aliases in _UWP_ALIASES.items():
+            if query in aliases or query == key:
+                search_terms = aliases + [key]
+                break
+
+        def _find_hwnd():
+            """Find window handle using ctypes EnumWindows (catches UWP)."""
+            import ctypes
+            user32 = ctypes.windll.user32
+            found = []
+
+            def callback(hwnd, _):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value.lower()
+                    for term in search_terms:
+                        if term in title:
+                            found.append((hwnd, buf.value))
+                            return True
+                return True
+
+            WNDENUMPROC = ctypes.WINFUNCTYPE(
+                ctypes.c_bool,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int),
+            )
+            user32.EnumWindows(WNDENUMPROC(callback), 0)
+            return found
+
+        # Layer 1: pygetwindow
+        try:
+            import pygetwindow as gw
+            wins = [w for w in gw.getAllWindows()
+                    if any(t in (w.title or "").lower() for t in search_terms)]
+            if wins:
+                w = wins[0]
+                if w.isMinimized:
+                    w.restore()
+                time.sleep(0.3)
+                try:
+                    import ctypes
+                    ctypes.windll.user32.SetForegroundWindow(w._hWnd)
+                    time.sleep(0.2)
+                except Exception:
+                    w.activate()
+                    time.sleep(0.3)
+                ctx["focused_window"] = w.title
+                return {"success": True, "tool": "focus_window",
+                        "message": f"Focused: {w.title}"}
+        except ImportError:
+            pass
+        except Exception:
+            pass
+
+        # Layer 2: ctypes EnumWindows fallback (UWP apps)
+        try:
+            import ctypes
+            found = _find_hwnd()
+            if found:
+                hwnd, title = found[0]
+                SW_RESTORE = 9
+                ctypes.windll.user32.ShowWindow(hwnd, SW_RESTORE)
+                time.sleep(0.2)
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+                time.sleep(0.3)
+                ctx["focused_window"] = title
+                return {"success": True, "tool": "focus_window",
+                        "message": f"Focused (win32): {title}"}
+        except Exception:
+            pass
+
+        return {"success": False, "tool": "focus_window",
+                "message": f"No window found matching '{window_name}' (searched: {search_terms})"}
+
+
+    def _app_input(self, p, ctx):
+        """
+        Type text or send keystrokes to a focused application window.
+
+        Params:
+          window  - partial window title to focus (e.g. "Calculator")
+          text    - text to type (optional)
+          keys    - list of key sequences to press (optional, e.g. ["1","2","5","*","2","5","="])
+          hotkey  - single hotkey combo (optional, e.g. "ctrl+s")
+
+        Example (Calculator 125*25):
+          {"window": "Calculator", "keys": ["1","2","5","*","2","5","="]}
+        """
+        import time
+        window_name = p.get("window", ctx.get("last_app", ""))
+        text        = p.get("text", "")
+        keys        = p.get("keys", [])    # list of individual keys
+        hotkey      = p.get("hotkey", "")  # e.g. "ctrl+s"
+
+        # Step 1: Focus the target window
+        if window_name:
+            focus_result = self._focus_window({"window": window_name}, ctx)
+            if not focus_result.get("success"):
+                return {"success": False, "tool": "app_input",
+                        "message": f"Cannot focus '{window_name}': {focus_result.get('message')}"}
+            time.sleep(0.4)  # let OS update focus
+
+        # Step 2: Send input via pyautogui
+        try:
+            import pyautogui
+            pyautogui.FAILSAFE = False  # disable corner-exit for automation
+            pyautogui.PAUSE = 0.05
+
+            results = []
+
+            # Type text string
+            if text:
+                if not text.isascii() or len(text) > 100:
+                    # Use clipboard for reliability
+                    import pyperclip
+                    pyperclip.copy(text)
+                    time.sleep(0.05)
+                    pyautogui.hotkey("ctrl", "v")
+                    results.append(f"typed(clipboard): {text[:30]}")
+                else:
+                    pyautogui.typewrite(text, interval=0.05)
+                    results.append(f"typed: {text[:30]}")
+
+            # Press individual keys
+            for key in keys:
+                key = str(key).strip()
+                if not key:
+                    continue
+                # Map common math symbols to pyautogui keys
+                key_map = {"+": "add", "-": "subtract", "*": "multiply",
+                           "/": "divide", "=": "enter", ".": "period",
+                           "x": "multiply", "X": "multiply"}
+                pkey = key_map.get(key, key)
+                try:
+                    pyautogui.press(pkey)
+                    results.append(f"key: {pkey}")
+                except Exception:
+                    # If key not found, try typewrite
+                    pyautogui.typewrite(key, interval=0.05)
+                    results.append(f"write: {key}")
+                time.sleep(0.05)
+
+            # Hotkey combo
+            if hotkey:
+                parts = [k.strip() for k in hotkey.split("+")]
+                pyautogui.hotkey(*parts)
+                results.append(f"hotkey: {hotkey}")
+
+            ctx["last_input_result"] = "; ".join(results)
+            return {
+                "success": True,
+                "tool": "app_input",
+                "message": f"Input sent to '{window_name}': {'; '.join(results)}",
+                "actions": results,
+            }
+
+        except ImportError:
+            return {"success": False, "tool": "app_input",
+                    "message": "pyautogui not installed. Run: pip install pyautogui"}
+        except Exception as e:
+            return {"success": False, "tool": "app_input", "message": str(e)}
+
+    def _wait(self, p, ctx):
+        """Wait for a specified number of seconds."""
+        seconds = float(p.get("seconds", p.get("duration", 1.0)))
+        time.sleep(min(seconds, 30))  # cap at 30s
+        return {"success": True, "tool": "wait",
+                "message": f"Waited {seconds}s"}
+
 
     def _move_files(self, p, ctx):
         import shutil

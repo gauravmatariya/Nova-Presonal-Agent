@@ -460,14 +460,22 @@ def _is_multi_step(msg: str) -> bool:
         bool(_STEP_VERBS_MOVE.search(msg_lower)),
     ])
     multi_verb = groups_matched >= 2
-    # Signal 3: multiple distinct websites listed together
+    # Signal 3: multiple distinct websites listed together (at least 2 DIFFERENT sites)
     known_sites = ["youtube", "google", "github", "instagram", "twitter",
                    "facebook", "netflix", "gmail", "linkedin", "reddit",
                    "spotify", "amazon", "flipkart", "stackoverflow", "whatsapp"]
     sites_mentioned = sum(1 for s in known_sites if s in msg_lower)
     multi_site = sites_mentioned >= 2
 
-    # Compound if: (connector AND verb diversity) OR (2+ websites) OR (3+ verb groups)
+    # Guard: short single-action messages (≤4 words) are NEVER multi-step
+    # even if they happen to contain "aur" or a site name
+    word_count = len(msg_lower.split())
+    if word_count <= 4:
+        return False
+
+    # Compound if: (connector AND truly multi-domain verbs)
+    #           OR (2+ websites explicitly listed)
+    #           OR (3+ verb groups — clearly complex)
     return (has_connector and multi_verb) or multi_site or (groups_matched >= 3)
 
 

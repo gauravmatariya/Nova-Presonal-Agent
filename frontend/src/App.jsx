@@ -374,7 +374,7 @@ export default function App() {
   const speakResponse = useCallback(async (text, emotion = 'neutral') => {
     setStatus('speaking');
     novaRef.current?.setEmotion(emotion);
-    showSub(text);
+    // showSub(text); // Removed to prevent Nova's text showing on main screen overlay
 
     // Tell the voice engine Nova is about to speak (pauses listening loop)
     engineRef.current?.notifySpeakingStart();

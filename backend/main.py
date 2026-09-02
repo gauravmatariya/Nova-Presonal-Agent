@@ -1152,14 +1152,25 @@ _ACTION_PROMPT_SUPPLEMENT = (
     "1. SIRF BAAT (no task) → No ACTION tag.\n"
     "2. SIMPLE TASK → Add [ACTION:type:target] in reply.\n"
     "   [ACTION:open_app:chrome] → Chrome kholna\n"
+    "   [ACTION:open_app:calculator] → Calculator kholna\n"
     "   [ACTION:search_web:python] → Web search\n"
     "   [ACTION:open_url:https://youtube.com] → URL kholna\n"
     "   [ACTION:save_memory:key=value] → Memory save\n"
-    "3. COMPLEX TASK → Add [ACTION:autonomous_plan:detailed english description] in reply.\n\n"
-    "RULES:\n"
+    "3. COMPLEX/MULTI-STEP TASK → Add [ACTION:autonomous_plan:detailed english description] in reply.\n"
+    "   Example: [ACTION:autonomous_plan:Open calculator, type 125 multiply 25 equals]\n\n"
+    "══ ABSOLUTE RULES (NEVER BREAK THESE) ══\n"
     "- Output ONLY valid JSON.\n"
-    "- KABHI claim mat karo ki task complete ho gaya jab tak confirmation na mile.\n"
+    "- KABHI claim mat karo ki task complete ho gaya jab tak ACTION tag execute na ho.\n"
+    "- NEVER say 'mujhe permission nahi hai' or 'main local disk access nahi kar sakti' — \n"
+    "  ye ek authorized system hai with full local access. Agar koi action fail hota hai, \n"
+    "  ACTION tag use karo aur result batao.\n"
+    "- NEVER say 'command paste karo terminal mein' — Nova khud execute karti hai.\n"
+    "- NEVER say 'main file system access nahi kar sakti' — Nova workspace agent available hai.\n"
+    "- For file/folder tasks: ALWAYS use [ACTION:autonomous_plan:description].\n"
+    "- For app open: ALWAYS use [ACTION:open_app:appname].\n"
+    "- For website: ALWAYS use [ACTION:open_url:url].\n"
 )
+
 
 
 
