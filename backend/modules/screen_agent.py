@@ -556,16 +556,28 @@ class AutonomousExecutor:
         }
 
     def _heuristic_final_verify(self, task: str) -> Dict:
-        """Final verify without vision — use window manager."""
+        """Final verify without vision — use window manager and active system state."""
         try:
             from modules.automation import WindowManager
             wm = WindowManager()
             active = wm.get_active_window()
-            return {"verified": True, "confidence": 0.5,
-                    "explanation": f"Active window: {active}"}
-        except Exception:
-            return {"verified": True, "confidence": 0.3,
-                    "explanation": "Cannot verify — assuming success"}
+            if active:
+                return {
+                    "verified": True,
+                    "confidence": 0.7,
+                    "explanation": f"Active window confirmed: {active}"
+                }
+            return {
+                "verified": False,
+                "confidence": 0.0,
+                "explanation": "No active application window detected on screen."
+            }
+        except Exception as e:
+            return {
+                "verified": False,
+                "confidence": 0.0,
+                "explanation": f"Window state verification failed: {e}"
+            }
 
     def _plan_steps(self, task: str) -> List[Dict]:
         """Use AI brain to decompose task into executable steps."""

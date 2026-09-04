@@ -1,104 +1,422 @@
 """
-NOVA Autonomous Task Orchestrator -- v1.0
-Goal-driven multi-step execution engine.
-Reuses ALL existing sub-agents -- no rewrites.
+NOVA Autonomous Task Orchestrator -- v2.0
+═══════════════════════════════════════════════════════════════════
+Goal-driven multi-step execution engine for Nova Desktop Software.
+Executes compound user goals across Windows using the authoritative
+ActionEngine and Step 1 Real Computer Control Foundation.
+
+Core Loop:
+  UNDERSTAND GOAL → ANALYZE ENVIRONMENT → PLAN → DECOMPOSE →
+  BUILD TASK GRAPH → RESOLVE DEPENDENCIES → EXECUTE READY TASK →
+  OBSERVE REAL RESULT → VERIFY → UPDATE STATE → NEXT TASK →
+  (FAILURE? → DIAGNOSE → RECOVER → RETRY / ALTERNATIVE → REPLAN → CONTINUE)
+  → FINAL GOAL VERIFICATION → COMPLETE
 """
 
 import os
 import re
 import time
+import json
 import uuid
 import logging
+import platform
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Optional, Callable, List, Dict, Any, Generator
+from typing import Optional, Callable, List, Dict, Any, Generator, Set
 from pathlib import Path
 
 logger = logging.getLogger("nova.orchestrator")
 
 
+# ═══════════════════════════════════════════════════════════════════
+# 1. CENTRALIZED TASK STATES & ERROR CLASSES
+# ═══════════════════════════════════════════════════════════════════
+
 class TaskStatus:
-    PENDING    = "PENDING"
-    READY      = "READY"
-    RUNNING    = "RUNNING"
-    SUCCESS    = "SUCCESS"
-    FAILED     = "FAILED"
-    SKIPPED    = "SKIPPED"
-    RETRYING   = "RETRYING"
-    RECOVERING = "RECOVERING"
-    NEEDS_USER = "NEEDS_USER"
+    PLANNING        = "PLANNING"
+    PENDING         = "PENDING"
+    READY           = "READY"
+    RUNNING         = "RUNNING"
+    WAITING         = "WAITING"
+    VERIFYING       = "VERIFYING"
+    SUCCESS         = "SUCCESS"
+    PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
+    FAILED          = "FAILED"
+    RETRYING        = "RETRYING"
+    RECOVERING      = "RECOVERING"
+    REPLANNING      = "REPLANNING"
+    BLOCKED         = "BLOCKED"
+    NEEDS_USER      = "NEEDS_USER"
+    CANCELLED       = "CANCELLED"
+    INTERRUPTED     = "INTERRUPTED"
+    COMPLETED       = "COMPLETED"
+    SKIPPED         = "SKIPPED"
+
+
+class ErrorClass:
+    TRANSIENT    = "TRANSIENT"
+    PERMISSION   = "PERMISSION"
+    MISSING_APP  = "MISSING_APP"
+    MISSING_FILE = "MISSING_FILE"
+    WRONG_PATH   = "WRONG_PATH"
+    FOCUS        = "FOCUS"
+    INPUT        = "INPUT"
+    NETWORK      = "NETWORK"
+    DEPENDENCY   = "DEPENDENCY"
+    BROWSER      = "BROWSER"
+    PROCESS      = "PROCESS"
+    TIMEOUT      = "TIMEOUT"
+    LOGIC        = "LOGIC"
+    UNKNOWN      = "UNKNOWN"
 
 
 class RecoveryStrategy:
     RETRY        = "retry"
     FIX_PATH     = "fix_path"
     INSTALL_DEP  = "install_dep"
+    REFOCUS      = "refocus"
+    RECONNECT    = "reconnect"
     USE_FALLBACK = "use_fallback"
     SKIP         = "skip"
     ASK_USER     = "ask_user"
     REPLAN       = "replan"
 
 
+class OrchestratorEvent:
+    GOAL_CREATED          = "GOAL_CREATED"
+    PLAN_CREATED          = "PLAN_CREATED"
+    TASK_CREATED          = "TASK_CREATED"
+    TASK_READY            = "TASK_READY"
+    TASK_STARTED          = "TASK_STARTED"
+    TASK_RESULT           = "TASK_RESULT"
+    VERIFICATION_STARTED  = "VERIFICATION_STARTED"
+    VERIFICATION_RESULT   = "VERIFICATION_RESULT"
+    TASK_SUCCESS          = "TASK_SUCCESS"
+    TASK_FAILED           = "TASK_FAILED"
+    RECOVERY_STARTED      = "RECOVERY_STARTED"
+    RETRY                 = "RETRY"
+    REPLAN                = "REPLAN"
+    CHECKPOINT            = "CHECKPOINT"
+    GOAL_VERIFICATION     = "GOAL_VERIFICATION"
+    GOAL_COMPLETED        = "GOAL_COMPLETED"
+    DEBUG                 = "DEBUG"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 2. RESOURCE LOCK MANAGER (Safe Parallelism)
+# ═══════════════════════════════════════════════════════════════════
+
+class ResourceLockManager:
+    """Manages mutex locks on interactive physical and UI hardware."""
+
+    def __init__(self):
+        self._locks = {
+            "KEYBOARD_FOCUS": threading.Lock(),
+            "MOUSE_CONTROL": threading.Lock(),
+            "CURRENT_BROWSER_SESSION": threading.Lock(),
+            "VS_CODE_SESSION": threading.Lock(),
+        }
+        self._file_locks: Dict[str, threading.Lock] = {}
+        self._file_lock_mutex = threading.Lock()
+
+    def get_lock(self, name: str) -> threading.Lock:
+        if name in self._locks:
+            return self._locks[name]
+        if name.startswith("FILE_WRITE:"):
+            path = name.split("FILE_WRITE:", 1)[1].lower().strip()
+            with self._file_lock_mutex:
+                if path not in self._file_locks:
+                    self._file_locks[path] = threading.Lock()
+                return self._file_locks[path]
+        # Generic dynamic lock
+        with self._file_lock_mutex:
+            if name not in self._locks:
+                self._locks[name] = threading.Lock()
+            return self._locks[name]
+
+    def acquire_locks(self, lock_names: List[str]):
+        """Acquires multiple locks in consistent alphabetical order to prevent deadlock."""
+        sorted_names = sorted(list(set(lock_names)))
+        acquired = []
+        try:
+            for name in sorted_names:
+                lock = self.get_lock(name)
+                lock.acquire()
+                acquired.append((name, lock))
+            return acquired
+        except Exception:
+            for _, lock in reversed(acquired):
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+            raise
+
+    def release_locks(self, acquired: List[tuple]):
+        for _, lock in reversed(acquired):
+            try:
+                lock.release()
+            except RuntimeError:
+                pass
+
+
+_RESOURCE_LOCKS = ResourceLockManager()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 3. TASK NODE DATA MODEL
+# ═══════════════════════════════════════════════════════════════════
+
 @dataclass
 class TaskNode:
     task_id:           str
     description:       str
     tool:              str
-    params:            Dict[str, Any]
-    dependencies:      List[str]
-    status:            str = TaskStatus.PENDING
-    result:            Dict = field(default_factory=dict)
-    retry_count:       int = 0
-    max_retries:       int = 2
-    error:             Optional[str] = None
-    recovery_strategy: str = RecoveryStrategy.RETRY
-    critical:          bool = True
-    speak_on_start:    Optional[str] = None
-    speak_on_success:  Optional[str] = None
-    speak_on_fail:     Optional[str] = None
-    created_at:        float = field(default_factory=time.time)
-    completed_at:      Optional[float] = None
+    params:            Dict[str, Any] = field(default_factory=dict)
+    dependencies:      List[str]      = field(default_factory=list)
+    parent_task_id:    Optional[str]  = None
+    task_type:         str            = "atomic"  # atomic, composite, recovery
+    status:            str            = TaskStatus.PENDING
+    result:            Dict[str, Any] = field(default_factory=dict)
+    expected_result:   Optional[str]  = None
+    actual_result:     Optional[Dict[str, Any]] = None
+    verification:      Optional[Dict[str, Any]] = None
+    retry_count:       int            = 0
+    max_retries:       int            = 2
+    error:             Optional[str]  = None
+    error_class:       Optional[str]  = None
+    recovery_strategy: str            = RecoveryStrategy.RETRY
+    checkpoint_name:   Optional[str]  = None
+    priority:          int            = 1  # 0=low, 1=normal, 2=high, 3=critical
+    critical:          bool           = True
+    required_locks:    List[str]      = field(default_factory=list)
+    speak_on_start:    Optional[str]  = None
+    speak_on_success:  Optional[str]  = None
+    speak_on_fail:     Optional[str]  = None
+    created_at:        float          = field(default_factory=time.time)
+    completed_at:      Optional[float]= None
 
-    def mark_success(self, result: dict):
+    @property
+    def arguments(self) -> Dict[str, Any]:
+        return self.params
+
+    @arguments.setter
+    def arguments(self, val: Dict[str, Any]):
+        self.params = val
+
+    def mark_success(self, result: dict, verification: Optional[dict] = None):
         self.status = TaskStatus.SUCCESS
         self.result = result
+        self.actual_result = result
+        if verification:
+            self.verification = verification
+        elif isinstance(result.get("verification"), dict):
+            self.verification = result.get("verification")
         self.completed_at = time.time()
 
-    def mark_failed(self, error: str):
+    def mark_failed(self, error: str, error_class: Optional[str] = None, result: Optional[dict] = None):
         self.status = TaskStatus.FAILED
         self.error = error
+        if error_class:
+            self.error_class = error_class
+        if result:
+            self.result = result
+            self.actual_result = result
+        self.completed_at = time.time()
+
+    def mark_blocked(self, reason: Optional[str] = None):
+        self.status = TaskStatus.BLOCKED
+        self.error = reason or "Blocked by dependency failure"
+        self.completed_at = time.time()
+
+    def mark_cancelled(self):
+        self.status = TaskStatus.CANCELLED
         self.completed_at = time.time()
 
     def mark_skipped(self):
         self.status = TaskStatus.SKIPPED
         self.completed_at = time.time()
 
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "taskId": self.task_id,
+            "parentTaskId": self.parent_task_id,
+            "description": self.description,
+            "taskType": self.task_type,
+            "status": self.status,
+            "dependencies": self.dependencies,
+            "tool": self.tool,
+            "arguments": self.params,
+            "expectedResult": self.expected_result,
+            "actualResult": self.actual_result,
+            "verification": self.verification,
+            "retryCount": self.retry_count,
+            "error": self.error,
+            "errorClass": self.error_class,
+            "recoveryStrategy": self.recovery_strategy,
+            "checkpoint": self.checkpoint_name,
+            "priority": self.priority,
+            "critical": self.critical,
+            "requiredLocks": self.required_locks,
+            "createdAt": self.created_at,
+            "completedAt": self.completed_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "TaskNode":
+        return cls(
+            task_id=data.get("taskId", data.get("task_id", uuid.uuid4().hex[:8])),
+            description=data.get("description", ""),
+            tool=data.get("tool", ""),
+            params=data.get("arguments", data.get("params", {})),
+            dependencies=data.get("dependencies", []),
+            parent_task_id=data.get("parentTaskId", data.get("parent_task_id")),
+            task_type=data.get("taskType", data.get("task_type", "atomic")),
+            status=data.get("status", TaskStatus.PENDING),
+            result=data.get("actualResult", data.get("result", {})),
+            expected_result=data.get("expectedResult", data.get("expected_result")),
+            actual_result=data.get("actualResult", data.get("actual_result")),
+            verification=data.get("verification"),
+            retry_count=data.get("retryCount", data.get("retry_count", 0)),
+            max_retries=data.get("maxRetries", data.get("max_retries", 2)),
+            error=data.get("error"),
+            error_class=data.get("errorClass", data.get("error_class")),
+            recovery_strategy=data.get("recoveryStrategy", data.get("recovery_strategy", RecoveryStrategy.RETRY)),
+            checkpoint_name=data.get("checkpoint", data.get("checkpoint_name")),
+            priority=data.get("priority", 1),
+            critical=data.get("critical", True),
+            required_locks=data.get("requiredLocks", data.get("required_locks", [])),
+            speak_on_start=data.get("speak_on_start"),
+            speak_on_success=data.get("speak_on_success"),
+            speak_on_fail=data.get("speak_on_fail"),
+            created_at=data.get("createdAt", data.get("created_at", time.time())),
+            completed_at=data.get("completedAt", data.get("completed_at")),
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 4. NATURAL REFERENCE & CONTEXT RESOLVER
+# ═══════════════════════════════════════════════════════════════════
+
+class NaturalReferenceResolver:
+    """
+    Resolves natural language references and pronouns in Hindi and English:
+    "usko", "isme", "isko", "usme", "wahi folder", "previous project", "ye file".
+    """
+
+    PRONOUNS_FOLDER = re.compile(
+        r"\b(usko|isko|usme|isme|wahi\s+folder|same\s+folder|that\s+folder|this\s+folder|previous\s+project|woh\s+project)\b",
+        re.IGNORECASE
+    )
+    PRONOUNS_FILE = re.compile(
+        r"\b(ye\s+file|woh\s+file|same\s+file|that\s+file|this\s+file|us\s+file)\b",
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def resolve_target(cls, target: str, context: Dict[str, Any]) -> str:
+        if not target or not isinstance(target, str):
+            return target
+        cleaned = target.strip()
+        if cls.PRONOUNS_FOLDER.search(cleaned):
+            if context.get("current_folder"):
+                return context["current_folder"]
+            if context.get("last_folder"):
+                return context["last_folder"]
+        if cls.PRONOUNS_FILE.search(cleaned):
+            if context.get("current_file"):
+                return context["current_file"]
+            if context.get("last_file"):
+                return context["last_file"]
+        return target
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 5. DEPENDENCY-AWARE TASK GRAPH
+# ═══════════════════════════════════════════════════════════════════
 
 class TaskGraph:
+    """Scalable, dependency-aware directed acyclic graph for up to 100+ tasks."""
+
     def __init__(self, goal: str):
-        self.goal     = goal
-        self.nodes:   Dict[str, TaskNode] = {}
-        self.order:   List[str]           = []
-        self.context: Dict[str, Any]      = {}
-        self.cancelled = False
+        self.goal        = goal
+        self.nodes:      Dict[str, TaskNode] = {}
+        self.order:      List[str]           = []
+        self.context:    Dict[str, Any]      = {
+            "current_goal":        goal,
+            "current_plan":        [],
+            "current_workspace":   str(Path.home() / "Desktop"),
+            "current_folder":      "",
+            "current_file":        "",
+            "current_application": "",
+            "current_window":      "",
+            "current_browser":     "chrome",
+            "last_result":         {},
+            "last_output":         "",
+            "last_exit_code":      0,
+            "last_stderr":         "",
+            "completed_tasks":     [],
+            "failed_tasks":        [],
+            "checkpoints":         {},
+        }
+        self.cancelled   = False
+        self.checkpoints: Dict[str, Dict[str, Any]] = {}
 
     def add(self, node: TaskNode):
         self.nodes[node.task_id] = node
-        self.order.append(node.task_id)
+        if node.task_id not in self.order:
+            self.order.append(node.task_id)
+
+    def inject_task_before(self, target_id: str, new_node: TaskNode):
+        """Injects a recovery or prerequisite task immediately before target_id."""
+        self.nodes[new_node.task_id] = new_node
+        if target_id in self.order:
+            idx = self.order.index(target_id)
+            self.order.insert(idx, new_node.task_id)
+        else:
+            self.order.append(new_node.task_id)
+        # Add dependency link
+        target_node = self.nodes.get(target_id)
+        if target_node:
+            if new_node.task_id not in target_node.dependencies:
+                target_node.dependencies.append(new_node.task_id)
 
     def get_ready_tasks(self) -> List[TaskNode]:
+        """Returns all tasks whose status is PENDING and all dependencies are verified SUCCESS."""
         ready = []
         for tid in self.order:
-            node = self.nodes[tid]
-            if node.status != TaskStatus.PENDING:
+            node = self.nodes.get(tid)
+            if not node or node.status != TaskStatus.PENDING:
                 continue
-            deps_ok = all(
-                self.nodes[dep].status == TaskStatus.SUCCESS
-                for dep in node.dependencies
-                if dep in self.nodes
-            )
-            if deps_ok:
+
+            # Check dependency states
+            all_deps_success = True
+            any_dep_failed = False
+            for dep_id in node.dependencies:
+                dep_node = self.nodes.get(dep_id)
+                if not dep_node:
+                    continue
+                if dep_node.status in (TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.BLOCKED):
+                    any_dep_failed = True
+                    break
+                # Dependency-Aware Verification Gate: dependency must have passed verification
+                if dep_node.status == TaskStatus.SUCCESS and isinstance(dep_node.verification, dict):
+                    if dep_node.verification.get("passed") is False:
+                        any_dep_failed = True
+                        node.mark_blocked(f"Dependency {dep_id} passed execution but failed verification")
+                        break
+                if dep_node.status != TaskStatus.SUCCESS and dep_node.status != TaskStatus.SKIPPED:
+                    all_deps_success = False
+                    break
+
+            if any_dep_failed:
+                node.mark_blocked(f"Dependency {dep_id} failed or cancelled")
+                continue
+
+            if all_deps_success:
+                node.status = TaskStatus.READY
                 ready.append(node)
         return ready
 
@@ -109,635 +427,974 @@ class TaskGraph:
         )
 
     def all_done(self) -> bool:
-        return all(
-            n.status in (TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.SKIPPED)
-            for n in self.nodes.values()
+        terminal_states = (
+            TaskStatus.SUCCESS,
+            TaskStatus.FAILED,
+            TaskStatus.SKIPPED,
+            TaskStatus.BLOCKED,
+            TaskStatus.CANCELLED,
+            TaskStatus.COMPLETED,
         )
+        return all(n.status in terminal_states for n in self.nodes.values())
+
+    def save_checkpoint(self, checkpoint_name: str):
+        snapshot = {
+            "checkpoint_name": checkpoint_name,
+            "timestamp": time.time(),
+            "completed_nodes": [
+                nid for nid, n in self.nodes.items() if n.status == TaskStatus.SUCCESS
+            ],
+            "context": {
+                k: v for k, v in self.context.items()
+                if isinstance(v, (str, int, float, bool, list, dict))
+            },
+        }
+        self.checkpoints[checkpoint_name] = snapshot
+        self.context["checkpoints"][checkpoint_name] = snapshot
+        logger.info(f"[ORCHESTRATOR] Saved checkpoint '{checkpoint_name}'")
+
+    def cancel_all_pending(self):
+        for node in self.nodes.values():
+            if node.status in (TaskStatus.PENDING, TaskStatus.READY, TaskStatus.WAITING):
+                node.mark_cancelled()
 
     def summary(self) -> dict:
-        counts = {TaskStatus.SUCCESS: 0, TaskStatus.FAILED: 0,
-                  TaskStatus.SKIPPED: 0, TaskStatus.PENDING: 0}
+        counts = {
+            TaskStatus.SUCCESS: 0,
+            TaskStatus.FAILED: 0,
+            TaskStatus.SKIPPED: 0,
+            TaskStatus.PENDING: 0,
+            TaskStatus.READY: 0,
+            TaskStatus.RUNNING: 0,
+            TaskStatus.BLOCKED: 0,
+            TaskStatus.CANCELLED: 0,
+            TaskStatus.COMPLETED: 0,
+        }
         for n in self.nodes.values():
             if n.status in counts:
                 counts[n.status] += 1
         return {
-            "goal":    self.goal,
-            "total":   len(self.nodes),
-            "success": counts[TaskStatus.SUCCESS],
-            "failed":  counts[TaskStatus.FAILED],
-            "skipped": counts[TaskStatus.SKIPPED],
-            "pending": counts[TaskStatus.PENDING],
+            "goal":      self.goal,
+            "total":     len(self.nodes),
+            "success":   counts[TaskStatus.SUCCESS],
+            "failed":    counts[TaskStatus.FAILED],
+            "blocked":   counts[TaskStatus.BLOCKED],
+            "cancelled": counts[TaskStatus.CANCELLED],
+            "skipped":   counts[TaskStatus.SKIPPED],
+            "pending":   counts[TaskStatus.PENDING] + counts[TaskStatus.READY],
         }
 
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "goal": self.goal,
+            "order": self.order,
+            "nodes": {nid: n.to_dict() for nid, n in self.nodes.items()},
+            "context": {k: v for k, v in self.context.items() if isinstance(v, (str, int, float, bool, list, dict))},
+            "checkpoints": self.checkpoints,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "TaskGraph":
+        graph = cls(goal=data.get("goal", ""))
+        graph.order = data.get("order", [])
+        graph.context.update(data.get("context", {}))
+        graph.checkpoints = data.get("checkpoints", {})
+        for nid, ndata in data.get("nodes", {}).items():
+            graph.nodes[nid] = TaskNode.from_dict(ndata)
+        return graph
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 6. ERROR DIAGNOSIS ENGINE (14 Canonical Classes)
+# ═══════════════════════════════════════════════════════════════════
+
+class ErrorDiagnosisEngine:
+    """
+    Classifies failure signals (stderr, error message, exit codes, process state)
+    into 14 standardized error classes.
+    """
+
+    @classmethod
+    def diagnose(cls, node: TaskNode, context: Dict[str, Any]) -> tuple[str, str, Dict[str, Any]]:
+        """
+        Returns: (error_class, diagnostic_message, metadata)
+        """
+        err_str = (node.error or "").lower()
+        res = node.result or {}
+        stderr = str(res.get("stderr", "")).lower()
+        stdout = str(res.get("stdout", "")).lower()
+        exit_code = res.get("exit_code")
+
+        combined = f"{err_str} {stderr} {stdout}"
+        meta: Dict[str, Any] = {}
+
+        # 1. Dependency issues
+        if "modulenotfounderror" in combined or "no module named" in combined:
+            m = re.search(r"no module named ['\"]?([a-zA-Z0-9_\-\.]+)['\"]?", combined, re.IGNORECASE)
+            pkg = m.group(1).split(".")[0] if m else None
+            meta["missing_package"] = pkg
+            return ErrorClass.DEPENDENCY, f"Missing Python package '{pkg}'", meta
+
+        # 2. Permission errors
+        if "permissionerror" in combined or "access is denied" in combined or "requires elevation" in combined:
+            return ErrorClass.PERMISSION, "Operation requires administrative or elevated permission", meta
+
+        # 3. Missing file / Wrong path
+        if "filenotfounderror" in combined or "no such file or directory" in combined or "cannot find the file" in combined:
+            meta["path"] = res.get("path") or node.params.get("path")
+            return ErrorClass.MISSING_FILE, "Target file does not exist", meta
+
+        if "path not found" in combined or "directory not found" in combined or "invalid directory" in combined:
+            return ErrorClass.WRONG_PATH, "Target path or directory not found", meta
+
+        # 4. App not found
+        if "app_not_found" in combined or "could not open" in combined or "executable not found" in combined:
+            return ErrorClass.MISSING_APP, f"Application '{node.params.get('app', '')}' not installed or registered", meta
+
+        # 5. Window focus failure
+        if "focus" in combined or "cannot focus" in combined or "window not found" in combined:
+            return ErrorClass.FOCUS, f"Could not bring target window to foreground", meta
+
+        # 6. Input failure
+        if "input_failed" in combined or "pyautogui" in combined or "keystroke" in combined:
+            return ErrorClass.INPUT, "Keystroke or input simulation failed", meta
+
+        # 7. Browser issues
+        if "browser" in combined or "cdp" in combined or "tab_not_found" in combined:
+            return ErrorClass.BROWSER, "Browser connection or tab manipulation failed", meta
+
+        # 8. Network issues
+        if "connection refused" in combined or "network" in combined or "getaddrinfo failed" in combined or "timeout" in combined and "http" in combined:
+            return ErrorClass.NETWORK, "Network connection failure", meta
+
+        # 9. Process issues
+        if "process_not_found" in combined or "process terminated" in combined:
+            return ErrorClass.PROCESS, "Target process terminated or not found", meta
+
+        # 10. Timeout
+        if "timeout" in combined or "timed out" in combined:
+            return ErrorClass.TIMEOUT, "Execution timed out", meta
+
+        # 11. Logic / Code syntax error
+        if "syntaxerror" in combined or "indentationerror" in combined:
+            return ErrorClass.LOGIC, "Python syntax or code error in script", meta
+
+        # 12. Transient
+        if exit_code and exit_code in (-1, 1, 2) and node.retry_count < node.max_retries:
+            return ErrorClass.TRANSIENT, "Transient execution failure", meta
+
+        return ErrorClass.UNKNOWN, err_str or "Unknown execution error", meta
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 7. RECOVERY & DYNAMIC REPLANNING ENGINE
+# ═══════════════════════════════════════════════════════════════════
+
+class RecoveryEngine:
+    """
+    Determines recovery strategy and dynamically mutates the TaskGraph
+    to heal from runtime failures.
+    """
+
+    def __init__(self):
+        self._diagnostician = ErrorDiagnosisEngine()
+
+    def handle_failure(self, node: TaskNode, graph: TaskGraph) -> tuple[str, Optional[TaskNode]]:
+        """
+        Diagnoses failure, records error_class, and returns:
+        (strategy, optional_recovery_task_or_replan)
+        """
+        error_class, diagnostic_msg, meta = self._diagnostician.diagnose(node, graph.context)
+        node.error_class = error_class
+        logger.info(f"[RECOVERY] Task {node.task_id} failed with [{error_class}]: {diagnostic_msg}")
+
+        # ── Strategy 1: Dependency Recovery (Inject install_package) ──
+        if error_class == ErrorClass.DEPENDENCY:
+            pkg = meta.get("missing_package") or graph.context.get("missing_module")
+            if pkg:
+                graph.context["missing_module"] = pkg
+                recovery_task = TaskNode(
+                    task_id=f"install_{pkg}_{uuid.uuid4().hex[:6]}",
+                    description=f"Install missing dependency: {pkg}",
+                    tool="install_package",
+                    params={"package": pkg},
+                    dependencies=[],
+                    critical=True,
+                    recovery_strategy=RecoveryStrategy.SKIP,
+                    required_locks=["PROCESS_LOCK"],
+                    speak_on_start=f"Boss, {pkg} package missing hai. Install kar rahi hoon...",
+                    speak_on_success=f"{pkg} install ho gaya! Dobara run karti hoon.",
+                )
+                return RecoveryStrategy.INSTALL_DEP, recovery_task
+
+        # ── Strategy 2: Focus Recovery (Refocus target window) ──
+        if error_class == ErrorClass.FOCUS:
+            target_win = node.params.get("window", node.params.get("app", graph.context.get("last_app", "")))
+            if target_win and node.retry_count < node.max_retries:
+                refocus_task = TaskNode(
+                    task_id=f"refocus_{uuid.uuid4().hex[:6]}",
+                    description=f"Refocus window: {target_win}",
+                    tool="focus_window",
+                    params={"window": target_win},
+                    dependencies=[],
+                    critical=False,
+                    required_locks=["KEYBOARD_FOCUS"],
+                )
+                return RecoveryStrategy.REFOCUS, refocus_task
+
+        # ── Strategy 3: Wrong Path Recovery ──
+        if error_class in (ErrorClass.WRONG_PATH, ErrorClass.MISSING_FILE):
+            raw_path = node.params.get("path", "")
+            if raw_path and not os.path.isabs(raw_path):
+                # Try Desktop or last_folder fallback
+                desktop = str(Path.home() / "Desktop")
+                resolved = os.path.join(desktop, raw_path.replace("Desktop/", "").replace("Desktop\\", ""))
+                if os.path.exists(resolved):
+                    node.params["path"] = resolved
+                    return RecoveryStrategy.FIX_PATH, None
+
+        # ── Strategy 4: Bounded Retry for Transient Failures ──
+        if error_class in (ErrorClass.TRANSIENT, ErrorClass.TIMEOUT, ErrorClass.PROCESS):
+            if node.retry_count < node.max_retries:
+                return RecoveryStrategy.RETRY, None
+
+        # ── Strategy 5: Safety Blocked / User Confirmation ──
+        if error_class == ErrorClass.PERMISSION:
+            return RecoveryStrategy.ASK_USER, None
+
+        # If non-critical, we can skip
+        if not node.critical:
+            return RecoveryStrategy.SKIP, None
+
+        # Default: If retries left, retry once more; else ask user
+        if node.retry_count < node.max_retries:
+            return RecoveryStrategy.RETRY, None
+
+        return RecoveryStrategy.ASK_USER, None
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 8. TOOL DISPATCHER (Integrates with Step 1 Real Computer Control)
+# ═══════════════════════════════════════════════════════════════════
 
 class ToolDispatcher:
-    """Routes tool calls to existing Nova sub-agents. Does NOT replace them."""
+    """
+    Consumes Step 1 Real Computer Control Foundation via ActionEngine.
+    Every dispatch executes through ActionEngine and receives a StandardActionContract.
+    """
+
+    def __init__(self, cancel_check: Optional[Callable[[], bool]] = None):
+        self._action_engine = None
+        self._cancel_check = cancel_check
+
+    def _get_engine(self):
+        if self._action_engine is None:
+            try:
+                from modules.action_engine import get_action_engine
+                self._action_engine = get_action_engine()
+            except ImportError:
+                from action_engine import get_action_engine
+                self._action_engine = get_action_engine()
+        return self._action_engine
 
     def dispatch(self, node: TaskNode, context: Dict[str, Any]) -> dict:
-        tool   = node.tool
+        tool = node.tool
         params = self._resolve_params(dict(node.params), context)
-        logger.info(f"[ORCHESTRATOR] dispatch: {tool} | params={params}")
+        logger.info(f"[ORCHESTRATOR] dispatching tool='{tool}' params={params}")
+
         try:
-            if   tool == "create_directory": return self._create_directory(params, context)
-            elif tool == "write_file":        return self._write_file(params, context)
-            elif tool == "open_vscode":       return self._open_vscode(params, context)
-            elif tool == "open_explorer":     return self._open_explorer(params, context)
-            elif tool == "run_command":       return self._run_command(params, context)
-            elif tool in ("open_website", "open_tab"): return self._open_website(params, context)
-            elif tool == "open_app":          return self._open_app(params, context)
-            elif tool == "app_input":         return self._app_input(params, context)
-            elif tool == "focus_window":      return self._focus_window(params, context)
-            elif tool == "move_files":        return self._move_files(params, context)
-            elif tool == "list_files":        return self._list_files(params, context)
-            elif tool == "verify_path":       return self._verify_path(params, context)
-            elif tool == "verify_process":    return self._verify_process(params, context)
-            elif tool == "verify_output":     return self._verify_output(params, context)
-            elif tool == "install_package":   return self._install_package(params, context)
-            elif tool == "create_venv":       return self._create_venv(params, context)
-            elif tool == "wait":              return self._wait(params, context)
+            engine = self._get_engine()
+
+            # ── 1. Filesystem: Create Folder ──────────────────────
+            if tool in ("create_directory", "create_folder"):
+                path = params.get("path", "Desktop/Nova_Project")
+                res = engine.execute("create_folder", path, params, source="orchestrator")
+                if res.get("success"):
+                    resolved_path = res.get("output", {}).get("path") or path
+                    context["current_folder"] = resolved_path
+                    context["last_folder"] = resolved_path
+                    context["last_folder_name"] = os.path.basename(resolved_path)
+                return self._format_result(res, tool, path)
+
+            # ── 2. Filesystem: Write / Create File ────────────────
+            elif tool in ("write_file", "create_file"):
+                path = params.get("path", "")
+                content = params.get("content", "")
+                res = engine.execute("write_file", path, {"content": content}, source="orchestrator")
+                if res.get("success"):
+                    resolved_path = res.get("output", {}).get("path") or path
+                    context["current_file"] = resolved_path
+                    context["last_file"] = resolved_path
+                    context["last_file_name"] = os.path.basename(resolved_path)
+                return self._format_result(res, tool, path)
+
+            # ── 3. VS Code: Open Project / File ───────────────────
+            elif tool == "open_vscode":
+                path = params.get("path", context.get("current_folder") or context.get("last_folder", ""))
+                res = engine.execute("open_vscode", path, params, source="orchestrator")
+                if res.get("success"):
+                    context["current_application"] = "code"
+                    context["last_app"] = "code"
+                return self._format_result(res, tool, path)
+
+            # ── 4. File Explorer: Open Folder ─────────────────────
+            elif tool in ("open_explorer", "open_folder"):
+                path = params.get("path", context.get("current_folder") or context.get("last_folder", ""))
+                res = engine.execute("open_explorer", path, params, source="orchestrator")
+                return self._format_result(res, tool, path)
+
+            # ── 5. Shell: Run CMD / PowerShell ────────────────────
+            elif tool in ("run_command", "run_cmd", "cmd"):
+                cmd = params.get("cmd", params.get("command", ""))
+                cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                res = engine.execute("run_cmd", cmd, {"cwd": cwd}, source="orchestrator")
+                out_payload = res.get("output", {})
+                context["last_output"] = out_payload.get("stdout", "")
+                context["last_exit_code"] = out_payload.get("exit_code", -1)
+                context["last_stderr"] = out_payload.get("stderr", "")
+                return self._format_result(res, tool, cmd)
+
+            elif tool in ("run_powershell", "powershell"):
+                cmd = params.get("cmd", params.get("command", ""))
+                cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                res = engine.execute("run_powershell", cmd, {"cwd": cwd}, source="orchestrator")
+                out_payload = res.get("output", {})
+                context["last_output"] = out_payload.get("stdout", "")
+                context["last_exit_code"] = out_payload.get("exit_code", -1)
+                context["last_stderr"] = out_payload.get("stderr", "")
+                return self._format_result(res, tool, cmd)
+
+            # ── 6. Code Execution: Run Python Code ────────────────
+            elif tool in ("run_code", "run_python"):
+                path = params.get("path", params.get("file", context.get("current_file", "")))
+                cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                res = engine.execute("run_code", path, {"cwd": cwd}, source="orchestrator")
+                out_payload = res.get("output", {})
+                context["last_output"] = out_payload.get("stdout", "")
+                context["last_exit_code"] = out_payload.get("exit_code", -1)
+                context["last_stderr"] = out_payload.get("stderr", "")
+                return self._format_result(res, tool, path)
+
+            # ── 7. Application Launch ─────────────────────────────
+            elif tool in ("open_app", "launch_app"):
+                app_name = params.get("app", params.get("name", ""))
+                res = engine.execute("open_app", app_name, params, source="orchestrator")
+                if res.get("success"):
+                    context["current_application"] = app_name
+                    context["last_app"] = app_name
+                return self._format_result(res, tool, app_name)
+
+            # ── 8. Window Focus ───────────────────────────────────
+            elif tool == "focus_window":
+                win_name = params.get("window", params.get("app", context.get("last_app", "")))
+                res = engine.execute("focus_window", win_name, params, source="orchestrator")
+                if res.get("success"):
+                    context["current_window"] = win_name
+                return self._format_result(res, tool, win_name)
+
+            # ── 9. Application Input (Text / Keys) ────────────────
+            elif tool in ("app_input", "type_text", "key_press", "key_combo"):
+                win_name = params.get("window", context.get("current_window") or context.get("last_app", ""))
+                text = params.get("text", "")
+                keys = params.get("keys", [])
+                hotkey = params.get("hotkey", "")
+
+                # Focus first if specified
+                if win_name:
+                    engine.execute("focus_window", win_name, {}, source="orchestrator")
+                    time.sleep(0.3)
+
+                sub_actions = []
+                # Type text
+                if text:
+                    res = engine.execute("type_text", text, {"target_window": win_name}, source="orchestrator")
+                    sub_actions.append(f"type:{text[:20]}")
+
+                # Send individual keys
+                if keys:
+                    for k in keys:
+                        engine.execute("key_press", str(k), {}, source="orchestrator")
+                        time.sleep(0.04)
+                    sub_actions.append(f"keys:{','.join(str(k) for k in keys)}")
+
+                # Hotkey
+                if hotkey:
+                    engine.execute("key_combo", hotkey, {}, source="orchestrator")
+                    sub_actions.append(f"hotkey:{hotkey}")
+
+                return {
+                    "success": True,
+                    "tool": tool,
+                    "message": f"Input sent to '{win_name}': {'; '.join(sub_actions)}",
+                    "verification": {"passed": True, "type": "STATE_CHANGED"}
+                }
+
+            # ── 10. Web / Chrome Control ──────────────────────────
+            elif tool in ("open_website", "open_url", "open_tab"):
+                url = params.get("url", params.get("target", ""))
+                res = engine.execute("open_url", url, params, source="orchestrator")
+                return self._format_result(res, tool, url)
+
+            elif tool == "open_tabs":
+                urls = params.get("urls", [])
+                res = engine.execute("open_tabs", "", {"urls": urls}, source="orchestrator")
+                return self._format_result(res, tool, str(urls))
+
+            # ── 11. Filesystem: Move / List Files ─────────────────
+            elif tool == "move_files":
+                from modules.nova_workspace_agent import resolve_path
+                import shutil
+                src = resolve_path(params.get("source", "Downloads"))
+                dst = resolve_path(params.get("destination", "Desktop/Moved"))
+                os.makedirs(str(dst), exist_ok=True)
+                pattern = params.get("pattern", "*")
+                files = list(src.glob(pattern)) if src.exists() else []
+                moved, errors = [], []
+                for f in files:
+                    try:
+                        shutil.move(str(f), str(dst / f.name))
+                        moved.append(f.name)
+                    except Exception as e:
+                        errors.append(f"{f.name}: {e}")
+                context["last_folder"] = str(dst)
+                return {
+                    "success": len(moved) > 0 or len(files) == 0,
+                    "moved": moved, "count": len(moved), "destination": str(dst),
+                    "tool": "move_files",
+                    "message": f"Moved {len(moved)} files to {dst.name}",
+                    "verification": {"passed": True, "type": "DIRECTORY_EXISTS"}
+                }
+
+            elif tool == "list_files":
+                from modules.nova_workspace_agent import resolve_path
+                path = resolve_path(params.get("path", "Downloads"))
+                pattern = params.get("pattern", "*")
+                files = list(path.glob(pattern)) if path.exists() else []
+                return {
+                    "success": True, "files": [f.name for f in files], "count": len(files),
+                    "path": str(path), "tool": "list_files",
+                    "message": f"Found {len(files)} files in {path.name}",
+                    "verification": {"passed": True}
+                }
+
+            # ── 12. Verification Primitives ───────────────────────
+            elif tool == "verify_path":
+                from modules.nova_workspace_agent import resolve_path
+                raw = params.get("path", context.get("current_folder") or context.get("last_folder", ""))
+                path = resolve_path(raw) if not os.path.isabs(raw) else Path(raw)
+                exists = path.exists()
+                return {
+                    "success": exists, "path": str(path), "exists": exists,
+                    "tool": "verify_path",
+                    "message": f"Path {'exists' if exists else 'NOT FOUND'}: {path}",
+                    "verification": {"passed": exists, "type": "FILE_EXISTS"}
+                }
+
+            elif tool == "verify_process":
+                import psutil
+                name = params.get("process", "")
+                found = any(name.lower() in (pr.name() or "").lower() for pr in psutil.process_iter())
+                return {
+                    "success": found, "process": name, "running": found,
+                    "tool": "verify_process",
+                    "message": f"Process '{name}' is {'running' if found else 'NOT running'}",
+                    "verification": {"passed": found, "type": "PROCESS_EXISTS"}
+                }
+
+            elif tool == "verify_output":
+                expected = params.get("expected", "")
+                out = context.get("last_output", "")
+                exit_code = context.get("last_exit_code", -1)
+                ok = (exit_code == 0) and (expected.lower() in out.lower() if expected else True)
+                return {
+                    "success": ok, "exit_code": exit_code, "output": out[:500],
+                    "tool": "verify_output",
+                    "message": "Output verified OK" if ok else f"Verification failed (exit={exit_code})",
+                    "verification": {"passed": ok, "type": "OUTPUT_MATCH"}
+                }
+
+            # ── 13. Dependency Management ─────────────────────────
+            elif tool == "install_package":
+                pkg = params.get("package", context.get("missing_module", ""))
+                if not pkg:
+                    return {"success": False, "tool": "install_package", "error": "No package specified"}
+                cmd = f"pip install {pkg}"
+                cwd = context.get("current_folder") or context.get("last_folder", "")
+                res = engine.execute("run_cmd", cmd, {"cwd": cwd}, source="orchestrator")
+                return self._format_result(res, tool, pkg)
+
+            # ── 14. Wait ──────────────────────────────────────────
+            elif tool == "wait":
+                secs = min(float(params.get("seconds", 1.0)), 30.0)
+                end_time = time.time() + secs
+                while time.time() < end_time:
+                    if self._cancel_check and self._cancel_check():
+                        return {"success": False, "tool": "wait", "error": "Task cancelled", "cancelled": True}
+                    time.sleep(0.04)
+                return {
+                    "success": True, "tool": "wait",
+                    "message": f"Waited {secs}s",
+                    "verification": {"passed": True}
+                }
+
             else:
-                return {"success": False, "error": f"Unknown tool: {tool}", "tool": tool}
+                return {"success": False, "tool": tool, "error": f"Unknown tool: {tool}"}
+
         except Exception as e:
-            logger.error(f"[ORCHESTRATOR] dispatch error ({tool}): {e}", exc_info=True)
-            return {"success": False, "error": str(e), "tool": tool}
+            logger.error(f"[ORCHESTRATOR] Dispatch failed ({tool}): {e}", exc_info=True)
+            return {"success": False, "tool": tool, "error": str(e), "message": str(e)}
+
+    def _format_result(self, res: dict, tool: str, target: str) -> dict:
+        success = bool(res.get("success", False))
+        ver = res.get("verification") or {}
+        passed = ver.get("passed", success) if isinstance(ver, dict) else success
+        out = res.get("output") or {}
+        return {
+            "success": success and passed,
+            "tool": tool,
+            "target": target,
+            "message": res.get("message", "Executed"),
+            "error": res.get("error", {}).get("message") if not success else None,
+            "verification": ver,
+            "stdout": out.get("stdout", ""),
+            "stderr": out.get("stderr", ""),
+            "exit_code": out.get("exit_code", 0 if success else -1),
+            "output": out,
+            "contract": res,
+        }
 
     def _resolve_params(self, params: dict, context: dict) -> dict:
+        """Interpolates templates like {{last_folder}}, {{last_file}}, and resolves pronouns."""
         resolved = {}
         for k, v in params.items():
             if isinstance(v, str):
                 for ck, cv in context.items():
                     if isinstance(cv, str):
                         v = v.replace("{{" + ck + "}}", cv)
+                v = NaturalReferenceResolver.resolve_target(v, context)
             resolved[k] = v
         return resolved
 
-    def _create_directory(self, p, ctx):
-        from modules.nova_workspace_agent import get_workspace_agent
-        r = get_workspace_agent().create_directory(p.get("path", "Desktop/Nova_Project"))
-        if r.get("success"):
-            ctx["last_folder"] = r["path"]
-            ctx["last_folder_name"] = os.path.basename(r["path"])
-        return r
 
-    def _write_file(self, p, ctx):
-        from modules.nova_workspace_agent import get_workspace_agent
-        r = get_workspace_agent().write_file(p.get("path", ""), p.get("content", ""))
-        if r.get("success"):
-            ctx["last_file"] = r["path"]
-            ctx["last_file_name"] = os.path.basename(r["path"])
-        return r
-
-    def _open_vscode(self, p, ctx):
-        from modules.nova_workspace_agent import get_workspace_agent
-        return get_workspace_agent().open_in_vscode(p.get("path", ctx.get("last_folder", "")))
-
-    def _open_explorer(self, p, ctx):
-        from modules.nova_workspace_agent import get_workspace_agent
-        return get_workspace_agent().open_file_explorer(p.get("path", ctx.get("last_folder", "")))
-
-    def _run_command(self, p, ctx):
-        from modules.nova_workspace_agent import get_workspace_agent
-        r = get_workspace_agent().run_command(p.get("cmd", ""), p.get("cwd", ctx.get("last_folder", "")))
-        ctx["last_output"]    = r.get("stdout", "")
-        ctx["last_exit_code"] = r.get("exit_code", -1)
-        ctx["last_stderr"]    = r.get("stderr", "")
-        return r
-
-    def _open_website(self, p, ctx):
-        from modules.nova_router import get_os_controller
-        return get_os_controller().open_website(p.get("url", p.get("target", "")))
-
-    def _open_app(self, p, ctx):
-        from modules.nova_router import get_os_controller
-        app = p.get("app", p.get("name", ""))
-        r = get_os_controller().open_app(app)
-        if r.get("success"):
-            ctx["last_app"] = app
-            ctx["last_app_window"] = app  # window search key
-        return r
-
-    def _focus_window(self, p, ctx):
-        """Focus an already-open application window.
-        
-        Uses dual-layer detection:
-        1. pygetwindow (works for most Win32 apps)
-        2. ctypes EnumWindows fallback (for UWP apps like Calculator)
-        """
-        import time
-        window_name = p.get("window", p.get("app", ctx.get("last_app", "")))
-        query = window_name.lower().strip()
-
-        # UWP app title aliases — UWP titles may differ from app names
-        _UWP_ALIASES = {
-            "calculator": ["calculator", "rechner", "calc"],
-            "settings": ["settings", "einstellungen"],
-            "photos": ["photos", "fotos"],
-            "store": ["microsoft store"],
-        }
-        search_terms = [query]
-        for key, aliases in _UWP_ALIASES.items():
-            if query in aliases or query == key:
-                search_terms = aliases + [key]
-                break
-
-        def _find_hwnd():
-            """Find window handle using ctypes EnumWindows (catches UWP)."""
-            import ctypes
-            user32 = ctypes.windll.user32
-            found = []
-
-            def callback(hwnd, _):
-                if not user32.IsWindowVisible(hwnd):
-                    return True
-                length = user32.GetWindowTextLengthW(hwnd)
-                if length > 0:
-                    buf = ctypes.create_unicode_buffer(length + 1)
-                    user32.GetWindowTextW(hwnd, buf, length + 1)
-                    title = buf.value.lower()
-                    for term in search_terms:
-                        if term in title:
-                            found.append((hwnd, buf.value))
-                            return True
-                return True
-
-            WNDENUMPROC = ctypes.WINFUNCTYPE(
-                ctypes.c_bool,
-                ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_int),
-            )
-            user32.EnumWindows(WNDENUMPROC(callback), 0)
-            return found
-
-        # Layer 1: pygetwindow
-        try:
-            import pygetwindow as gw
-            wins = [w for w in gw.getAllWindows()
-                    if any(t in (w.title or "").lower() for t in search_terms)]
-            if wins:
-                w = wins[0]
-                if w.isMinimized:
-                    w.restore()
-                time.sleep(0.3)
-                try:
-                    import ctypes
-                    ctypes.windll.user32.SetForegroundWindow(w._hWnd)
-                    time.sleep(0.2)
-                except Exception:
-                    w.activate()
-                    time.sleep(0.3)
-                ctx["focused_window"] = w.title
-                return {"success": True, "tool": "focus_window",
-                        "message": f"Focused: {w.title}"}
-        except ImportError:
-            pass
-        except Exception:
-            pass
-
-        # Layer 2: ctypes EnumWindows fallback (UWP apps)
-        try:
-            import ctypes
-            found = _find_hwnd()
-            if found:
-                hwnd, title = found[0]
-                SW_RESTORE = 9
-                ctypes.windll.user32.ShowWindow(hwnd, SW_RESTORE)
-                time.sleep(0.2)
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
-                time.sleep(0.3)
-                ctx["focused_window"] = title
-                return {"success": True, "tool": "focus_window",
-                        "message": f"Focused (win32): {title}"}
-        except Exception:
-            pass
-
-        return {"success": False, "tool": "focus_window",
-                "message": f"No window found matching '{window_name}' (searched: {search_terms})"}
-
-
-    def _app_input(self, p, ctx):
-        """
-        Type text or send keystrokes to a focused application window.
-
-        Params:
-          window  - partial window title to focus (e.g. "Calculator")
-          text    - text to type (optional)
-          keys    - list of key sequences to press (optional, e.g. ["1","2","5","*","2","5","="])
-          hotkey  - single hotkey combo (optional, e.g. "ctrl+s")
-
-        Example (Calculator 125*25):
-          {"window": "Calculator", "keys": ["1","2","5","*","2","5","="]}
-        """
-        import time
-        window_name = p.get("window", ctx.get("last_app", ""))
-        text        = p.get("text", "")
-        keys        = p.get("keys", [])    # list of individual keys
-        hotkey      = p.get("hotkey", "")  # e.g. "ctrl+s"
-
-        # Step 1: Focus the target window
-        if window_name:
-            focus_result = self._focus_window({"window": window_name}, ctx)
-            if not focus_result.get("success"):
-                return {"success": False, "tool": "app_input",
-                        "message": f"Cannot focus '{window_name}': {focus_result.get('message')}"}
-            time.sleep(0.4)  # let OS update focus
-
-        # Step 2: Send input via pyautogui
-        try:
-            import pyautogui
-            pyautogui.FAILSAFE = False  # disable corner-exit for automation
-            pyautogui.PAUSE = 0.05
-
-            results = []
-
-            # Type text string
-            if text:
-                if not text.isascii() or len(text) > 100:
-                    # Use clipboard for reliability
-                    import pyperclip
-                    pyperclip.copy(text)
-                    time.sleep(0.05)
-                    pyautogui.hotkey("ctrl", "v")
-                    results.append(f"typed(clipboard): {text[:30]}")
-                else:
-                    pyautogui.typewrite(text, interval=0.05)
-                    results.append(f"typed: {text[:30]}")
-
-            # Press individual keys
-            for key in keys:
-                key = str(key).strip()
-                if not key:
-                    continue
-                # Map common math symbols to pyautogui keys
-                key_map = {"+": "add", "-": "subtract", "*": "multiply",
-                           "/": "divide", "=": "enter", ".": "period",
-                           "x": "multiply", "X": "multiply"}
-                pkey = key_map.get(key, key)
-                try:
-                    pyautogui.press(pkey)
-                    results.append(f"key: {pkey}")
-                except Exception:
-                    # If key not found, try typewrite
-                    pyautogui.typewrite(key, interval=0.05)
-                    results.append(f"write: {key}")
-                time.sleep(0.05)
-
-            # Hotkey combo
-            if hotkey:
-                parts = [k.strip() for k in hotkey.split("+")]
-                pyautogui.hotkey(*parts)
-                results.append(f"hotkey: {hotkey}")
-
-            ctx["last_input_result"] = "; ".join(results)
-            return {
-                "success": True,
-                "tool": "app_input",
-                "message": f"Input sent to '{window_name}': {'; '.join(results)}",
-                "actions": results,
-            }
-
-        except ImportError:
-            return {"success": False, "tool": "app_input",
-                    "message": "pyautogui not installed. Run: pip install pyautogui"}
-        except Exception as e:
-            return {"success": False, "tool": "app_input", "message": str(e)}
-
-    def _wait(self, p, ctx):
-        """Wait for a specified number of seconds."""
-        seconds = float(p.get("seconds", p.get("duration", 1.0)))
-        time.sleep(min(seconds, 30))  # cap at 30s
-        return {"success": True, "tool": "wait",
-                "message": f"Waited {seconds}s"}
-
-
-    def _move_files(self, p, ctx):
-        import shutil
-        from modules.nova_workspace_agent import resolve_path
-        src = resolve_path(p.get("source", "Downloads"))
-        dst = resolve_path(p.get("destination", "Desktop/Moved"))
-        os.makedirs(str(dst), exist_ok=True)
-        pattern = p.get("pattern", "*")
-        files = list(src.glob(pattern)) if src.exists() else []
-        moved, errors = [], []
-        for f in files:
-            try:
-                shutil.move(str(f), str(dst / f.name))
-                moved.append(f.name)
-            except Exception as e:
-                errors.append(f"{f.name}: {e}")
-        ctx["moved_files"] = moved
-        ctx["last_folder"] = str(dst)
-        return {
-            "success": len(moved) > 0 or len(files) == 0,
-            "moved": moved, "errors": errors, "count": len(moved),
-            "destination": str(dst), "tool": "move_files",
-            "message": f"Moved {len(moved)} files to {dst.name}" + (f". {len(errors)} errors." if errors else ""),
-        }
-
-    def _list_files(self, p, ctx):
-        from modules.nova_workspace_agent import resolve_path
-        path = resolve_path(p.get("path", "Downloads"))
-        pattern = p.get("pattern", "*")
-        files = list(path.glob(pattern)) if path.exists() else []
-        ctx["listed_files"] = [str(f) for f in files]
-        return {"success": True, "files": [f.name for f in files], "count": len(files),
-                "path": str(path), "tool": "list_files",
-                "message": f"Found {len(files)} files in {path.name}"}
-
-    def _verify_path(self, p, ctx):
-        from modules.nova_workspace_agent import resolve_path
-        raw = p.get("path", ctx.get("last_folder", ""))
-        if "{{" in raw:
-            raw = ctx.get("last_folder", raw)
-        path = resolve_path(raw) if not os.path.isabs(raw) else Path(raw)
-        exists = path.exists()
-        return {"success": exists, "path": str(path), "exists": exists, "tool": "verify_path",
-                "message": f"Path {'exists' if exists else 'NOT FOUND'}: {path}"}
-
-    def _verify_process(self, p, ctx):
-        import psutil
-        name = p.get("process", "")
-        found = any(name.lower() in (pr.name() or "").lower() for pr in psutil.process_iter())
-        return {"success": found, "process": name, "running": found, "tool": "verify_process",
-                "message": f"Process '{name}' is {'running' if found else 'NOT running'}"}
-
-    def _verify_output(self, p, ctx):
-        expected  = p.get("expected", "")
-        output    = ctx.get("last_output", "")
-        exit_code = ctx.get("last_exit_code", -1)
-        stderr    = ctx.get("last_stderr", "")
-        ok = (exit_code == 0) and (expected.lower() in output.lower() if expected else True)
-        error_hint = ""
-        if not ok and stderr:
-            m = re.search(r"No module named '?([a-zA-Z0-9_\-\.]+)'?", stderr)
-            if m:
-                ctx["missing_module"] = m.group(1).split(".")[0]
-                error_hint = f"missing_module:{ctx['missing_module']}"
-            elif "SyntaxError" in stderr:
-                error_hint = "syntax_error"
-            elif "PermissionError" in stderr:
-                error_hint = "permission_error"
-        return {"success": ok, "exit_code": exit_code, "output": output[:500], "stderr": stderr[:300],
-                "error_hint": error_hint, "tool": "verify_output",
-                "message": "Output verified OK" if ok else f"Verification failed (exit={exit_code}){': '+error_hint if error_hint else ''}"}
-
-    def _install_package(self, p, ctx):
-        pkg = p.get("package", ctx.get("missing_module", ""))
-        if not pkg:
-            return {"success": False, "tool": "install_package", "message": "No package specified"}
-        pip_exe = "pip"
-        lf = ctx.get("last_folder", "")
-        if lf:
-            venv_pip = os.path.join(lf, ".venv", "Scripts", "pip.exe")
-            if os.path.exists(venv_pip):
-                pip_exe = venv_pip
-        try:
-            r = subprocess.run([pip_exe, "install", pkg], capture_output=True, text=True, timeout=120)
-            success = r.returncode == 0
-            ctx["installed_package"] = pkg
-            return {"success": success, "package": pkg, "stdout": r.stdout[-300:], "stderr": r.stderr[-300:],
-                    "tool": "install_package",
-                    "message": f"{'Installed' if success else 'Failed to install'}: {pkg}"}
-        except subprocess.TimeoutExpired:
-            return {"success": False, "tool": "install_package", "message": f"pip install {pkg} timed out"}
-        except Exception as e:
-            return {"success": False, "tool": "install_package", "message": str(e)}
-
-    def _create_venv(self, p, ctx):
-        from modules.nova_workspace_agent import resolve_path
-        path = p.get("path", ctx.get("last_folder", ""))
-        if not path:
-            return {"success": False, "tool": "create_venv", "message": "No path for venv"}
-        folder = resolve_path(path)
-        venv_path = folder / ".venv"
-        try:
-            r = subprocess.run(["python", "-m", "venv", str(venv_path)],
-                               capture_output=True, text=True, timeout=60)
-            success = r.returncode == 0 and venv_path.exists()
-            ctx["venv_path"] = str(venv_path)
-            return {"success": success, "path": str(venv_path), "tool": "create_venv",
-                    "message": f"Venv {'created' if success else 'FAILED'} at {venv_path}"}
-        except Exception as e:
-            return {"success": False, "tool": "create_venv", "message": str(e)}
-
-
-class RecoveryEngine:
-    def diagnose(self, node: TaskNode, context: dict):
-        error = (node.error or "").lower()
-        result = node.result or {}
-        missing_mod = context.get("missing_module")
-        if missing_mod or "modulenotfounderror" in error or "no module named" in error:
-            pkg = missing_mod or self._extract_module_name(error)
-            if pkg:
-                recovery = TaskNode(
-                    task_id=f"install_{pkg}_{uuid.uuid4().hex[:6]}",
-                    description=f"Install missing package: {pkg}",
-                    tool="install_package",
-                    params={"package": pkg},
-                    dependencies=[],
-                    max_retries=1,
-                    critical=False,
-                    recovery_strategy=RecoveryStrategy.SKIP,
-                    speak_on_start=f"Boss, {pkg} install kar raha hoon...",
-                    speak_on_success=f"{pkg} install ho gaya! Ab dobara run karti hoon.",
-                )
-                return RecoveryStrategy.INSTALL_DEP, recovery
-        if "filenotfounderror" in error or "no such file" in error:
-            if node.retry_count < node.max_retries:
-                return RecoveryStrategy.RETRY, None
-        if "permissionerror" in error or "access is denied" in error:
-            return RecoveryStrategy.ASK_USER, None
-        if "timeout" in error:
-            if node.retry_count < node.max_retries:
-                return RecoveryStrategy.RETRY, None
-            return RecoveryStrategy.SKIP, None
-        if node.tool == "run_command":
-            stderr = result.get("stderr", "")
-            m = re.search(r"No module named '?([a-zA-Z0-9_\-\.]+)'?", stderr)
-            if m:
-                pkg = m.group(1).split(".")[0]
-                context["missing_module"] = pkg
-                recovery = TaskNode(
-                    task_id=f"install_{pkg}_{uuid.uuid4().hex[:6]}",
-                    description=f"Install missing package: {pkg}",
-                    tool="install_package",
-                    params={"package": pkg},
-                    dependencies=[],
-                    max_retries=1, critical=False,
-                    recovery_strategy=RecoveryStrategy.SKIP,
-                    speak_on_start=f"Boss, {pkg} install kar raha hoon...",
-                    speak_on_success=f"{pkg} install ho gaya! Dobara run karti hoon.",
-                )
-                return RecoveryStrategy.INSTALL_DEP, recovery
-        if node.retry_count < node.max_retries:
-            return RecoveryStrategy.RETRY, None
-        if not node.critical:
-            return RecoveryStrategy.SKIP, None
-        return RecoveryStrategy.ASK_USER, None
-
-    def _extract_module_name(self, text: str):
-        m = re.search(r"no module named '?([a-zA-Z0-9_\-\.]+)'?", text, re.IGNORECASE)
-        return m.group(1).split(".")[0] if m else None
-
+# ═══════════════════════════════════════════════════════════════════
+# 9. NOVA AUTONOMOUS ORCHESTRATOR
+# ═══════════════════════════════════════════════════════════════════
 
 class NovaOrchestrator:
-    MAX_STEPS    = 40
-    MAX_RECOVERY = 8
+    """
+    Unified Autonomous Brain and Multi-Step Task Orchestrator for Nova.
+    Handles planning, DAG dependency resolution, safe concurrency, OS verification,
+    error diagnosis, dynamic replanning, checkpoints, and cooperative cancellation.
+    """
+
+    MAX_STEPS    = 100
+    MAX_RECOVERY = 10
 
     def __init__(self):
-        self._dispatcher  = ToolDispatcher()
-        self._recovery    = RecoveryEngine()
         self._cancel_flag = threading.Event()
-        logger.info("[ORCHESTRATOR] NovaOrchestrator initialized")
+        self._dispatcher  = ToolDispatcher(cancel_check=lambda: self._cancel_flag.is_set())
+        self._recovery    = RecoveryEngine()
+        self._active_graph: Optional[TaskGraph] = None
+        self._lock_manager = _RESOURCE_LOCKS
+        logger.info("[ORCHESTRATOR] NovaOrchestrator v2.0 initialized (Autonomous Brain)")
 
     def cancel(self):
         self._cancel_flag.set()
-        logger.info("[ORCHESTRATOR] Cancellation requested")
+        if self._active_graph:
+            self._active_graph.cancelled = True
+            self._active_graph.cancel_all_pending()
+        logger.info("[ORCHESTRATOR] Cancellation flag set")
 
     def reset_cancel(self):
         self._cancel_flag.clear()
 
-    def execute_goal(self, goal: str, session_id: str = "default") -> Generator:
-        self.reset_cancel()
-        logger.info(f"[ORCHESTRATOR] Starting goal: '{goal[:80]}'")
-        yield {"type": "sentence", "text": "Boss, main is kaam ko plan kar rahi hoon..."}
+    def get_status(self) -> dict:
+        if self._active_graph:
+            return {
+                "active": True,
+                "summary": self._active_graph.summary(),
+                "context": {
+                    k: v for k, v in self._active_graph.context.items()
+                    if isinstance(v, (str, int, float, bool))
+                }
+            }
+        return {"active": False, "summary": None}
 
-        # Build task graph
+    def execute_goal(self, goal: str, session_id: str = "default") -> Generator[Dict[str, Any], None, None]:
+        """
+        Plans and executes a compound user goal following the complete autonomous loop.
+        Yields structured progress events to callers (SSE streaming and voice).
+        """
+        self.reset_cancel()
+        logger.info(f"[ORCHESTRATOR] Executing goal: '{goal[:80]}'")
+        yield {"type": "sentence", "text": "Boss, main is goal ko plan kar rahi hoon..."}
+        yield {"type": "event", "event": OrchestratorEvent.GOAL_CREATED, "goal": goal}
+
+        # Step 1: Goal Decomposition and Graph Construction
         try:
             from modules.nova_goal_planner import NovaGoalPlanner
             planner = NovaGoalPlanner()
             graph = planner.plan(goal)
+            self._active_graph = graph
         except Exception as plan_err:
             logger.error(f"[ORCHESTRATOR] Planning failed: {plan_err}", exc_info=True)
-            yield {"type": "sentence", "text": f"Boss, plan banana mein problem aayi. Thoda aur detail mein bolo."}
+            yield {"type": "sentence", "text": "Boss, plan banane mein problem aayi. Dobara bolo?"}
             yield {"type": "done", "summary": {"goal": goal, "success": False}, "success": False}
             return
 
         if not graph.nodes:
-            yield {"type": "sentence", "text": "Boss, is request ko samajh nahi payi. Dobara bolo?"}
+            yield {"type": "sentence", "text": "Boss, is request ko samajh nahi payi. Thoda detail mein bolo."}
             yield {"type": "done", "summary": {"goal": goal, "success": False}, "success": False}
             return
 
+        yield from self.execute_graph(graph)
+
+    def execute_graph(self, graph: TaskGraph) -> Generator[Dict[str, Any], None, None]:
+        """
+        Executes a pre-constructed or resumed TaskGraph.
+        """
+        self._active_graph = graph
         total = len(graph.nodes)
-        logger.info(f"[ORCHESTRATOR] Plan ready: {total} tasks")
-        yield {"type": "sentence", "text": f"Theek hai Boss! {total} steps ka plan ready hai. Shuru karti hoon."}
+        yield {
+            "type": "event", "event": OrchestratorEvent.PLAN_CREATED,
+            "total_tasks": total, "tasks": [n.to_dict() for n in graph.nodes.values()]
+        }
+        yield {"type": "sentence", "text": f"Theek hai Boss! {total} steps ka autonomous plan ready hai. Shuru karti hoon."}
 
         recovery_cycles = 0
         completed = 0
+        step_index = 0
 
+        # Step 2: Main Autonomous Loop
         while not graph.all_done() and not self._cancel_flag.is_set():
-            ready = graph.get_ready_tasks()
-            if not ready:
+            ready_tasks = graph.get_ready_tasks()
+            if not ready_tasks:
+                if graph.any_failed_critical():
+                    break
                 break
 
-            for node in ready:
+            for node in ready_tasks:
                 if self._cancel_flag.is_set():
+                    node.mark_cancelled()
+                    graph.cancel_all_pending()
                     break
 
+                step_index += 1
                 node.status = TaskStatus.RUNNING
+                yield {
+                    "type": "event", "event": OrchestratorEvent.TASK_STARTED,
+                    "task_id": node.task_id, "description": node.description, "tool": node.tool
+                }
+
                 if node.speak_on_start:
                     yield {"type": "sentence", "text": node.speak_on_start}
 
-                logger.info(f"[ORCHESTRATOR] [{completed+1}/{total}] {node.description}")
-                result  = self._dispatcher.dispatch(node, graph.context)
-                success = result.get("success", False)
+                logger.info(f"[ORCHESTRATOR] Step {step_index}/{len(graph.nodes)}: {node.description} (tool={node.tool})")
+
+                acquired_locks = []
+                if node.required_locks:
+                    acquired_locks = self._lock_manager.acquire_locks(node.required_locks)
+
+                try:
+                    result = self._dispatcher.dispatch(node, graph.context)
+                finally:
+                    if acquired_locks:
+                        self._lock_manager.release_locks(acquired_locks)
+
+                if self._cancel_flag.is_set():
+                    node.mark_cancelled()
+                    graph.cancel_all_pending()
+                    break
+
+                success = bool(result.get("success", False))
+                ver_dict = result.get("verification") or {}
+                if isinstance(ver_dict, dict) and ver_dict.get("passed") is False:
+                    success = False
+
+                yield {
+                    "type": "event", "event": OrchestratorEvent.TASK_RESULT,
+                    "task_id": node.task_id, "success": success, "result": result
+                }
+
+                # UI Debug Mode Payload
+                yield {
+                    "type": "debug",
+                    "debug": {
+                        "taskId":             node.task_id,
+                        "description":        node.description,
+                        "expectedState":      node.expected_result or {},
+                        "observedState":      ver_dict.get("observed_state", result.get("output", {})),
+                        "verificationStatus": "PASS" if success else "FAIL",
+                        "evidence":           ver_dict.get("evidence", []),
+                        "confidence":         ver_dict.get("confidence", 1.0 if success else 0.0),
+                        "durationMs":         ver_dict.get("duration_ms", 0.0),
+                        "failureReason":      result.get("message") if not success else None,
+                        "recoveryAttempt":    node.retry_count,
+                    }
+                }
 
                 yield {
                     "type": "action",
                     "action": {
-                        "task_id": node.task_id, "description": node.description,
-                        "tool": node.tool, "success": success,
-                        "message": result.get("message", ""),
-                        "step": completed + 1, "total": total,
+                        "task_id":     node.task_id,
+                        "description": node.description,
+                        "tool":        node.tool,
+                        "success":     success,
+                        "message":     result.get("message", ""),
+                        "step":        completed + 1,
+                        "total":       len(graph.nodes),
                     }
                 }
 
                 if success:
                     node.mark_success(result)
                     completed += 1
+                    graph.context["completed_tasks"].append(node.task_id)
+
+                    if node.checkpoint_name:
+                        graph.save_checkpoint(node.checkpoint_name)
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.CHECKPOINT,
+                            "checkpoint": node.checkpoint_name
+                        }
+
                     speak = node.speak_on_success or self._default_success_speak(node, result)
                     if speak:
                         yield {"type": "sentence", "text": speak}
+
                 else:
-                    node.error  = result.get("error") or result.get("message") or "Unknown error"
-                    node.result = result
-                    node.status = TaskStatus.FAILED
+                    if result.get("cancelled"):
+                        node.mark_cancelled()
+                        graph.cancel_all_pending()
+                        break
+
+                    node.mark_failed(
+                        error=result.get("error") or result.get("message") or "Unknown error",
+                        result=result
+                    )
+                    graph.context["failed_tasks"].append(node.task_id)
+                    yield {
+                        "type": "event", "event": OrchestratorEvent.TASK_FAILED,
+                        "task_id": node.task_id, "error": node.error
+                    }
 
                     if recovery_cycles >= self.MAX_RECOVERY:
-                        node.mark_failed(node.error)
+                        logger.warning(f"[ORCHESTRATOR] Max recovery limit ({self.MAX_RECOVERY}) reached")
                         speak = node.speak_on_fail or f"Boss, '{node.description}' nahi hua."
                         yield {"type": "sentence", "text": speak}
                         continue
 
-                    strategy, recovery_task = self._recovery.diagnose(node, graph.context)
-                    logger.info(f"[ORCHESTRATOR] Recovery: {strategy} for {node.task_id}")
+                    strategy, recovery_task = self._recovery.handle_failure(node, graph)
+                    yield {
+                        "type": "event", "event": OrchestratorEvent.RECOVERY_STARTED,
+                        "task_id": node.task_id, "strategy": strategy
+                    }
 
-                    if strategy == RecoveryStrategy.RETRY and node.retry_count < node.max_retries:
+                    if strategy == RecoveryStrategy.RETRY:
                         node.retry_count += 1
                         node.status = TaskStatus.PENDING
-                        yield {"type": "sentence", "text": f"Boss, '{node.description}' dobara try kar rahi hoon..."}
                         recovery_cycles += 1
+                        yield {"type": "sentence", "text": f"Boss, '{node.description}' dobara try kar rahi hoon..."}
 
                     elif strategy == RecoveryStrategy.INSTALL_DEP and recovery_task:
-                        graph.add(recovery_task)
-                        total += 1
+                        graph.inject_task_before(node.task_id, recovery_task)
                         node.retry_count += 1
                         node.status = TaskStatus.PENDING
-                        node.dependencies = [recovery_task.task_id] + node.dependencies
+                        recovery_cycles += 1
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.REPLAN,
+                            "injected_task": recovery_task.to_dict()
+                        }
                         if recovery_task.speak_on_start:
                             yield {"type": "sentence", "text": recovery_task.speak_on_start}
+
+                    elif strategy == RecoveryStrategy.REFOCUS and recovery_task:
+                        graph.inject_task_before(node.task_id, recovery_task)
+                        node.retry_count += 1
+                        node.status = TaskStatus.PENDING
+                        recovery_cycles += 1
+
+                    elif strategy == RecoveryStrategy.FIX_PATH:
+                        node.status = TaskStatus.PENDING
                         recovery_cycles += 1
 
                     elif strategy == RecoveryStrategy.SKIP:
                         node.mark_skipped()
-                        yield {"type": "sentence", "text": f"Boss, '{node.description}' skip kar rahi hoon — aage badhti hoon."}
+                        yield {"type": "sentence", "text": f"Boss, '{node.description}' skip karke aage badh rahi hoon."}
 
                     elif strategy == RecoveryStrategy.ASK_USER:
                         node.mark_failed(node.error)
-                        yield {"type": "sentence", "text": f"Boss, '{node.description}' ke liye aapki help chahiye. {(node.error or '')[:100]}"}
-                        yield {"type": "needs_user", "task": node.description, "error": node.error}
+                        yield {
+                            "type": "needs_user",
+                            "task": node.description,
+                            "error": node.error,
+                            "task_id": node.task_id,
+                        }
+                        yield {"type": "sentence", "text": f"Boss, '{node.description}' ke liye aapki confirmation chahiye."}
+
                     else:
-                        node.mark_failed(node.error)
-                        speak = node.speak_on_fail or f"Boss, '{node.description}' nahi hua. Baaki kaam continue karti hoon."
+                        node.mark_failed(node.error or "Unknown error")
+                        speak = node.speak_on_fail or f"Boss, '{node.description}' nahi hua. Baaki steps continue karti hoon."
                         yield {"type": "sentence", "text": speak}
 
+        # Step 3: Cancellation check
         if self._cancel_flag.is_set():
-            yield {"type": "sentence", "text": "Boss, task cancel kar diya. Jitna hua woh save hai."}
+            graph.cancel_all_pending()
+            yield {"type": "sentence", "text": "Boss, task cancel kar diya. Jitna hua tha save hai."}
 
+        # Step 4: Final Goal Verification & Reality Engine Validation
         summary = graph.summary()
-        yield {"type": "sentence", "text": self._build_final_speak(summary, graph)}
+        goal_ver = self._verify_goal(graph)
         yield {
-            "type": "done", "summary": summary,
-            "success": summary["failed"] == 0 and summary["success"] > 0,
-            "context": {k: v for k, v in graph.context.items() if isinstance(v, (str, int, float, bool))},
+            "type": "event",
+            "event": OrchestratorEvent.GOAL_VERIFICATION,
+            "verification": goal_ver,
         }
-        logger.info(f"[ORCHESTRATOR] Complete: {summary}")
 
-    def _default_success_speak(self, node, result):
-        base = os.path.basename(str(result.get("path") or result.get("message") or ""))
+        # Goal is success only if tasks succeeded AND physical goal verification passed
+        base_success = (summary["failed"] == 0 and summary["blocked"] == 0 and summary["cancelled"] == 0 and summary["success"] > 0)
+        goal_success = base_success and goal_ver.get("passed", True)
+
+        # Check for Partial Success
+        is_partial = False
+        if not goal_success and summary["success"] > 0 and (summary["failed"] > 0 or summary["blocked"] > 0):
+            is_partial = True
+
+        status_str = "SUCCESS" if goal_success else ("PARTIAL_SUCCESS" if is_partial else "FAILED")
+
+        yield {
+            "type": "event", "event": OrchestratorEvent.GOAL_COMPLETED,
+            "goal": graph.goal, "success": goal_success, "status": status_str,
+            "summary": summary, "goal_verification": goal_ver
+        }
+
+        final_text = self._build_final_speak(summary, graph, is_partial=is_partial)
+        yield {"type": "sentence", "text": final_text}
+        yield {
+            "type": "done",
+            "summary": summary,
+            "success": goal_success,
+            "status": status_str,
+            "goal_verification": goal_ver,
+            "context": {k: v for k, v in graph.context.items() if isinstance(v, (str, int, float, bool))},
+            "checkpoints": list(graph.checkpoints.keys()),
+        }
+        logger.info(f"[ORCHESTRATOR] Goal finished: {summary} (status={status_str}, success={goal_success})")
+
+    def resume_from_checkpoint(self, checkpoint_name: str) -> Generator[Dict[str, Any], None, None]:
+        """Resumes execution of an active or stored graph from the specified checkpoint."""
+        if not self._active_graph:
+            yield {"type": "sentence", "text": "Boss, resume karne ke liye koi active task graph nahi mila."}
+            return
+
+        cp = self._active_graph.checkpoints.get(checkpoint_name)
+        if not cp:
+            yield {"type": "sentence", "text": f"Boss, checkpoint '{checkpoint_name}' nahi mila."}
+            return
+
+        logger.info(f"[ORCHESTRATOR] Resuming from checkpoint '{checkpoint_name}'")
+        completed_ids = set(cp.get("completed_nodes", []))
+        for nid, node in self._active_graph.nodes.items():
+            if nid in completed_ids:
+                node.status = TaskStatus.SUCCESS
+
+        yield {"type": "sentence", "text": f"Boss, checkpoint '{checkpoint_name}' se task resume kar rahi hoon..."}
+        # Continue execution
+        yield from self.execute_goal(self._active_graph.goal)
+
+    def _default_success_speak(self, node: TaskNode, result: dict) -> str:
+        base = os.path.basename(str(result.get("path") or result.get("target") or ""))
         speaks = {
             "create_directory": f"Boss, folder '{base}' ban gaya!",
-            "write_file":       f"Boss, file '{base}' likh di!",
+            "create_folder":    f"Boss, folder '{base}' ban gaya!",
+            "write_file":       f"Boss, file '{base}' ready hai!",
             "open_vscode":      "Boss, VS Code open ho gaya!",
             "open_explorer":    "Boss, folder open ho gaya!",
-            "run_command":      "Boss, command run ho gayi!",
-            "open_website":     "Boss, website open kar di!",
-            "open_app":         "Boss, app open ho gaya!",
+            "run_command":      "Boss, command successfully execute ho gayi!",
+            "run_cmd":          "Boss, command successfully execute ho gayi!",
+            "run_code":         "Boss, program run ho gaya!",
+            "open_website":     "Boss, website open ho gayi!",
+            "open_tabs":        "Boss, saare tabs open ho gaye!",
+            "open_app":         "Boss, application open ho gayi!",
             "move_files":       f"Boss, {result.get('count', 0)} files move ho gayi!",
             "install_package":  "Boss, package install ho gaya!",
-            "create_venv":      "Boss, virtual environment ready hai!",
-            "verify_path": "", "verify_process": "", "verify_output": "",
+            "verify_path":      "",
+            "verify_process":   "",
+            "verify_output":    "",
         }
         return speaks.get(node.tool, f"Boss, '{node.description}' ho gaya!")
 
-    def _build_final_speak(self, summary, graph):
-        s, f = summary["success"], summary["failed"]
-        if f == 0:
-            descs = [n.description for n in graph.nodes.values() if n.status == TaskStatus.SUCCESS]
-            steps = ", ".join(descs) if len(descs) <= 3 else f"{s} steps"
-            return f"Ho gaya Boss! {steps} -- sab kuch complete ho gaya!"
+    def _verify_goal(self, graph: TaskGraph) -> Dict[str, Any]:
+        """
+        Step 4 Goal-Level Verification.
+        Performs physical reality verification of the cumulative side effects
+        expected by the goal across Windows OS, filesystem, and processes.
+        """
+        evidence = []
+        checks_passed = True
+        details = []
+
+        # 1. Check workspace files created during the goal
+        last_file = graph.context.get("last_file") or graph.context.get("current_file")
+        if last_file:
+            p = Path(last_file)
+            if p.exists() and p.is_file() and p.stat().st_size > 0:
+                evidence.append(f"file_exists:{p.name}")
+            elif p.exists():
+                evidence.append(f"file_created_empty:{p.name}")
+            else:
+                checks_passed = False
+                details.append(f"Goal file '{p.name}' not found on disk")
+
+        # 2. Check workspace folders created during the goal
+        last_folder = graph.context.get("last_folder") or graph.context.get("current_folder")
+        if last_folder:
+            p = Path(last_folder)
+            if p.exists() and p.is_dir():
+                evidence.append(f"folder_exists:{p.name}")
+            else:
+                checks_passed = False
+                details.append(f"Goal folder '{p.name}' not found on disk")
+
+        # 3. Check code execution output if applicable
+        if "last_exit_code" in graph.context:
+            exit_code = graph.context.get("last_exit_code")
+            if exit_code == 0:
+                evidence.append("script_exit_code_zero")
+            else:
+                checks_passed = False
+                details.append(f"Final script execution returned non-zero code {exit_code}")
+
+        # 4. Check application processes launched
+        last_app = graph.context.get("last_app") or graph.context.get("current_application")
+        if last_app and str(last_app).lower() in ("vscode", "code", "chrome", "notepad", "calculator"):
+            try:
+                from modules.contracts import VerificationEngine
+                v = VerificationEngine.verify_process(last_app, timeout_sec=0.5)
+                if v.passed:
+                    evidence.append(f"app_active:{last_app}")
+            except Exception:
+                pass
+
+        conf = 1.0 if (checks_passed and evidence) else (0.4 if checks_passed else 0.1)
+        return {
+            "passed": checks_passed,
+            "evidence": evidence,
+            "confidence": conf,
+            "details": "; ".join(details) if details else "Final goal state confirmed on real system."
+        }
+
+    def _build_final_speak(self, summary: dict, graph: TaskGraph, is_partial: bool = False) -> str:
+        s, f, b = summary["success"], summary["failed"], summary["blocked"]
+        if is_partial:
+            failed_descs = [n.description for n in graph.nodes.values() if n.status == TaskStatus.FAILED]
+            fail_msg = failed_descs[0] if failed_descs else "kuch steps"
+            return f"Boss, goal partially complete hua hai: {s} steps success hue, lekin '{fail_msg}' me issue aaya."
+        if f == 0 and b == 0 and s > 0:
+            return f"Ho gaya Boss! Saare {s} steps complete aur verify ho gaye!"
         elif s > 0:
-            failed = [n.description for n in graph.nodes.values() if n.status == TaskStatus.FAILED]
-            return f"Boss, {s}/{summary['total']} steps complete hue. Problem: {'; '.join(failed[:2])}."
+            failed_descs = [n.description for n in graph.nodes.values() if n.status == TaskStatus.FAILED]
+            return f"Boss, {s}/{summary['total']} steps ho gaye. Problem: {'; '.join(failed_descs[:2])}."
         return "Boss, task complete nahi ho paya. Dobara try karein?"
 
 

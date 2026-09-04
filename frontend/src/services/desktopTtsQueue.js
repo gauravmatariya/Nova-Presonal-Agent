@@ -128,7 +128,11 @@ export class DesktopTTSQueue {
   }
 
   async _fetchAndDecode(item) {
+    const fetchStart = Date.now();
     try {
+      // Fast timeout: if backend /api/tts takes longer than 2200ms, use local browser SpeechSynthesis fallback
+      const fetchSignal = AbortSignal.timeout ? AbortSignal.timeout(2200) : item.abortCtrl.signal;
+
       const res = await fetch(`${BACKEND}/api/tts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -138,7 +142,7 @@ export class DesktopTTSQueue {
           model: this.options.model || 'tts-1',
           speed: this.options.speed || 1.0,
         }),
-        signal: item.abortCtrl.signal,
+        signal: fetchSignal,
       });
 
       if (!res.ok) {
@@ -154,13 +158,15 @@ export class DesktopTTSQueue {
       const decodedBuffer = await ctx.decodeAudioData(arrayBuffer);
 
       item.audioBuffer = decodedBuffer;
-      console.log(`[DESKTOP_TTS_QUEUE] Pre-buffered chunk #${item.id} (${decodedBuffer.duration.toFixed(2)}s)`);
+      const readyTime = Date.now();
+      console.log(`[DESKTOP_TTS_QUEUE] Pre-buffered chunk #${item.id} via backend (${decodedBuffer.duration.toFixed(2)}s, took ${readyTime - fetchStart}ms)`);
       return decodedBuffer;
     } catch (err) {
       if (err.name === 'AbortError' || item.cancelled) {
         return null;
       }
-      console.warn(`[DESKTOP_TTS_QUEUE] Failed to pre-buffer chunk #${item.id}:`, err.message);
+      console.warn(`[DESKTOP_TTS_QUEUE] Backend fetch took too long or failed for #${item.id} (${err.message}) — switching to instant local voice fallback`);
+      item.useBrowserFallback = true;
       return null;
     }
   }
@@ -185,12 +191,18 @@ export class DesktopTTSQueue {
 
     // Await audioBuffer (already pre-fetched or fast completing)
     let buffer = current.audioBuffer;
-    if (!buffer) {
+    if (!buffer && !current.useBrowserFallback) {
       buffer = await current.promise;
     }
 
-    if (!buffer || current.cancelled || this._isStopped) {
-      // Failed or cancelled chunk, move to next
+    if (current.cancelled || this._isStopped) {
+      return this._playNext();
+    }
+
+    // Fallback: If buffer unavailable (e.g. backend offline or timed out), speak via local SpeechSynthesis
+    if (!buffer || current.useBrowserFallback) {
+      console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id} via instant local browser voice: "${current.text.slice(0, 40)}..."`);
+      await this._speakViaBrowser(current.text, current.emotion);
       return this._playNext();
     }
 
@@ -217,7 +229,7 @@ export class DesktopTTSQueue {
       }, 40);
 
       this._callbacks.onSentenceStart?.(current.text, current.emotion);
-      console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id}: "${current.text.slice(0, 40)}..."`);
+      console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id} via WebAudio: "${current.text.slice(0, 40)}..."`);
 
       await new Promise((resolve) => {
         source.onended = () => {
@@ -233,6 +245,54 @@ export class DesktopTTSQueue {
       console.warn('[DESKTOP_TTS_QUEUE] Playback error:', playErr);
       this._playNext();
     }
+  }
+
+  async _speakViaBrowser(text, emotion) {
+    if (typeof window === 'undefined' || !window.speechSynthesis || this._isStopped) return;
+
+    return new Promise((resolve) => {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text.slice(0, 500));
+        const voices = window.speechSynthesis.getVoices();
+
+        // Prefer sweet natural female voices (e.g. Zira)
+        const preferredVoice = voices.find(v => v.name.includes('Zira')) ||
+                               voices.find(v => v.lang?.startsWith('en') && v.name.toLowerCase().includes('female')) ||
+                               voices.find(v => v.lang?.startsWith('en')) ||
+                               voices[0];
+        if (preferredVoice) u.voice = preferredVoice;
+        u.rate = 1.0;
+        u.pitch = 1.08;
+
+        let ampInterval = setInterval(() => {
+          if (this._isStopped) {
+            clearInterval(ampInterval);
+            return;
+          }
+          const val = 0.25 + Math.random() * 0.45;
+          this._callbacks.onAmplitude?.(val);
+        }, 50);
+
+        u.onstart = () => {
+          this._callbacks.onSentenceStart?.(text, emotion);
+        };
+
+        const done = () => {
+          clearInterval(ampInterval);
+          this._callbacks.onAmplitude?.(0);
+          resolve();
+        };
+
+        u.onend = done;
+        u.onerror = done;
+
+        window.speechSynthesis.speak(u);
+      } catch (err) {
+        console.warn('[DESKTOP_TTS_QUEUE] Local speech synthesis error:', err);
+        resolve();
+      }
+    });
   }
 
   _finishSession() {
@@ -266,6 +326,10 @@ export class DesktopTTSQueue {
       this._currentSource = null;
     }
 
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
+
     clearInterval(this._ampInterval);
     this._ampInterval = null;
 
@@ -284,3 +348,4 @@ export class DesktopTTSQueue {
 // Global Singleton for Desktop
 export const desktopTtsQueue = new DesktopTTSQueue();
 export default desktopTtsQueue;
+

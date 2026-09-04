@@ -29,6 +29,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, List, Any
 
+try:
+    from modules.contracts import (
+        StandardActionContract, ActionLifecycle, ErrorCode,
+        VerificationType, VerificationResult, ActionError,
+        VerificationEngine, StateSnapshot, StateDiff, VerificationContract
+    )
+except ImportError:
+    from contracts import (
+        StandardActionContract, ActionLifecycle, ErrorCode,
+        VerificationType, VerificationResult, ActionError,
+        VerificationEngine, StateSnapshot, StateDiff, VerificationContract
+    )
+
 logger = logging.getLogger("nova.action_engine")
 
 _BACKEND_DIR = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).parent.parent))
@@ -38,29 +51,27 @@ _DB_PATH = _BACKEND_DIR / "nova_actions.db"
 # SAFETY DEFINITIONS
 # ═══════════════════════════════════════════════════════════════════
 
-# Actions allowed in Task 1 scope
 ALLOWED_ACTIONS = {
-    "open_app", "close_app",
+    "open_app", "launch_app", "close_app",
+    "focus_window", "minimize_window", "maximize_window", "restore_window",
     "type_text", "key_press", "key_combo", "hotkey",
-    "open_url", "search_web",
-    "open_folder", "create_folder",
-    "mouse_click", "mouse_move",
-    "focus_window", "send_message", "send_file", "run_workflow",
-    "run_command", "write_file", "wait",
+    "mouse_click", "mouse_move", "mouse_scroll", "mouse_double_click", "mouse_right_click",
+    "get_clipboard", "set_clipboard", "paste",
+    "open_url", "open_tab", "open_tabs", "search_web", "navigate_tab",
+    "open_folder", "open_explorer", "create_folder", "create_file",
+    "read_file", "write_file", "modify_file", "rename_file", "copy_file", "move_file", "delete_file",
+    "open_vscode", "run_cmd", "run_powershell", "run_code", "run_command",
+    "send_message", "send_file", "run_workflow", "wait",
 }
 
-# Permanently blocked — never execute
 BLOCKED_ACTIONS = {
-    "delete_file", "delete_folder", "format_disk",
-    "install_software", "uninstall_software",
-    "registry_edit", "system_restore",
-    "shutdown", "restart",
+    "format_disk", "install_software", "uninstall_software",
+    "registry_edit", "system_restore", "shutdown", "restart",
     "run_as_admin",
 }
 
-# Actions that need user confirmation before execution
 CONFIRM_REQUIRED = {
-    "close_app", "execute_command",
+    "close_app", "execute_command", "delete_file",
 }
 
 # Blocked shell patterns (prevent injection)
@@ -251,59 +262,132 @@ class ActionEngine:
     def execute(self, action_type: str, target: str = "",
                 params: Dict[str, Any] = None, source: str = "ai") -> Dict:
         """
-        Main entry point. Validates, logs, executes, and returns result.
-        
-        Returns: {success, action, target, message, log_id}
+        Main entry point.
+        Follows standard lifecycle: REQUESTED → VALIDATED → EXECUTING → OBSERVED → VERIFYING → SUCCESS / FAILED.
+        Returns: Structured StandardActionContract dict.
         """
         params = params or {}
+        contract = StandardActionContract(
+            action_type=action_type,
+            target=target,
+            parameters=params,
+        )
 
         # Step 1: Validate
         validation = self._validate(action_type, target, params)
         if not validation["allowed"]:
+            contract.mark_failure(
+                error_code=ErrorCode.SAFETY_BLOCKED,
+                message=validation["reason"],
+                verification=VerificationResult(passed=False, details=validation["reason"]),
+            )
             log_id = self._log.log(action_type, target, str(params),
                                    "blocked", validation["reason"], source)
             logger.warning(f"Action BLOCKED: {action_type}:{target} — {validation['reason']}")
-            return {
-                "success": False, "action": action_type, "target": target,
-                "message": validation["reason"], "log_id": log_id, "blocked": True,
-            }
+            res = contract.to_dict()
+            res["log_id"] = log_id
+            res["action"] = action_type
+            res["message"] = validation["reason"]
+            res["blocked"] = True
+            return res
+
+        contract.set_lifecycle(ActionLifecycle.VALIDATED)
 
         # Step 2: Log as pending
         log_id = self._log.log(action_type, target, str(params), "pending", "", source)
 
+        # Step 2.5: Capture lightweight Before-State Snapshot
+        paths_to_snap = []
+        if action_type in ("create_file", "write_file", "modify_file", "delete_file", "read_file", "rename_file", "copy_file", "move_file", "create_folder"):
+            if target:
+                paths_to_snap.append(target)
+        target_app_snap = target if action_type in ("open_app", "launch_app", "focus_window", "open_vscode") else None
+        before_snap = VerificationEngine.take_snapshot(paths=paths_to_snap, target_app=target_app_snap)
+
         # Step 3: Execute
+        contract.set_lifecycle(ActionLifecycle.EXECUTING)
         try:
             result = self._dispatch(action_type, target, params)
-            status = "success" if result["success"] else "failed"
+            contract.set_lifecycle(ActionLifecycle.OBSERVED)
+
+            # Step 4: Deterministic Reality Verification
+            contract.set_lifecycle(ActionLifecycle.VERIFYING)
+            v_data = result.get("verification")
+            v_obj = None
+
+            if isinstance(v_data, VerificationResult):
+                v_obj = v_data
+            elif isinstance(v_data, dict) and "evidence" in v_data:
+                v_obj = VerificationResult(
+                    passed=v_data.get("passed", False),
+                    verification_type=v_data.get("type", VerificationType.STATE_CHANGED),
+                    details=v_data.get("details", result.get("message", "")),
+                    observed_state=v_data.get("observed_state", {}),
+                    evidence=v_data.get("evidence", []),
+                    confidence=v_data.get("confidence", 1.0),
+                    error_code=v_data.get("error_code", ErrorCode.NONE),
+                )
+            else:
+                # Run Reality Engine task-aware verification
+                v_obj = VerificationEngine.verify_action(
+                    action_type=action_type,
+                    target=target,
+                    params=params,
+                    execution_result=result,
+                    before_snapshot=before_snap,
+                )
+
+            if v_obj.passed:
+                contract.mark_success(output=result, verification=v_obj)
+            else:
+                err_code = v_obj.error_code if (v_obj.error_code and v_obj.error_code != ErrorCode.NONE.value) else (
+                    ErrorCode.VERIFICATION_FAILED.value if result.get("success") else ErrorCode.COMMAND_FAILED.value
+                )
+                contract.mark_failure(
+                    error_code=err_code,
+                    message=v_obj.details or result.get("message", "Action failed verification"),
+                    requires_elevation=bool(result.get("requires_elevation", False)),
+                    output=result,
+                    verification=v_obj,
+                )
+
+            status = "success" if contract.success else "failed"
             self._log.update(log_id, status, result.get("message", ""))
-            result["log_id"] = log_id
-            logger.info(f"Action {status.upper()}: {action_type}:{target} — {result.get('message', '')}")
-            return result
+
+            final_dict = contract.to_dict()
+            final_dict["log_id"] = log_id
+            final_dict["action"] = action_type
+            final_dict["message"] = result.get("message", "OK" if contract.success else "Failed")
+            logger.info(f"Action {status.upper()}: {action_type}:{target} — {final_dict.get('message', '')} (conf={contract.confidence:.2f}, ev={contract.evidence})")
+            return final_dict
+
         except Exception as e:
+            contract.mark_failure(
+                error_code=ErrorCode.UNKNOWN,
+                message=str(e),
+                verification=VerificationResult(passed=False, details=str(e)),
+            )
             self._log.update(log_id, "failed", str(e))
             logger.error(f"Action ERROR: {action_type}:{target} — {e}")
-            return {
-                "success": False, "action": action_type, "target": target,
-                "message": f"Execution error: {e}", "log_id": log_id,
-            }
+            final_dict = contract.to_dict()
+            final_dict["log_id"] = log_id
+            final_dict["action"] = action_type
+            final_dict["message"] = f"Execution error: {e}"
+            return final_dict
 
     # ── Validation Layer ──────────────────────────────────────────
 
     def _validate(self, action_type: str, target: str, params: Dict) -> Dict:
         """Check if action is allowed and safe."""
-        # Block permanently banned actions
         if action_type in BLOCKED_ACTIONS:
             return {"allowed": False, "reason": f"Action '{action_type}' is permanently blocked for safety."}
 
-        # Only allow whitelisted actions
         if action_type not in ALLOWED_ACTIONS:
             return {"allowed": False, "reason": f"Action '{action_type}' is not in the allowed list."}
 
-        # Check for dangerous shell patterns in target
         if _DANGEROUS_PATTERNS.search(target):
             return {"allowed": False, "reason": "Target contains a blocked dangerous command pattern."}
 
-        # Check for dangerous patterns in params
         for v in params.values():
             if isinstance(v, str) and _DANGEROUS_PATTERNS.search(v):
                 return {"allowed": False, "reason": "Parameters contain a blocked dangerous pattern."}
@@ -327,27 +411,61 @@ class ActionEngine:
         return self._automation
 
     def _dispatch(self, action_type: str, target: str, params: Dict) -> Dict:
-        """Route to the correct handler."""
+        """Route to the authoritative handler."""
         handlers = {
-            "open_app":      self._open_app,
-            "close_app":     self._close_app,
-            "type_text":     self._type_text,
-            "key_press":     self._key_press,
-            "key_combo":     self._key_combo,
-            "hotkey":        self._key_combo,
-            "open_url":      self._open_url,
-            "search_web":    self._search_web,
-            "open_folder":   self._open_folder,
-            "create_folder": self._create_folder,
-            "run_command":   self._run_command,
-            "write_file":    self._write_file,
-            "wait":          self._wait_action,
-            "mouse_click":   self._mouse_click,
-            "mouse_move":    self._mouse_move,
-            "focus_window":  self._focus_window,
-            "send_message":  self._send_message,
-            "send_file":     self._send_file,
-            "run_workflow":  self._run_workflow,
+            # Application
+            "open_app":          self._open_app,
+            "launch_app":        self._open_app,
+            "close_app":         self._close_app,
+            # Window
+            "focus_window":      self._focus_window,
+            "minimize_window":   self._minimize_window,
+            "maximize_window":   self._maximize_window,
+            "restore_window":    self._restore_window,
+            # Keyboard
+            "type_text":         self._type_text,
+            "key_press":         self._key_press,
+            "key_combo":         self._key_combo,
+            "hotkey":            self._key_combo,
+            # Mouse
+            "mouse_click":       self._mouse_click,
+            "mouse_double_click": self._mouse_double_click,
+            "mouse_right_click": self._mouse_right_click,
+            "mouse_move":        self._mouse_move,
+            "mouse_scroll":      self._mouse_scroll,
+            # Clipboard
+            "get_clipboard":     self._get_clipboard,
+            "set_clipboard":     self._set_clipboard,
+            "paste":             self._paste,
+            # Web & Browser
+            "open_url":          self._open_url,
+            "open_tab":          self._open_url,
+            "open_tabs":         self._open_tabs,
+            "navigate_tab":      self._navigate_tab,
+            "search_web":        self._search_web,
+            # Filesystem & Workspace
+            "open_folder":       self._open_folder,
+            "open_explorer":     self._open_folder,
+            "create_folder":     self._create_folder,
+            "create_file":       self._create_file,
+            "read_file":         self._read_file,
+            "write_file":        self._write_file,
+            "modify_file":       self._modify_file,
+            "rename_file":       self._rename_file,
+            "copy_file":         self._copy_file,
+            "move_file":         self._move_file,
+            "delete_file":       self._delete_file,
+            "open_vscode":       self._open_vscode,
+            # Commands & Code
+            "run_cmd":           self._run_cmd,
+            "run_powershell":    self._run_powershell,
+            "run_code":          self._run_code,
+            "run_command":       self._run_command,
+            # Workflows
+            "wait":              self._wait_action,
+            "send_message":      self._send_message,
+            "send_file":         self._send_file,
+            "run_workflow":      self._run_workflow,
         }
         handler = handlers.get(action_type)
         if not handler:
@@ -356,229 +474,271 @@ class ActionEngine:
         return handler(target, params)
 
     # ═══════════════════════════════════════════════════════════════
-    # ACTION HANDLERS
+    # ACTION HANDLERS — Single Authoritative Domain Routing
     # ═══════════════════════════════════════════════════════════════
 
-    # ── App Control ───────────────────────────────────────────────
+    # ── Application Control ───────────────────────────────────────
 
     def _open_app(self, target: str, params: Dict) -> Dict:
         key = target.strip().lower()
-
-        # Check web apps first — open in browser
         if key in WEB_APPS:
-            url = WEB_APPS[key]
-            return self._open_url(url, {})
-
-        # Windows
-        if platform.system() == "Windows":
-            exe = WIN_APPS.get(key, key)
-            try:
-                # Use os.startfile for ms-settings: and ms-* protocol URIs
-                if exe.startswith("ms-"):
-                    os.startfile(exe)
-                    return {"success": True, "action": "open_app", "target": target,
-                            "message": f"Opened {target}."}
-                # For regular apps, use Popen (non-blocking)
-                subprocess.Popen(
-                    ["cmd", "/c", "start", "", exe],
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-                    close_fds=True,
-                )
-                return {"success": True, "action": "open_app", "target": target,
-                        "message": f"Opened {target}."}
-            except Exception as e:
-                return {"success": False, "action": "open_app", "target": target,
-                        "message": str(e)}
-
-        # macOS
-        elif platform.system() == "Darwin":
-            try:
-                subprocess.Popen(["open", "-a", target])
-                return {"success": True, "action": "open_app", "target": target,
-                        "message": f"Opened {target}."}
-            except Exception as e:
-                return {"success": False, "action": "open_app", "target": target,
-                        "message": str(e)}
-
-        return {"success": False, "action": "open_app", "target": target,
-                "message": f"Unsupported OS: {platform.system()}"}
+            return self._open_url(WEB_APPS[key], {})
+        try:
+            from modules.agent import smart_open_app
+            args = params.get("args")
+            cwd = params.get("cwd")
+            contract = smart_open_app(target, wait_for_verification=True, args=args, cwd=cwd)
+            if hasattr(contract, "to_dict"):
+                res = contract.to_dict()
+            else:
+                res = contract
+            res["action"] = "open_app"
+            res["target"] = target
+            return res
+        except Exception as e:
+            logger.error(f"[ACTION_ENGINE] smart_open_app error: {e}")
+            return {
+                "success": False,
+                "action": "open_app",
+                "target": target,
+                "message": f"Failed to launch application '{target}': {e}",
+                "verification": {"passed": False, "details": str(e)},
+            }
 
     def _close_app(self, target: str, params: Dict) -> Dict:
-        if platform.system() == "Windows":
-            proc_name = WIN_APPS.get(target.strip().lower(), target.strip())
-            # Add .exe if needed
-            if not proc_name.endswith(".exe") and ":" not in proc_name:
-                proc_name += ".exe"
-            try:
-                result = subprocess.run(
-                    ["taskkill", "/IM", proc_name, "/F"],
-                    capture_output=True, text=True, timeout=8,
-                )
-                if result.returncode == 0:
-                    return {"success": True, "action": "close_app", "target": target,
-                            "message": f"Closed {target}."}
-                return {"success": False, "action": "close_app", "target": target,
-                        "message": f"Could not close {target}: {result.stderr.strip()}"}
-            except Exception as e:
-                return {"success": False, "action": "close_app", "target": target,
-                        "message": str(e)}
-        return {"success": False, "action": "close_app", "target": target,
-                "message": "close_app only supported on Windows currently."}
+        try:
+            from modules.agent import close_application
+            force = bool(params.get("force", False))
+            contract = close_application(target, force=force)
+            if hasattr(contract, "to_dict"):
+                res = contract.to_dict()
+            else:
+                res = contract
+            res["action"] = "close_app"
+            res["target"] = target
+            return res
+        except Exception as e:
+            return {"success": False, "action": "close_app", "target": target, "message": str(e)}
 
-    # ── Input Simulation (upgraded: clipboard-based, reliable) ────
+    # ── Window Control ────────────────────────────────────────────
+
+    def _focus_window(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            res = wm.focus_window(target, retry=params.get("retry", 3))
+            res["action"] = "focus_window"
+            res["target"] = target
+            return res
+        except Exception as e:
+            return {"success": False, "action": "focus_window", "target": target, "message": str(e)}
+
+    def _minimize_window(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            res = wm.minimize_window(target)
+            res["action"] = "minimize_window"
+            res["target"] = target
+            return res
+        except Exception as e:
+            return {"success": False, "action": "minimize_window", "target": target, "message": str(e)}
+
+    def _maximize_window(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            res = wm.maximize_window(target)
+            res["action"] = "maximize_window"
+            res["target"] = target
+            return res
+        except Exception as e:
+            return {"success": False, "action": "maximize_window", "target": target, "message": str(e)}
+
+    def _restore_window(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            res = wm.restore_window(target)
+            res["action"] = "restore_window"
+            res["target"] = target
+            return res
+        except Exception as e:
+            return {"success": False, "action": "restore_window", "target": target, "message": str(e)}
+
+    # ── Keyboard Automation ───────────────────────────────────────
 
     def _type_text(self, target: str, params: Dict) -> Dict:
-        """Reliable text typing — uses clipboard for Unicode, keystroke for ASCII."""
-        auto = self._get_automation()
-        if auto:
-            speed = params.get("speed", "normal")
-            use_clip = params.get("clipboard", None)
-            result = auto.typer.type_text(target, speed=speed, use_clipboard=use_clip)
-            result["action"] = "type_text"
-            result["target"] = target[:50]
-            return result
-
-        # Fallback: legacy pyautogui
-        pag = self._get_pyautogui()
-        if not pag:
-            return {"success": False, "action": "type_text", "target": target,
-                    "message": "pyautogui not installed. Run: pip install pyautogui"}
+        target_win = params.get("target_window")
+        text = params.get("text", target)
+        speed = params.get("speed", "normal")
         try:
-            interval = params.get("interval", 0.03)
-            time.sleep(0.3)
-            pag.typewrite(target, interval=float(interval)) if target.isascii() else pag.write(target)
-            return {"success": True, "action": "type_text", "target": target[:50],
-                    "message": f"Typed: {target[:60]}"}
+            from modules.automation import ReliableTyper
+            typer = ReliableTyper()
+            if target_win:
+                res = typer.type_in_target(target_win, text, speed=speed)
+            else:
+                res = typer.type_text(text, speed=speed)
+            res["action"] = "type_text"
+            res["target"] = target[:50]
+            return res
         except Exception as e:
-            return {"success": False, "action": "type_text", "target": target[:50],
-                    "message": str(e)}
+            return {"success": False, "action": "type_text", "target": target[:50], "message": str(e)}
 
     def _key_press(self, target: str, params: Dict) -> Dict:
-        pag = self._get_pyautogui()
-        if not pag:
-            return {"success": False, "action": "key_press", "target": target,
-                    "message": "pyautogui not installed. Run: pip install pyautogui"}
+        target_win = params.get("target_window")
+        count = int(params.get("count", 1))
         try:
-            count = int(params.get("count", 1))
-            for _ in range(count):
-                pag.press(target.lower())
-            return {"success": True, "action": "key_press", "target": target,
-                    "message": f"Pressed {target} x{count}"}
+            from modules.automation import ReliableTyper
+            typer = ReliableTyper()
+            if target_win:
+                res = typer.press_in_target(target_win, target, count=count)
+            else:
+                res = typer.press_key(target, count=count)
+            res["action"] = "key_press"
+            res["target"] = target
+            return res
         except Exception as e:
-            return {"success": False, "action": "key_press", "target": target,
-                    "message": str(e)}
+            return {"success": False, "action": "key_press", "target": target, "message": str(e)}
 
     def _key_combo(self, target: str, params: Dict) -> Dict:
-        """Execute a keyboard shortcut like 'ctrl+c', 'alt+tab'."""
-        pag = self._get_pyautogui()
-        if not pag:
-            return {"success": False, "action": "key_combo", "target": target,
-                    "message": "pyautogui not installed. Run: pip install pyautogui"}
+        target_win = params.get("target_window")
+        keys = [k.strip().lower() for k in target.split("+")]
         try:
-            keys = [k.strip().lower() for k in target.split("+")]
-            pag.hotkey(*keys)
-            return {"success": True, "action": "key_combo", "target": target,
-                    "message": f"Pressed {target}"}
+            from modules.automation import ReliableTyper
+            typer = ReliableTyper()
+            if target_win:
+                res = typer.hotkey_in_target(target_win, *keys)
+            else:
+                res = typer.hotkey(*keys)
+            res["action"] = "key_combo"
+            res["target"] = target
+            return res
         except Exception as e:
-            return {"success": False, "action": "key_combo", "target": target,
-                    "message": str(e)}
+            return {"success": False, "action": "key_combo", "target": target, "message": str(e)}
 
-    # ── Mouse ─────────────────────────────────────────────────────
+    # ── Mouse Automation ──────────────────────────────────────────
 
     def _mouse_click(self, target: str, params: Dict) -> Dict:
-        pag = self._get_pyautogui()
-        if not pag:
-            return {"success": False, "action": "mouse_click", "target": target,
-                    "message": "pyautogui not installed."}
         try:
-            x = int(params.get("x", 0))
-            y = int(params.get("y", 0))
+            from modules.automation import MouseController
+            mc = MouseController()
+            x = params.get("x")
+            y = params.get("y")
             button = params.get("button", "left")
             clicks = int(params.get("clicks", 1))
-            if x and y:
-                pag.click(x, y, button=button, clicks=clicks)
-            else:
-                pag.click(button=button, clicks=clicks)
-            return {"success": True, "action": "mouse_click", "target": f"({x},{y})",
-                    "message": f"Clicked {button} at ({x},{y})"}
+            res = mc.click(x=x, y=y, button=button, clicks=clicks)
+            res["action"] = "mouse_click"
+            return res
         except Exception as e:
-            return {"success": False, "action": "mouse_click", "target": target,
-                    "message": str(e)}
+            return {"success": False, "action": "mouse_click", "message": str(e)}
+
+    def _mouse_double_click(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import MouseController
+            mc = MouseController()
+            res = mc.double_click(x=params.get("x"), y=params.get("y"))
+            res["action"] = "mouse_double_click"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "mouse_double_click", "message": str(e)}
+
+    def _mouse_right_click(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import MouseController
+            mc = MouseController()
+            res = mc.right_click(x=params.get("x"), y=params.get("y"))
+            res["action"] = "mouse_right_click"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "mouse_right_click", "message": str(e)}
 
     def _mouse_move(self, target: str, params: Dict) -> Dict:
-        pag = self._get_pyautogui()
-        if not pag:
-            return {"success": False, "action": "mouse_move", "target": target,
-                    "message": "pyautogui not installed."}
         try:
-            x = int(params.get("x", 0))
-            y = int(params.get("y", 0))
-            duration = float(params.get("duration", 0.3))
-            pag.moveTo(x, y, duration=duration)
-            return {"success": True, "action": "mouse_move", "target": f"({x},{y})",
-                    "message": f"Moved mouse to ({x},{y})"}
+            from modules.automation import MouseController
+            mc = MouseController()
+            res = mc.move(int(params.get("x", 0)), int(params.get("y", 0)), duration=float(params.get("duration", 0.2)))
+            res["action"] = "mouse_move"
+            return res
         except Exception as e:
-            return {"success": False, "action": "mouse_move", "target": target,
-                    "message": str(e)}
+            return {"success": False, "action": "mouse_move", "message": str(e)}
 
-    # ── Web Automation ────────────────────────────────────────────
+    def _mouse_scroll(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import MouseController
+            mc = MouseController()
+            clicks = int(params.get("clicks", params.get("amount", -3)))
+            res = mc.scroll(clicks)
+            res["action"] = "mouse_scroll"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "mouse_scroll", "message": str(e)}
+
+    # ── Clipboard Automation ──────────────────────────────────────
+
+    def _get_clipboard(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import ClipboardController
+            res = ClipboardController().get_text()
+            res["action"] = "get_clipboard"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "get_clipboard", "message": str(e)}
+
+    def _set_clipboard(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import ClipboardController
+            text = params.get("text", target)
+            res = ClipboardController().set_text(text)
+            res["action"] = "set_clipboard"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "set_clipboard", "message": str(e)}
+
+    def _paste(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import ClipboardController
+            res = ClipboardController().paste()
+            res["action"] = "paste"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "paste", "message": str(e)}
+
+    # ── Web & Browser Control ─────────────────────────────────────
 
     def _open_url(self, target: str, params: Dict) -> Dict:
         url = target.strip()
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
         try:
-            if platform.system() == "Windows":
-                # os.startfile is the most reliable way to open URLs in Windows
-                # It uses the Shell association — works even from background services
-                os.startfile(url)
-            elif platform.system() == "Darwin":
-                subprocess.Popen(["open", url])
-            else:
-                subprocess.Popen(["xdg-open", url])
-            logger.info(f"Opened URL: {url}")
-            return {"success": True, "action": "open_url", "target": url,
-                    "message": f"Opened {url}"}
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().open_tab(url)
+            res["action"] = "open_url"
+            res["target"] = url
+            return res
         except Exception as e:
-            # Fallback to Chrome / webbrowser
-            try:
-                import shutil
-                candidates = [
-                    os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
-                    os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
-                    os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
-                    shutil.which("chrome"),
-                    shutil.which("google-chrome"),
-                ]
-                opened = False
-                for exe in candidates:
-                    if exe and os.path.exists(exe):
-                        try:
-                            subprocess.Popen([exe, url])
-                            opened = True
-                            break
-                        except Exception:
-                            pass
-                if not opened:
-                    try:
-                        subprocess.Popen(f'start chrome "{url}"', shell=True)
-                        opened = True
-                    except Exception:
-                        pass
-                if not opened and hasattr(os, "startfile"):
-                    try:
-                        os.startfile(url)
-                        opened = True
-                    except Exception:
-                        pass
-                if not opened:
-                    webbrowser.open(url, new=2)
+            return {"success": False, "action": "open_url", "target": url, "message": str(e)}
 
-                return {"success": True, "action": "open_url", "target": url,
-                        "message": f"Opened {url} in Chrome"}
-            except Exception as e2:
-                return {"success": False, "action": "open_url", "target": url,
-                        "message": str(e2)}
+    def _open_tabs(self, target: str, params: Dict) -> Dict:
+        urls = params.get("urls", [])
+        if not urls and target:
+            urls = [u.strip() for u in target.split(",") if u.strip()]
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().open_tabs(urls)
+            res["action"] = "open_tabs"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "open_tabs", "message": str(e)}
+
+    def _navigate_tab(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().navigate_active_tab(target)
+            res["action"] = "navigate_tab"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "navigate_tab", "message": str(e)}
 
     def _search_web(self, target: str, params: Dict) -> Dict:
         engine = params.get("engine", "google").lower()
@@ -592,39 +752,174 @@ class ActionEngine:
         url = base + urllib.parse.quote_plus(target)
         return self._open_url(url, {})
 
-    # ── Folder Navigation ─────────────────────────────────────────
+    # ── Workspace & Filesystem Control ────────────────────────────
 
     def _open_folder(self, target: str, params: Dict) -> Dict:
-        path = target.strip()
-        if not os.path.isdir(path):
-            return {"success": False, "action": "open_folder", "target": path,
-                    "message": f"Folder not found: {path}"}
         try:
-            if platform.system() == "Windows":
-                subprocess.run(["explorer", path], timeout=5)
-            elif platform.system() == "Darwin":
-                subprocess.run(["open", path], timeout=5)
-            else:
-                subprocess.run(["xdg-open", path], timeout=5)
-            return {"success": True, "action": "open_folder", "target": path,
-                    "message": f"Opened folder: {path}"}
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().open_file_explorer(target)
+            res["action"] = "open_folder"
+            return res
         except Exception as e:
-            return {"success": False, "action": "open_folder", "target": path,
-                    "message": str(e)}
+            return {"success": False, "action": "open_folder", "message": str(e)}
 
-    # ── Window Focus ──────────────────────────────────────────────
+    def _create_folder(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().create_folder(target)
+            res["action"] = "create_folder"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "create_folder", "message": str(e)}
 
-    def _focus_window(self, target: str, params: Dict) -> Dict:
-        """Focus a window by title query."""
-        auto = self._get_automation()
-        if not auto:
-            return {"success": False, "action": "focus_window", "target": target,
-                    "message": "Automation engine not available"}
-        result = auto.windows.focus_window(target, retry=params.get("retry", 2))
-        result["action"] = "focus_window"
-        return result
+    def _create_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            content = params.get("content", "")
+            res = get_workspace_agent().create_file(target, content)
+            res["action"] = "create_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "create_file", "message": str(e)}
 
-    # ── Messaging Workflow ───────────────────────────────────────
+    def _read_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().read_file(target)
+            res["action"] = "read_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "read_file", "message": str(e)}
+
+    def _write_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            content = params.get("content", "")
+            if "|" in target and not content:
+                parts = target.split("|", 1)
+                target = parts[0].strip()
+                content = parts[1]
+            res = get_workspace_agent().write_file(target, content)
+            res["action"] = "write_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "write_file", "message": str(e)}
+
+    def _modify_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            content = params.get("content", "")
+            res = get_workspace_agent().modify_file(target, content)
+            res["action"] = "modify_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "modify_file", "message": str(e)}
+
+    def _rename_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            new_path = params.get("new_path", params.get("new_name", ""))
+            res = get_workspace_agent().rename_file(target, new_path)
+            res["action"] = "rename_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "rename_file", "message": str(e)}
+
+    def _copy_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            dst = params.get("dst", params.get("destination", ""))
+            res = get_workspace_agent().copy_file(target, dst)
+            res["action"] = "copy_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "copy_file", "message": str(e)}
+
+    def _move_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            dst = params.get("dst", params.get("destination", ""))
+            res = get_workspace_agent().move_file(target, dst)
+            res["action"] = "move_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "move_file", "message": str(e)}
+
+    def _delete_file(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().delete_file(target)
+            res["action"] = "delete_file"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "delete_file", "message": str(e)}
+
+    def _open_vscode(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.agent import smart_open_app
+            args = [target] if target and (os.path.exists(target) or os.path.isabs(target)) else None
+            contract = smart_open_app("vscode", wait_for_verification=True, args=args)
+            if hasattr(contract, "to_dict"):
+                res = contract.to_dict()
+            else:
+                res = contract
+            res["action"] = "open_vscode"
+            res["target"] = target
+            return res
+        except Exception as e:
+            return {"success": False, "action": "open_vscode", "target": target, "message": str(e)}
+
+    # ── Command & Code Execution ──────────────────────────────────
+
+    def _run_cmd(self, target: str, params: Dict) -> Dict:
+        cmd = params.get("cmd", target)
+        cwd = params.get("cwd")
+        timeout = float(params.get("timeout", 30.0))
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().run_cmd(cmd, cwd=cwd, timeout=timeout)
+            res["action"] = "run_cmd"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "run_cmd", "message": str(e)}
+
+    def _run_powershell(self, target: str, params: Dict) -> Dict:
+        cmd = params.get("cmd", target)
+        cwd = params.get("cwd")
+        timeout = float(params.get("timeout", 30.0))
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().run_powershell(cmd, cwd=cwd, timeout=timeout)
+            res["action"] = "run_powershell"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "run_powershell", "message": str(e)}
+
+    def _run_code(self, target: str, params: Dict) -> Dict:
+        file_or_code = params.get("file", params.get("code", target))
+        language = params.get("language", "python")
+        cwd = params.get("cwd")
+        timeout = float(params.get("timeout", 30.0))
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().run_code(file_or_code, language=language, cwd=cwd, timeout=timeout)
+            res["action"] = "run_code"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "run_code", "message": str(e)}
+
+    def _run_command(self, target: str, params: Dict) -> Dict:
+        cmd = params.get("cmd", target)
+        cwd = params.get("cwd")
+        try:
+            from modules.nova_workspace_agent import get_workspace_agent
+            res = get_workspace_agent().run_command(cmd, cwd=cwd)
+            res["action"] = "run_command"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "run_command", "message": str(e)}
+
+    # ── Workflows & Utilities ─────────────────────────────────────
 
     def _send_message(self, target: str, params: Dict) -> Dict:
         """Send a message via WhatsApp/Telegram/etc."""
@@ -652,8 +947,6 @@ class ActionEngine:
         result["action"] = "send_file"
         return result
 
-    # ── Generic Workflow ─────────────────────────────────────────
-
     def _run_workflow(self, target: str, params: Dict) -> Dict:
         """Run a generic step-by-step workflow."""
         auto = self._get_automation()
@@ -668,99 +961,16 @@ class ActionEngine:
         result["action"] = "run_workflow"
         return result
 
-    # ── File System Actions ────────────────────────────────────────
-
-    def _create_folder(self, target: str, params: Dict) -> Dict:
-        """Create a folder (and all parents) at the given path."""
-        # Expand environment variables like %USERPROFILE%
-        path = os.path.expandvars(target.strip())
-        try:
-            os.makedirs(path, exist_ok=True)
-            logger.info(f"Created folder: {path}")
-            return {"success": True, "action": "create_folder", "target": path,
-                    "message": f"Folder created: {path}"}
-        except Exception as e:
-            return {"success": False, "action": "create_folder", "target": path,
-                    "message": f"Failed to create folder: {e}"}
-
-    def _write_file(self, target: str, params: Dict) -> Dict:
-        """
-        Write content to a file. Target format: 'filepath|content'
-        or pass content in params['content'].
-        """
-        content = params.get("content", "")
-        filepath = target.strip()
-        
-        if "|" in target and not content:
-            parts = target.split("|", 1)
-            filepath = parts[0].strip()
-            content = parts[1]
-
-        filepath = os.path.expandvars(filepath)
-        try:
-            # Create parent directories if needed
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(content)
-            logger.info(f"Wrote file: {filepath} ({len(content)} chars)")
-            return {"success": True, "action": "write_file", "target": filepath,
-                    "message": f"File written: {filepath}"}
-        except Exception as e:
-            return {"success": False, "action": "write_file", "target": filepath,
-                    "message": f"Failed to write file: {e}"}
-
-    def _run_command(self, target: str, params: Dict) -> Dict:
-        """
-        Run a safe shell command (PowerShell on Windows).
-        Blocked patterns are checked first.
-        """
-        cmd = target.strip()
-        
-        # Safety check
-        if _DANGEROUS_PATTERNS.search(cmd):
-            return {"success": False, "action": "run_command", "target": cmd,
-                    "message": "Command blocked: contains dangerous pattern"}
-        
-        try:
-            if platform.system() == "Windows":
-                # Run via PowerShell, non-interactive
-                result = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
-                    capture_output=True, text=True, timeout=15
-                )
-            else:
-                result = subprocess.run(
-                    cmd, shell=True, capture_output=True, text=True, timeout=15
-                )
-            
-            success = result.returncode == 0
-            output = (result.stdout or result.stderr or "").strip()[:200]
-            logger.info(f"Command {'OK' if success else 'FAILED'}: {cmd[:60]} → {output[:80]}")
-            return {
-                "success": success,
-                "action": "run_command",
-                "target": cmd,
-                "message": output if output else ("Done" if success else "Command failed"),
-                "returncode": result.returncode,
-            }
-        except subprocess.TimeoutExpired:
-            return {"success": False, "action": "run_command", "target": cmd,
-                    "message": "Command timed out (15s)"}
-        except Exception as e:
-            return {"success": False, "action": "run_command", "target": cmd,
-                    "message": f"Command error: {e}"}
-
     def _wait_action(self, target: str, params: Dict) -> Dict:
         """Wait for N seconds."""
         try:
             secs = float(target) if target else float(params.get("seconds", 1.0))
-            secs = min(secs, 10.0)  # max 10s wait
+            secs = min(secs, 10.0)
             time.sleep(secs)
             return {"success": True, "action": "wait", "target": target,
-                    "message": f"Waited {secs}s"}
+                    "message": f"Waited {secs}s", "verification": {"passed": True}}
         except Exception as e:
-            return {"success": False, "action": "wait", "target": target,
-                    "message": str(e)}
+            return {"success": False, "action": "wait", "target": target, "message": str(e)}
 
 
 

@@ -134,6 +134,7 @@ def _generate_hinglish_apology(context: str = "") -> str:
 WEBSITE_MAP: dict = {
     # Video / Entertainment
     "youtube":       "https://www.youtube.com",
+    "youtuber":      "https://www.youtube.com",
     "netflix":       "https://www.netflix.com",
     "primevideo":    "https://www.primevideo.com",
     "amazon prime":  "https://www.primevideo.com",
@@ -434,6 +435,7 @@ _STEP_VERBS_EDITOR = re.compile(r"\b(vscode|vs\s*code|open\s+in|kholo|khol\s+do|
 _STEP_VERBS_RUN    = re.compile(r"\b(run|chala[o]?|execute|chalao|npm\s+start|python|node|pip\s+install|install\s+karo)\b", re.IGNORECASE)
 _STEP_VERBS_WEB    = re.compile(r"\b(open\s+(?:youtube|google|github|instagram|twitter|facebook|netflix|gmail|whatsapp|spotify)|teen\s+tabs|multiple\s+tabs|alag\s+tabs)\b", re.IGNORECASE)
 _STEP_VERBS_MOVE   = re.compile(r"\b(move|shift|copy|paste|transfer)\b", re.IGNORECASE)
+_STEP_VERBS_CALC   = re.compile(r"\b(calculator|calculate|karo|hisaab|multiply|guna|divide|plus|minus|\d+\s*[\+\-\*\/xX]\s*\d+)\b", re.IGNORECASE)
 
 # Connectors that join sequential steps in natural language
 _STEP_CONNECTORS = re.compile(
@@ -441,7 +443,7 @@ _STEP_CONNECTORS = re.compile(
     re.IGNORECASE,
 )
 
-# Hard minimum: a compound must have at least 2 of these 3 signals
+# Hard minimum: a compound must have at least 2 of these signals
 def _is_multi_step(msg: str) -> bool:
     """
     Returns True when the message contains a compound multi-step request
@@ -449,6 +451,13 @@ def _is_multi_step(msg: str) -> bool:
     Single-action requests return False so they continue to use the fast path.
     """
     msg_lower = msg.lower()
+
+    # Special case: Calculator with math operation
+    if ("calculator" in msg_lower or "calculate" in msg_lower) and any(
+        sym in msg_lower for sym in ["*", "+", "-", "/", "x", "multiply", "guna", "divide", "plus", "minus", "="]
+    ):
+        return True
+
     # Signal 1: explicit step connectors
     has_connector = bool(_STEP_CONNECTORS.search(msg_lower))
     # Signal 2: multiple distinct action verb groups matched
@@ -458,6 +467,7 @@ def _is_multi_step(msg: str) -> bool:
         bool(_STEP_VERBS_RUN.search(msg_lower)),
         bool(_STEP_VERBS_WEB.search(msg_lower)),
         bool(_STEP_VERBS_MOVE.search(msg_lower)),
+        bool(_STEP_VERBS_CALC.search(msg_lower)),
     ])
     multi_verb = groups_matched >= 2
     # Signal 3: multiple distinct websites listed together (at least 2 DIFFERENT sites)
@@ -468,9 +478,9 @@ def _is_multi_step(msg: str) -> bool:
     multi_site = sites_mentioned >= 2
 
     # Guard: short single-action messages (≤4 words) are NEVER multi-step
-    # even if they happen to contain "aur" or a site name
+    # unless they are explicitly calculator math
     word_count = len(msg_lower.split())
-    if word_count <= 4:
+    if word_count <= 4 and not ("calculator" in msg_lower and any(c.isdigit() for c in msg_lower)):
         return False
 
     # Compound if: (connector AND truly multi-domain verbs)
@@ -654,13 +664,16 @@ class NovaOSController:
         try:
             from modules.agent import smart_open_app
             result = smart_open_app(app_name)
+            if hasattr(result, "to_dict"):
+                result = result.to_dict()
             if result.get("success"):
                 logger.info(f"[OS_CTRL] ✅ open_app '{app_name}' -> success")
-                # Ensure the result matches orchestrator expectations
-                return {"success": True, "app": result.get("app", app_name), "message": result.get("message")}
+                out_msg = result.get("output", {}).get("message") if isinstance(result.get("output"), dict) else str(result.get("output", ""))
+                return {"success": True, "app": result.get("target", app_name), "message": out_msg or f"Opened {app_name}"}
             else:
-                logger.error(f"[OS_CTRL] open_app failed: {result.get('error')}")
-                return {"success": False, "app": app_name, "message": result.get('error')}
+                err_msg = result.get("error", {}).get("message") if isinstance(result.get("error"), dict) else str(result.get("error", "Launch failed"))
+                logger.error(f"[OS_CTRL] open_app failed: {err_msg}")
+                return {"success": False, "app": app_name, "message": err_msg}
         except Exception as e:
             logger.error(f"[OS_CTRL] open_app crashed: {e}")
             return {"success": False, "app": app_name, "message": str(e)}
@@ -879,11 +892,18 @@ class NovaRouter:
     ]
 
     def _detect_app(self, message: str) -> Optional[str]:
-        """Return the longest matching app name from the message, or None."""
+        """Return the longest matching app name from static list or dynamic AppManager registry, or None."""
         msg_l = message.lower()
         for app in sorted(self._APP_NAMES, key=len, reverse=True):
             if app in msg_l:
                 return app
+        try:
+            from modules.agent import AppManager
+            record = AppManager.get_instance().find_app(message)
+            if record:
+                return record.display_name
+        except Exception:
+            pass
         return None
 
     def _handle_open_app(self, app_name: str, original_msg: str) -> dict:

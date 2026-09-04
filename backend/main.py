@@ -140,12 +140,14 @@ try:
         websocket_nova_status,
         init_realtime_sync,
         nova_broadcast,
+        nova_broadcast_async,
     )
     _REALTIME_AVAILABLE = True
 except Exception as _rse:
     print(f"[NOVA] WARN: realtime_sync failed: {_rse}")
     _REALTIME_AVAILABLE = False
     def nova_broadcast(e, d=None): pass
+    async def nova_broadcast_async(e, d=None): pass
     def init_realtime_sync(): pass
 
 try:
@@ -590,14 +592,19 @@ def launch_app(key: str) -> dict:
     sys_os = platform.system()
     
     if sys_os == "Windows":
-        exe = WIN_APPS.get(key_lower, key_lower)
-        success, detail = _try_open_app(exe)
-        if success:
-            logger.info(f"Launched (windows): {exe}")
-            return {"success": True, "app": key, "message": f"Opened {key}."}
-        else:
-            logger.warning(f"Windows launch failed for {key}: {detail}")
-            return {"success": False, "app": key, "message": f"Could not open '{key}' on Windows."}
+        try:
+            from modules.agent import smart_open_app
+            contract = smart_open_app(key)
+            if contract.is_success:
+                logger.info(f"Launched (windows dynamic): {contract.target}")
+                out = contract.output or {}
+                return {"success": True, "app": out.get("app", key), "message": out.get("message", f"Opened {key}.")}
+            else:
+                logger.warning(f"Windows launch failed for {key}: {contract.error_message}")
+                return {"success": False, "app": key, "message": contract.error_message or f"Could not open '{key}' on Windows."}
+        except Exception as e:
+            logger.error(f"Error calling smart_open_app: {e}")
+            return {"success": False, "app": key, "message": f"Failed to open '{key}': {e}"}
 
     elif sys_os == "Darwin":
         entry = MAC_APPS.get(key_lower)
@@ -1006,23 +1013,28 @@ def _execute_chat_actions(reply_text: str) -> tuple:
                 result["log"] = []
 
             elif action_type in (
-                "open_app", "search_web", "open_url",
-                "type_text", "key_press", "key_combo",
-                "open_folder", "close_app",
-                "mouse_click", "mouse_move",
-                "focus_window", "send_file",
-                # New AI-planner actions
-                "create_folder", "run_command", "write_file", "wait",
+                "open_app", "launch_app", "close_app",
+                "focus_window", "minimize_window", "maximize_window", "restore_window",
+                "search_web", "open_url", "open_tab", "open_tabs", "navigate_tab",
+                "type_text", "key_press", "key_combo", "hotkey",
+                "mouse_click", "mouse_double_click", "mouse_right_click", "mouse_move", "mouse_scroll",
+                "get_clipboard", "set_clipboard", "paste",
+                "open_folder", "open_explorer", "create_folder",
+                "create_file", "read_file", "write_file", "modify_file", "rename_file", "copy_file", "move_file", "delete_file",
+                "open_vscode", "run_cmd", "run_powershell", "run_code", "run_command",
+                "send_file", "wait",
             ):
-
                 # Route through secure ActionEngine
                 r = engine.execute(action_type, target, source="ai")
                 result["success"] = r.get("success", False)
                 result["message"] = r.get("message", "")
+                result["contract"] = r
                 if "url" in r:
                     result["url"] = r["url"]
                 if "log_id" in r:
                     result["log_id"] = r["log_id"]
+                if "verification" in r:
+                    result["verification"] = r["verification"]
 
             elif action_type == "open_file":
                 if platform.system() == "Windows":
@@ -1033,14 +1045,12 @@ def _execute_chat_actions(reply_text: str) -> tuple:
                 result["message"] = f"Opened file: {target}"
 
             elif action_type == "execute_command":
-                # Validate through engine safety layer
-                validation = engine._validate("execute_command", target, {})
-                if not validation["allowed"]:
-                    result["message"] = validation["reason"]
-                else:
-                    subprocess.Popen(target, shell=True)
-                    result["success"] = True
-                    result["message"] = f"Executed: {target}"
+                r = engine.execute("run_command", target, source="ai")
+                result["success"] = r.get("success", False)
+                result["message"] = r.get("message", "")
+                result["contract"] = r
+                if "log_id" in r:
+                    result["log_id"] = r["log_id"]
 
             elif action_type == "save_memory":
                 if "=" in target:
@@ -1199,6 +1209,36 @@ def chat_endpoint(req: ChatRequest):
         try:
             router = get_nova_router()
             route_result = router.route(req.message)
+
+            # ── Sub-Agent 0: Multi-Step Autonomous Goal Orchestrator ──
+            if route_result.get("intent") == "multi_step" and _ORCHESTRATOR_AVAILABLE:
+                orch = get_orchestrator()
+                goal = route_result.get("goal", req.message)
+                logger.info(f"CHAT [{req.session_id}] routed → multi_step goal='{goal[:60]}'")
+                all_speaks = []
+                actions = []
+                summary = {}
+                for ev in orch.execute_goal(goal, session_id=req.session_id):
+                    etype = ev.get("type")
+                    if etype == "sentence":
+                        t = ev.get("text", "")
+                        if t:
+                            all_speaks.append(t)
+                    elif etype == "action":
+                        actions.append(ev.get("action", {}))
+                    elif etype == "done":
+                        summary = ev.get("summary", {})
+                final_speak = all_speaks[-1] if all_speaks else "Task complete ho gaya Boss!"
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", final_speak)
+                return {
+                    "reply":      final_speak,
+                    "actions":    actions if actions else None,
+                    "provider":   "nova_orchestrator",
+                    "session":    req.session_id,
+                    "summary":    summary,
+                    "route_info": route_result,
+                }
 
             # ── Sub-Agent 1: OS task (browser open, ~50ms) ─────────
             if route_result["intent"] == "os_task":
@@ -1818,6 +1858,31 @@ async def chat_stream_endpoint(req: StreamChatRequest):
     )
 
 # ════════════════════════════════════════════════════════════════
+# AUTONOMOUS ORCHESTRATOR CONTROL ENDPOINTS
+# ════════════════════════════════════════════════════════════════
+
+@app.post("/api/orchestrator/cancel", tags=["orchestrator"])
+def orchestrator_cancel():
+    """Cancel currently executing autonomous goal."""
+    if _ORCHESTRATOR_AVAILABLE:
+        orch = get_orchestrator()
+        if orch:
+            orch.cancel()
+            return {"success": True, "message": "Orchestrator cancellation requested"}
+    return {"success": False, "message": "Orchestrator not available"}
+
+
+@app.get("/api/orchestrator/status", tags=["orchestrator"])
+def orchestrator_status():
+    """Get active autonomous goal status and task graph summary."""
+    if _ORCHESTRATOR_AVAILABLE:
+        orch = get_orchestrator()
+        if orch:
+            return {"success": True, "status": orch.get_status()}
+    return {"success": False, "status": None}
+
+
+# ════════════════════════════════════════════════════════════════
 # TEXT-TO-SPEECH — Neural female voice via OpenAI TTS
 # ════════════════════════════════════════════════════════════════
 
@@ -1833,12 +1898,16 @@ DEFAULT_VOICE = VOICE_CFG.get("openai_voice", "nova")
 DEFAULT_MODEL = VOICE_CFG.get("openai_model", "tts-1-hd")
 DEFAULT_SPEED = float(VOICE_CFG.get("speed", 1.0))
 
+# Circuit breaker for ElevenLabs (skip 5.3s timeout when quota is depleted)
+_ELEVENLABS_QUOTA_UNTIL = 0
+
 @app.post("/api/tts", tags=["voice"])
 async def tts_endpoint(req: TTSRequest):
     """
     Text-to-Speech endpoint with provider selection (Edge-TTS or ElevenLabs).
     Returns MP3 audio bytes.
     """
+    global _ELEVENLABS_QUOTA_UNTIL
     text = req.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Text cannot be empty")
@@ -1863,8 +1932,9 @@ async def tts_endpoint(req: TTSRequest):
     try:
         audio_bytes = b""
         source_label = "edge-tts"
+        now_ts = time.time()
 
-        if provider == "elevenlabs":
+        if provider == "elevenlabs" and (now_ts >= _ELEVENLABS_QUOTA_UNTIL):
             # ════════════════════════════════════════════════════════
             # ⚠️  VOICE LOCKED — DO NOT CHANGE THESE VALUES
             #     These are hardcoded and IGNORE nova.config.json.
@@ -1899,7 +1969,7 @@ async def tts_endpoint(req: TTSRequest):
             loop = asyncio.get_event_loop()
             res = await loop.run_in_executor(
                 None,
-                lambda: __import__("requests").post(el_url, json=el_data, headers=el_headers, timeout=15)
+                lambda: __import__("requests").post(el_url, json=el_data, headers=el_headers, timeout=5)
             )
 
             if res.ok:
@@ -1907,10 +1977,17 @@ async def tts_endpoint(req: TTSRequest):
                 source_label = "elevenlabs"
             else:
                 # ── Auto-fallback to Edge-TTS on ElevenLabs auth/quota errors ──
-                logger.warning(
-                    f"ElevenLabs TTS error {res.status_code} — falling back to Edge-TTS. "
-                    f"Response: {res.text[:200]}"
-                )
+                if res.status_code in (401, 403, 429) or "quota_exceeded" in (res.text or ""):
+                    _ELEVENLABS_QUOTA_UNTIL = time.time() + 3600
+                    logger.warning(
+                        f"ElevenLabs quota/auth error ({res.status_code}) — circuit broken for 1 hour. "
+                        f"Skipping ElevenLabs for subsequent requests."
+                    )
+                else:
+                    logger.warning(
+                        f"ElevenLabs TTS error {res.status_code} — falling back to Edge-TTS. "
+                        f"Response: {res.text[:200]}"
+                    )
                 audio_bytes = await _edge_tts_generate(text)
                 source_label = "edge-tts-fallback"
 
@@ -2085,16 +2162,58 @@ def clear_memory_endpoint(session_id: str = "default"):
 
 @app.get("/api/apps", tags=["actions"])
 def list_apps():
-    """List all registered app keys (static registry)."""
+    """List all registered app keys (dynamically discovered on Windows)."""
     if platform.system() == "Windows":
-        return {
-            "apps": {key: key.title() for key in WIN_APPS.keys()},
-            "count": len(WIN_APPS),
-        }
+        try:
+            from modules.agent import get_app_registry
+            registry = get_app_registry()
+            return {
+                "apps": {rec.app_id: rec.display_name for rec in registry.values()},
+                "count": len(registry),
+            }
+        except Exception as e:
+            logger.warning(f"Dynamic registry retrieval failed: {e}")
+            return {
+                "apps": {key: key.title() for key in WIN_APPS.keys()},
+                "count": len(WIN_APPS),
+            }
     return {
         "apps": {key: val["friendly"] for key, val in MAC_APPS.items()},
         "count": len(MAC_APPS),
     }
+
+
+@app.get("/api/apps/running", tags=["actions"])
+def running_apps():
+    """List all currently running applications and their linked windows."""
+    try:
+        from modules.agent import list_running_applications
+        apps = list_running_applications()
+        return {"success": True, "count": len(apps), "apps": apps}
+    except Exception as e:
+        return {"success": False, "error": str(e), "apps": []}
+
+
+@app.get("/api/apps/active", tags=["actions"])
+def active_app():
+    """Get the currently active / focused foreground application and window."""
+    try:
+        from modules.agent import get_active_application
+        app_info = get_active_application()
+        return {"success": True, "active_app": app_info}
+    except Exception as e:
+        return {"success": False, "error": str(e), "active_app": None}
+
+
+@app.post("/api/apps/refresh", tags=["actions"])
+def refresh_apps():
+    """Force re-scan and refresh installed applications registry."""
+    try:
+        from modules.agent import refresh_app_registry
+        reg = refresh_app_registry()
+        return {"success": True, "count": len(reg), "message": f"Refreshed registry with {len(reg)} apps"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 # ════════════════════════════════════════════════════════════════

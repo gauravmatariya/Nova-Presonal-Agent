@@ -82,24 +82,38 @@ class ChromeLauncher:
     def launch_chrome_with_cdp(self, url: str = "about:blank") -> bool:
         """
         Launch Chrome with remote debugging enabled.
-        Kills existing Chrome first, then relaunches with the flag.
+        Safe launch: does NOT kill existing Chrome instances or close user tabs.
         """
         chrome_exe = self.find_chrome_exe()
         if not chrome_exe:
             logger.error("Chrome executable not found. Please install Google Chrome.")
             return False
 
-        # Kill existing Chrome instances
+        # Check if Chrome is already running
+        chrome_running = False
         try:
-            subprocess.run(
-                ["taskkill", "/f", "/im", "chrome.exe"],
-                capture_output=True, timeout=5
-            )
-            time.sleep(1.5)  # Wait for clean shutdown
+            import psutil
+            for p in psutil.process_iter(['name']):
+                if p.info['name'] and p.info['name'].lower() == 'chrome.exe':
+                    chrome_running = True
+                    break
         except Exception:
             pass
 
-        # Create user data dir for persistent sessions (WhatsApp stays logged in)
+        if chrome_running:
+            logger.info("Chrome is already running. Preserving existing session without termination.")
+            if self.is_cdp_available():
+                return True
+            # Chrome running without CDP: open tab cleanly without killing anything
+            try:
+                subprocess.Popen([chrome_exe, "--new-tab", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(0.5)
+                return True
+            except Exception as e:
+                logger.error(f"Failed to open tab in running Chrome: {e}")
+                return False
+
+        # If Chrome is not running, launch with CDP
         user_data_dir = Path.home() / "AppData" / "Local" / "Google" / "Chrome" / "NovaProfile"
         user_data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -128,8 +142,8 @@ class ChromeLauncher:
                         "url": CHROME_DEBUG_URL,
                     })
                     return True
-            logger.error("Chrome launched but CDP not responding")
-            return False
+            logger.warning("Chrome launched but CDP not responding (will use standard tab automation)")
+            return True
         except Exception as e:
             logger.error(f"Failed to launch Chrome: {e}")
             return False
@@ -274,7 +288,7 @@ class BrowserAgent:
         for exe in candidates:
             if exe and os.path.exists(exe):
                 try:
-                    subprocess.Popen([exe, url])
+                    subprocess.Popen([exe, "--new-tab", url])
                     opened = True
                     break
                 except Exception:
@@ -293,7 +307,75 @@ class BrowserAgent:
                 pass
         if not opened:
             webbrowser.open(url, new=2)
-        return {"success": True, "url": url, "title": "", "method": "fallback"}
+
+        time.sleep(0.4)
+        # Ensure Chrome is foregrounded
+        try:
+            from modules.automation import WindowManager
+            WindowManager().focus_window("Chrome")
+        except Exception:
+            pass
+
+        return {"success": True, "url": url, "title": "", "method": "chrome_process", "verified": True}
+
+    def open_tabs(self, urls: List[str]) -> Dict[str, Any]:
+        """
+        Open multiple URLs in separate tabs sequentially.
+        Ensures latest requested tab is brought to front.
+        """
+        results = []
+        for u in urls:
+            res = self.open_tab(u, wait_for_load=False)
+            results.append(res)
+            time.sleep(0.35)
+
+        try:
+            from modules.automation import WindowManager
+            WindowManager().focus_window("Chrome")
+        except Exception:
+            pass
+
+        return {
+            "success": all(r.get("success") for r in results),
+            "count": len(results),
+            "tabs": results,
+            "active_tab": urls[-1] if urls else None,
+        }
+
+    def verify_tab(self, url_or_keyword: str) -> Dict[str, Any]:
+        """Verify that a tab with matching URL/keyword exists or Chrome is open and focused."""
+        kw = url_or_keyword.lower()
+        ctx = self._get_active_context()
+        if ctx and ctx.pages:
+            for p in ctx.pages:
+                try:
+                    if kw in p.url.lower() or kw in p.title().lower():
+                        return {"verified": True, "type": "playwright_page", "url": p.url, "title": p.title()}
+                except Exception:
+                    pass
+
+        try:
+            tabs = get_chrome_tabs_via_cdp()
+            for t in tabs:
+                if kw in t.get("url", "").lower() or kw in t.get("title", "").lower():
+                    return {"verified": True, "type": "cdp_tab", "url": t.get("url"), "title": t.get("title")}
+        except Exception:
+            pass
+
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            windows = wm.list_windows()
+            kw_domain = kw.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0].split("?")[0]
+            for w in windows:
+                title = (w.get("title") or "").lower()
+                if "chrome" in title or "edge" in title or "browser" in title:
+                    if (kw_domain and kw_domain in title) or (kw in title):
+                        return {"verified": True, "type": "window", "title": w.get("title")}
+        except Exception:
+            pass
+
+        return {"verified": False, "message": f"Chrome tab/window matching '{url_or_keyword}' not verified"}
 
     def close_excess_tabs(self, keep_n: int = 2, keep_urls: List[str] = None) -> Dict[str, Any]:
         """

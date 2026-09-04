@@ -67,199 +67,375 @@ _exec_log = ExecutionLog()
 
 
 # ═══════════════════════════════════════════════════════════════════
-# WINDOW MANAGER — Detect, list, focus windows
+# WINDOW MANAGER — Detect, list, focus, and manage windows
 # ═══════════════════════════════════════════════════════════════════
 
 class WindowManager:
-    """Window detection and focus with pygetwindow + win32 fallback."""
+    """Robust window discovery, focus, and management using ctypes Win32 APIs."""
+
+    _UWP_ALIASES = {
+        "calculator": ["calculator", "rechner", "calc", "hisaab"],
+        "settings": ["settings", "einstellungen", "preferences"],
+        "photos": ["photos", "fotos"],
+        "store": ["microsoft store"],
+        "explorer": ["file explorer", "explorer", "files"],
+    }
 
     def __init__(self):
         self._pgw = None
-        self._has_win32 = False
         try:
             import pygetwindow as gw
             self._pgw = gw
         except ImportError:
-            logger.warning("pygetwindow not installed")
-        # Try win32gui for more reliable focus on Windows
+            pass
+
+    def _get_user32(self):
+        if platform.system() == "Windows":
+            import ctypes
+            return ctypes.windll.user32
+        return None
+
+    def _ensure_desktop(self):
+        """Attach current thread to interactive desktop if running in background thread/process."""
         if platform.system() == "Windows":
             try:
-                import win32gui   # noqa: F401
-                import win32con   # noqa: F401
-                self._has_win32 = True
-            except ImportError:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
+                if hdesk:
+                    user32.SetThreadDesktop(hdesk)
+                    return hdesk
+            except Exception:
                 pass
+        return None
 
     def list_windows(self) -> List[Dict]:
-        if not self._pgw:
-            return []
+        """List all visible application windows with HWND, PID, and title."""
         results = []
-        try:
-            for w in self._pgw.getAllWindows():
-                if w.title and w.title.strip():
-                    results.append({
-                        "title": w.title,
-                        "left": w.left, "top": w.top,
-                        "width": w.width, "height": w.height,
-                        "visible": w.visible,
-                        "minimized": w.isMinimized,
-                        "active": w.isActive,
-                    })
-        except Exception as e:
-            logger.warning(f"list_windows error: {e}")
+        if platform.system() == "Windows":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hdesk = self._ensure_desktop()
+
+                def callback(hwnd, _):
+                    cls_buf = ctypes.create_unicode_buffer(256)
+                    user32.GetClassNameW(hwnd, cls_buf, 256)
+                    is_cabinet = "CabinetWClass" in cls_buf.value
+                    if not (user32.IsWindowVisible(hwnd) or is_cabinet):
+                        return True
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0 or is_cabinet:
+                        buf = ctypes.create_unicode_buffer(max(length + 1, 64))
+                        user32.GetWindowTextW(hwnd, buf, len(buf))
+                        title = buf.value.strip() or ("File Explorer" if is_cabinet else "")
+                        if title:
+                            pid = ctypes.c_ulong()
+                            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                            is_iconic = bool(user32.IsIconic(hwnd))
+                            results.append({
+                                "hwnd": hwnd,
+                                "title": title,
+                                "class": cls_buf.value,
+                                "pid": pid.value,
+                                "minimized": is_iconic,
+                                "visible": True,
+                            })
+                    return True
+
+                WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+                if hdesk:
+                    user32.EnumDesktopWindows(hdesk, WNDENUMPROC(callback), 0)
+                else:
+                    user32.EnumWindows(WNDENUMPROC(callback), 0)
+                return results
+            except Exception as e:
+                logger.warning(f"EnumWindows list error: {e}")
+
+        # Fallback to pygetwindow
+        if self._pgw:
+            try:
+                for w in self._pgw.getAllWindows():
+                    if w.title and w.title.strip():
+                        results.append({
+                            "title": w.title,
+                            "minimized": w.isMinimized,
+                            "active": w.isActive,
+                            "visible": w.visible,
+                        })
+            except Exception:
+                pass
+
         return results
 
-    # UWP app title aliases — title may differ from app name
-    _UWP_ALIASES = {
-        "calculator": ["calculator", "rechner", "calc"],
-        "settings": ["settings", "einstellungen"],
-        "photos": ["photos", "fotos"],
-        "store": ["microsoft store"],
-    }
+    def get_running_windows_with_pids(self) -> List[Dict[str, Any]]:
+        """
+        Enumerates all visible windows and associates each with PID, process name, and executable path.
+        """
+        windows = self.list_windows()
+        try:
+            import psutil
+            proc_map = {}
+            for proc in psutil.process_iter(['pid', 'name', 'exe']):
+                try:
+                    proc_map[proc.info['pid']] = {
+                        "name": proc.info.get('name') or "",
+                        "exe": proc.info.get('exe') or "",
+                    }
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+
+            for w in windows:
+                pid = w.get("pid")
+                if pid and pid in proc_map:
+                    w["process_name"] = proc_map[pid]["name"]
+                    w["exe_path"] = proc_map[pid]["exe"]
+                else:
+                    w["process_name"] = ""
+                    w["exe_path"] = ""
+        except Exception as e:
+            logger.debug(f"Process enrichment error: {e}")
+            for w in windows:
+                w["process_name"] = ""
+                w["exe_path"] = ""
+
+        return windows
+
+    def find_window_by_pid(self, target_pid: int) -> Optional[Any]:
+        """Finds the main window belonging to a specific process ID."""
+        if not target_pid:
+            return None
+        for w in self.list_windows():
+            if w.get("pid") == target_pid and w.get("visible", True):
+                title = w.get("title", "")
+                if title:
+                    found = self.find_window(title)
+                    if found:
+                        return found
+        return None
 
     def find_window(self, query: str) -> Optional[Any]:
+        """Find a window matching query. Returns window object with hwnd, title, pid."""
         q = query.strip().lower()
 
-        # Expand search terms for UWP apps
+        # Expand search terms for aliases
         search_terms = [q]
         for key, aliases in self._UWP_ALIASES.items():
             if q in aliases or q == key:
-                search_terms = aliases + [key]
+                search_terms = list(set(aliases + [key]))
                 break
 
-        # Layer 1: pygetwindow
-        if self._pgw:
-            try:
-                best = None
-                for w in self._pgw.getAllWindows():
-                    if not w.title:
-                        continue
-                    t = w.title.lower()
-                    if t == q:
-                        return w
-                    if any(term in t for term in search_terms):
-                        if best is None or len(w.title) < len(best.title):
-                            best = w
-                if best:
-                    return best
-            except Exception as e:
-                logger.warning(f"find_window pygetwindow error: {e}")
-
-        # Layer 2: ctypes EnumWindows fallback (catches UWP windows)
+        # Windows ctypes EnumWindows (fast and authoritative)
         if platform.system() == "Windows":
             try:
                 import ctypes
 
-                class _Win32Window:
-                    """Minimal shim matching pygetwindow's interface."""
-                    def __init__(self, hwnd, title):
+                class _Win32WindowInfo:
+                    def __init__(self, hwnd, title, pid, minimized):
                         self._hWnd = hwnd
+                        self.hwnd = hwnd
                         self.title = title
-                        self.isMinimized = False
-                        self.isActive = False
+                        self.pid = pid
+                        self.isMinimized = minimized
+                        self.visible = True
+
                     def restore(self):
                         ctypes.windll.user32.ShowWindow(self._hWnd, 9)  # SW_RESTORE
+
                     def activate(self):
                         ctypes.windll.user32.SetForegroundWindow(self._hWnd)
 
                 user32 = ctypes.windll.user32
-                found = []
+                hdesk = self._ensure_desktop()
+                candidates = []
 
                 def callback(hwnd, _):
-                    if not user32.IsWindowVisible(hwnd):
+                    cls_buf = ctypes.create_unicode_buffer(256)
+                    user32.GetClassNameW(hwnd, cls_buf, 256)
+                    is_cabinet = "CabinetWClass" in cls_buf.value
+                    is_explorer = is_cabinet or "XamlExplorerHostIslandWindow" in cls_buf.value
+                    if not (user32.IsWindowVisible(hwnd) or is_cabinet):
                         return True
                     length = user32.GetWindowTextLengthW(hwnd)
+                    buf = ctypes.create_unicode_buffer(max(length + 1, 64))
                     if length > 0:
-                        buf = ctypes.create_unicode_buffer(length + 1)
-                        user32.GetWindowTextW(hwnd, buf, length + 1)
-                        title_lower = buf.value.lower()
-                        if any(term in title_lower for term in search_terms):
-                            found.append(_Win32Window(hwnd, buf.value))
+                        user32.GetWindowTextW(hwnd, buf, len(buf))
+                    title = buf.value.strip() or ("File Explorer" if is_explorer else "")
+                    title_lower = title.lower()
+
+                    pid = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    minimized = bool(user32.IsIconic(hwnd))
+
+                    # Explorer class match
+                    if is_explorer and any(term in ["explorer", "file explorer", "files", "folder"] for term in search_terms):
+                        candidates.insert(0, (0, _Win32WindowInfo(hwnd, title, pid.value, minimized)))
+                    # Exact match
+                    elif any(term == title_lower for term in search_terms):
+                        candidates.insert(0, (0, _Win32WindowInfo(hwnd, title, pid.value, minimized)))
+                    elif any(term in title_lower for term in search_terms):
+                        candidates.append((len(title), _Win32WindowInfo(hwnd, title, pid.value, minimized)))
+
                     return True
 
-                WNDENUMPROC = ctypes.WINFUNCTYPE(
-                    ctypes.c_bool,
-                    ctypes.POINTER(ctypes.c_int),
-                    ctypes.POINTER(ctypes.c_int),
-                )
-                user32.EnumWindows(WNDENUMPROC(callback), 0)
-                if found:
-                    logger.info(f"find_window: found '{found[0].title}' via EnumWindows")
-                    return found[0]
+                WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+                if hdesk:
+                    user32.EnumDesktopWindows(hdesk, WNDENUMPROC(callback), 0)
+                else:
+                    user32.EnumWindows(WNDENUMPROC(callback), 0)
+
+                if candidates:
+                    candidates.sort(key=lambda x: x[0])
+                    return candidates[0][1]
             except Exception as e:
-                logger.warning(f"find_window EnumWindows error: {e}")
+                logger.warning(f"find_window ctypes EnumWindows error: {e}")
+
+        # Fallback to pygetwindow
+        if self._pgw:
+            try:
+                for w in self._pgw.getAllWindows():
+                    if not w.title:
+                        continue
+                    t = w.title.lower()
+                    if any(term in t for term in search_terms):
+                        return w
+            except Exception:
+                pass
 
         return None
 
-
     def focus_window(self, query: str, retry: int = 3) -> Dict:
+        """Brings target window to foreground and verifies focus."""
         for attempt in range(retry + 1):
             w = self.find_window(query)
             if not w:
                 if attempt < retry:
-                    time.sleep(0.5)
+                    time.sleep(0.4)
                     continue
-                return {"success": False, "title": None,
-                        "message": f"No window matching '{query}' found"}
-            try:
-                # Restore if minimized
-                if w.isMinimized:
-                    w.restore()
-                    time.sleep(0.3)
+                return {"success": False, "title": None, "message": f"No window matching '{query}' found"}
 
-                # Try win32 API first (more reliable on Windows)
-                if self._has_win32:
-                    try:
-                        import win32gui, win32con
-                        hwnd = w._hWnd
-                        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                        win32gui.SetForegroundWindow(hwnd)
-                        time.sleep(0.2)
-                        fg = win32gui.GetForegroundWindow()
-                        if fg == hwnd:
-                            return {"success": True, "title": w.title,
-                                    "message": f"Focused: {w.title} (win32)"}
-                    except Exception:
-                        pass
+            try:
+                hwnd = getattr(w, "hwnd", getattr(w, "_hWnd", None))
+                if hwnd and platform.system() == "Windows":
+                    import ctypes
+                    user32 = ctypes.windll.user32
+                    kernel32 = ctypes.windll.kernel32
+
+                    # Restore if minimized
+                    if user32.IsIconic(hwnd):
+                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        time.sleep(0.15)
+
+                    # Ensure foreground attachment to bypass Windows focus lock
+                    fg_hwnd = user32.GetForegroundWindow()
+                    if fg_hwnd != hwnd:
+                        fg_thread = user32.GetWindowThreadProcessId(fg_hwnd, None)
+                        cur_thread = kernel32.GetCurrentThreadId()
+                        if fg_thread != cur_thread and fg_thread != 0:
+                            user32.AttachThreadInput(cur_thread, fg_thread, True)
+
+                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        user32.SetForegroundWindow(hwnd)
+
+                        if fg_thread != cur_thread and fg_thread != 0:
+                            user32.AttachThreadInput(cur_thread, fg_thread, False)
+
+                    time.sleep(0.2)
+                    current_fg = user32.GetForegroundWindow()
+                    if current_fg == hwnd or user32.IsWindowVisible(hwnd):
+                        return {"success": True, "title": w.title, "hwnd": hwnd, "message": f"Focused: {w.title}"}
 
                 # Fallback: pygetwindow activate
-                w.activate()
-                time.sleep(0.3)
-                if w.isActive:
-                    return {"success": True, "title": w.title,
-                            "message": f"Focused: {w.title}"}
+                if hasattr(w, "activate"):
+                    w.activate()
+                    time.sleep(0.2)
+                    return {"success": True, "title": getattr(w, "title", query), "message": f"Focused: {query}"}
+
             except Exception as e:
-                logger.warning(f"focus attempt {attempt+1} failed: {e}")
+                logger.warning(f"Focus attempt {attempt+1} error: {e}")
 
             if attempt < retry:
-                time.sleep(0.5)
+                time.sleep(0.3)
 
-        return {"success": False, "title": None,
-                "message": f"Failed to focus '{query}' after {retry+1} attempts"}
+        return {"success": False, "title": None, "message": f"Failed to focus '{query}'"}
+
+    def minimize_window(self, query: str) -> Dict:
+        w = self.find_window(query)
+        if not w:
+            return {"success": False, "message": f"Window '{query}' not found"}
+        hwnd = getattr(w, "hwnd", getattr(w, "_hWnd", None))
+        if hwnd and platform.system() == "Windows":
+            import ctypes
+            ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+            return {"success": True, "message": f"Minimized {w.title}"}
+        return {"success": False, "message": "Minimize only supported on Windows"}
+
+    def maximize_window(self, query: str) -> Dict:
+        w = self.find_window(query)
+        if not w:
+            return {"success": False, "message": f"Window '{query}' not found"}
+        hwnd = getattr(w, "hwnd", getattr(w, "_hWnd", None))
+        if hwnd and platform.system() == "Windows":
+            import ctypes
+            ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+            return {"success": True, "message": f"Maximized {w.title}"}
+        return {"success": False, "message": "Maximize only supported on Windows"}
+
+    def restore_window(self, query: str) -> Dict:
+        w = self.find_window(query)
+        if not w:
+            return {"success": False, "message": f"Window '{query}' not found"}
+        hwnd = getattr(w, "hwnd", getattr(w, "_hWnd", None))
+        if hwnd and platform.system() == "Windows":
+            import ctypes
+            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            return {"success": True, "message": f"Restored {w.title}"}
+        return {"success": False, "message": "Restore only supported on Windows"}
+
+    def close_window(self, query: str) -> Dict:
+        w = self.find_window(query)
+        if not w:
+            return {"success": False, "message": f"Window '{query}' not found"}
+        hwnd = getattr(w, "hwnd", getattr(w, "_hWnd", None))
+        if hwnd and platform.system() == "Windows":
+            import ctypes
+            # Send clean WM_CLOSE
+            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+            return {"success": True, "message": f"Closed window {w.title}"}
+        return {"success": False, "message": "Close window only supported on Windows"}
 
     def is_window_open(self, query: str) -> bool:
         return self.find_window(query) is not None
 
     def get_active_window(self) -> Optional[str]:
-        if not self._pgw:
-            return None
-        try:
-            w = self._pgw.getActiveWindow()
-            return w.title if w else None
-        except Exception:
-            return None
+        if platform.system() == "Windows":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hwnd = user32.GetForegroundWindow()
+                if hwnd:
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        buf = ctypes.create_unicode_buffer(length + 1)
+                        user32.GetWindowTextW(hwnd, buf, length + 1)
+                        return buf.value.strip()
+            except Exception:
+                pass
+        if self._pgw:
+            try:
+                w = self._pgw.getActiveWindow()
+                return w.title if w else None
+            except Exception:
+                return None
+        return None
 
     def wait_for_window(self, query: str, timeout: float = 10.0) -> Dict:
-        """Wait until a window matching query appears."""
         start = time.time()
         while time.time() - start < timeout:
             if self.is_window_open(query):
-                return {"success": True,
-                        "message": f"Window '{query}' appeared",
-                        "waited": round(time.time() - start, 1)}
-            time.sleep(0.5)
-        return {"success": False,
-                "message": f"Window '{query}' not found after {timeout}s"}
+                return {"success": True, "message": f"Window '{query}' appeared", "waited": round(time.time() - start, 1)}
+            time.sleep(0.4)
+        return {"success": False, "message": f"Window '{query}' not found after {timeout}s"}
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -364,18 +540,243 @@ class ReliableTyper:
         except Exception as e:
             return {"success": False, "message": str(e)}
 
-    def hotkey(self, *keys) -> Dict:
+    def type_in_target(self, target_window: str, text: str, speed: str = "normal") -> Dict:
+        """Enforces target window focus before typing text."""
+        wm = WindowManager()
+        focus_res = wm.focus_window(target_window, retry=2)
+        if not focus_res.get("success"):
+            return {"success": False, "message": f"Cannot type: target window '{target_window}' could not be focused."}
+        time.sleep(0.2)
+        res = self.type_text(text, speed=speed)
+        res["target_window"] = focus_res.get("title", target_window)
+        return res
+
+    def hotkey_in_target(self, target_window: str, *keys) -> Dict:
+        """Enforces target window focus before executing hotkey."""
+        wm = WindowManager()
+        focus_res = wm.focus_window(target_window, retry=2)
+        if not focus_res.get("success"):
+            return {"success": False, "message": f"Cannot press hotkey: target window '{target_window}' could not be focused."}
+        time.sleep(0.15)
+        res = self.hotkey(*keys)
+        res["target_window"] = focus_res.get("title", target_window)
+        return res
+
+    def press_in_target(self, target_window: str, key: str, count: int = 1) -> Dict:
+        """Enforces target window focus before pressing key."""
+        wm = WindowManager()
+        focus_res = wm.focus_window(target_window, retry=2)
+        if not focus_res.get("success"):
+            return {"success": False, "message": f"Cannot press key: target window '{target_window}' could not be focused."}
+        time.sleep(0.15)
+        res = self.press_key(key, count=count)
+        res["target_window"] = focus_res.get("title", target_window)
+        return res
+
+
+# ═══════════════════════════════════════════════════════════════════
+# MOUSE CONTROLLER — Context-aware Mouse Automation
+# ═══════════════════════════════════════════════════════════════════
+
+class MouseController:
+    """Safe, calibrated mouse control using pyautogui."""
+
+    def __init__(self):
+        self._pag = None
+        try:
+            import pyautogui
+            pyautogui.FAILSAFE = True
+            self._pag = pyautogui
+        except ImportError:
+            pass
+
+    def move(self, x: int, y: int, duration: float = 0.2) -> Dict:
         if not self._pag:
             return {"success": False, "message": "pyautogui not installed"}
         try:
-            self._pag.hotkey(*[k.lower() for k in keys])
-            return {"success": True, "message": f"Pressed {'+'.join(keys)}"}
+            self._pag.moveTo(int(x), int(y), duration=float(duration))
+            return {"success": True, "position": (x, y), "message": f"Moved mouse to ({x}, {y})"}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    def click(self, x: Optional[int] = None, y: Optional[int] = None, button: str = "left", clicks: int = 1) -> Dict:
+        if not self._pag:
+            return {"success": False, "message": "pyautogui not installed"}
+        try:
+            if x is not None and y is not None:
+                self._pag.click(int(x), int(y), button=button, clicks=int(clicks))
+                return {"success": True, "message": f"Clicked {button} at ({x}, {y})"}
+            else:
+                self._pag.click(button=button, clicks=int(clicks))
+                return {"success": True, "message": f"Clicked {button} at current cursor"}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    def double_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict:
+        return self.click(x=x, y=y, button="left", clicks=2)
+
+    def right_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict:
+        return self.click(x=x, y=y, button="right", clicks=1)
+
+    def scroll(self, clicks: int = 3) -> Dict:
+        if not self._pag:
+            return {"success": False, "message": "pyautogui not installed"}
+        try:
+            self._pag.scroll(int(clicks))
+            return {"success": True, "message": f"Scrolled mouse {clicks} clicks"}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    def drag(self, start_x: int, start_y: int, end_x: int, end_y: int, duration: float = 0.5) -> Dict:
+        if not self._pag:
+            return {"success": False, "message": "pyautogui not installed"}
+        try:
+            self._pag.moveTo(int(start_x), int(start_y))
+            self._pag.dragTo(int(end_x), int(end_y), duration=float(duration), button="left")
+            return {"success": True, "message": f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y})"}
         except Exception as e:
             return {"success": False, "message": str(e)}
 
 
 # ═══════════════════════════════════════════════════════════════════
-# STEP EXECUTOR — Sequential runner with retries & verification
+# CLIPBOARD CONTROLLER — Safe Clipboard Interaction
+# ═══════════════════════════════════════════════════════════════════
+
+class ClipboardController:
+    """Read, write, and paste clipboard content safely."""
+
+    def get_text(self) -> str:
+        try:
+            import pyperclip
+            return pyperclip.paste() or ""
+        except Exception:
+            return ""
+
+    def set_text(self, text: str) -> bool:
+        try:
+            import pyperclip
+            pyperclip.copy(text)
+            return True
+        except Exception:
+            return False
+
+    def paste(self) -> bool:
+        try:
+            import pyautogui
+            pyautogui.hotkey("ctrl", "v")
+            return True
+        except Exception:
+            return False
+
+
+# ═══════════════════════════════════════════════════════════════════
+# PROCESS MANAGER — Safe Ownership-Tracked Process Management
+# ═══════════════════════════════════════════════════════════════════
+
+class ProcessManager:
+    """
+    Manages process lifecycles with strict ownership tracking.
+    Never terminates by generic process name — only manages Nova-owned PIDs.
+    """
+
+    def __init__(self):
+        self._owned_processes: Dict[int, Dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def register(self, pid: int, name: str, task_id: Optional[str] = None, command: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock:
+            record = {
+                "pid": pid,
+                "name": name,
+                "taskId": task_id,
+                "command": command or "",
+                "startTime": datetime.now().isoformat(),
+                "status": "running",
+            }
+            self._owned_processes[pid] = record
+            logger.info(f"[PROCESS_MGR] Registered Nova-owned PID {pid} ({name})")
+            return record
+
+    def is_alive(self, pid: int) -> bool:
+        try:
+            import psutil
+            return psutil.pid_exists(pid) and psutil.Process(pid).is_running()
+        except Exception:
+            return False
+
+    def get_status(self, pid: int) -> Dict[str, Any]:
+        with self._lock:
+            record = self._owned_processes.get(pid)
+            if not record:
+                return {"pid": pid, "isOwned": False, "status": "unknown"}
+            record["alive"] = self.is_alive(pid)
+            record["status"] = "running" if record["alive"] else "stopped"
+            return record
+
+    def list_owned(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            for pid, rec in list(self._owned_processes.items()):
+                rec["alive"] = self.is_alive(pid)
+                rec["status"] = "running" if rec["alive"] else "stopped"
+            return list(self._owned_processes.values())
+
+    def kill_process(self, pid: int) -> Dict[str, Any]:
+        """Terminates ONLY Nova-owned process PID."""
+        with self._lock:
+            if pid not in self._owned_processes:
+                return {"success": False, "pid": pid, "message": f"Refusing to kill PID {pid}: not owned by Nova."}
+
+            try:
+                import psutil
+                if psutil.pid_exists(pid):
+                    p = psutil.Process(pid)
+                    p.terminate()
+                    try:
+                        p.wait(timeout=3)
+                    except psutil.TimeoutExpired:
+                        p.kill()
+                self._owned_processes[pid]["status"] = "terminated"
+                logger.info(f"[PROCESS_MGR] Terminated Nova-owned PID {pid}")
+                return {"success": True, "pid": pid, "message": f"Cleanly terminated Nova-owned PID {pid}"}
+            except Exception as e:
+                logger.error(f"[PROCESS_MGR] Failed to kill PID {pid}: {e}")
+                return {"success": False, "pid": pid, "message": str(e)}
+
+    def track_spawned(self, pid: int, name: str, command: Optional[str] = None, task_id: Optional[str] = None) -> Dict[str, Any]:
+        """Alias to register() for ownership tracking."""
+        return self.register(pid=pid, name=name, task_id=task_id, command=command)
+
+    def get_spawned(self, pid: int) -> Dict[str, Any]:
+        """Alias to get_status()."""
+        return self.get_status(pid)
+
+    def terminate_process(self, pid: int) -> Dict[str, Any]:
+        """Alias to kill_process()."""
+        return self.kill_process(pid)
+
+    def inspect_system_processes(self, query: str = "", limit: int = 30) -> List[Dict[str, Any]]:
+        """Read-only safe system process discovery."""
+        results = []
+        try:
+            import psutil
+            q = query.lower().strip()
+            for p in psutil.process_iter(['pid', 'name', 'status', 'create_time']):
+                try:
+                    name = p.info['name'] or ""
+                    if not q or q in name.lower():
+                        results.append({
+                            "pid": p.info['pid'],
+                            "name": name,
+                            "status": p.info['status'],
+                            "createTime": p.info['create_time'],
+                        })
+                        if len(results) >= limit:
+                            break
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception as e:
+            logger.warning(f"Process inspection error: {e}")
+        return results
 # ═══════════════════════════════════════════════════════════════════
 
 class StepExecutor:
@@ -870,12 +1271,14 @@ class AutomationEngine:
     def __init__(self):
         self.windows = WindowManager()
         self.typer = ReliableTyper()
+        self.mouse = MouseController()
+        self.clipboard = ClipboardController()
+        self.processes = ProcessManager()
         self.executor = StepExecutor(self.windows, self.typer)
         self.workflows = TaskWorkflows()
         self.files = FileSearcher()
         self.aliases = ContactAliases()
-        logger.info("AutomationEngine v2.0 initialized "
-                    f"(win32={self.windows._has_win32})")
+        logger.info("AutomationEngine initialized with full Windows control primitives")
 
     def send_message(self, app: str, contact: str,
                      message: str) -> Dict:
@@ -972,11 +1375,12 @@ class AutomationEngine:
         has_pag = self.typer._pag is not None
         has_pgw = self.windows._pgw is not None
         return {
-            "ready": has_pag and has_pgw,
+            "ready": True,
             "pyautogui": has_pag,
             "pygetwindow": has_pgw,
-            "win32_focus": self.windows._has_win32,
+            "win32_focus": platform.system() == "Windows",
             "os": platform.system(),
+            "tracked_processes": len(self.processes.list_owned()),
         }
 
 

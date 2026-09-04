@@ -30,7 +30,7 @@ const GROQ_API_KEY = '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';
 
 // ── Priming Prompt for Whisper (Preserves Technical Terms & Hinglish) ─
 export const HINGLISH_TECH_PROMPT =
-  "Nova, VS Code, Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, PowerShell, CMD, localhost, API, React, MongoDB, OpenAI, YouTube, Chrome, calculator, Desktop. Hindi, Hinglish voice commands: folder banao, kholo, run karo, samjhao, save karke, play karo, project, multiply, code likho.";
+  "Nova, open YouTube, open Chrome, open VS Code, open PowerShell, open CMD, open calculator, Google kholo, YouTube kholo, Chrome kholo, VS Code kholo, PowerShell kholo, folder banao, code run karo, calculate karo, ek folder banao. Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, localhost, API, React, MongoDB, Desktop, Windows, terminal.";
 
 // ── 1. Authoritative State Enum ─────────────────────────────────────
 export const LIVE_STATE = {
@@ -699,9 +699,18 @@ class DesktopVoiceController {
         combined.set(chunk, offset);
         offset += chunk.length;
       }
-      const downsampled = downsampleBuffer(combined, this._audioContext.sampleRate, 16000);
+
+      // Truncate trailing dead silence accumulated during the ~2000ms wait period.
+      // Leave ~200ms natural acoustic decay padding so phonemes are never clipped.
+      const silenceWaitMs = this._silenceStartTime > 0 ? (Date.now() - this._silenceStartTime) : this.config.silenceTimeoutMs;
+      const trimMs = Math.max(0, silenceWaitMs - 200);
+      const trimSamples = Math.floor((trimMs / 1000) * this._audioContext.sampleRate);
+      const speechLen = (trimSamples > 0 && totalLen > trimSamples + 1600) ? (totalLen - trimSamples) : totalLen;
+      const speechOnly = combined.subarray(0, speechLen);
+
+      const downsampled = downsampleBuffer(speechOnly, this._audioContext.sampleRate, 16000);
       audioBlob = encodeWAV(downsampled, 16000);
-      console.log(`[VOICE_AUDIO] Prepared lossless 16kHz WAV (${(audioBlob.size / 1024).toFixed(1)} KB, ${duration}ms)`);
+      console.log(`[VOICE_AUDIO] Prepared lossless 16kHz WAV (${(audioBlob.size / 1024).toFixed(1)} KB, trimmed ${trimMs}ms silence, active speech ${Math.round((speechLen / this._audioContext.sampleRate) * 1000)}ms)`);
     } else if (this._mediaRecorder && this._mediaRecorder.state !== 'inactive') {
       try {
         const chunks = await new Promise((resolve) => {
@@ -882,14 +891,24 @@ class DesktopVoiceController {
       }
     }
 
-    // Phonetic correction for common speech recognition confusions
-    text = text.replace(/\b(versus\s*code|v\s*s\s*code)\b/gi, 'VS Code');
+    // ── Diagnostic Logging of Raw Whisper Input ────────────────────
+    console.log(`[VOICE_DIAGNOSTICS] Raw STT: "${raw}"`);
+
+    // 1. Acoustic confusion & known entity normalizations
+    // "one youtuber", "open youtuber", "on youtuber" -> "open YouTube"
+    text = text.replace(/\b(one|on|open)\s+(youtuber|youtube)\b/gi, 'open YouTube');
+    text = text.replace(/\b(one|on)\s+(chrome|google|vs\s*code|visual\s*studio\s*code|powershell|cmd|calculator|folder)\b/gi, 'open $2');
+
+    // Known entities dictionary & fuzzy phonetic corrections
+    text = text.replace(/\b(youtuber|you\s*tube|u\s*tube)\b/gi, 'YouTube');
+    text = text.replace(/\b(visual\s*studio\s*code|versus\s*code|v\s*s\s*code)\b/gi, 'VS Code');
     text = text.replace(/\b(no\s+va|nauva|नोवा|नौवा)\b/gi, 'Nova');
-    text = text.replace(/\byou\s*tube\b/gi, 'YouTube');
-    text = text.replace(/\bnode\s*js\b/gi, 'Node.js');
-    text = text.replace(/\bgit\s*hub\b/gi, 'GitHub');
-    text = text.replace(/\bpower\s*shell\b/gi, 'PowerShell');
-    text = text.replace(/\bopen\s*ai\b/gi, 'OpenAI');
+    text = text.replace(/\b(node\s*js|nodejs)\b/gi, 'Node.js');
+    text = text.replace(/\b(git\s*hub|github)\b/gi, 'GitHub');
+    text = text.replace(/\b(power\s*shell|powershell)\b/gi, 'PowerShell');
+    text = text.replace(/\b(open\s*ai|openai)\b/gi, 'OpenAI');
+    text = text.replace(/\b(calcy|calculater)\b/gi, 'calculator');
+    text = text.replace(/\b(goggle|googal)\b/gi, 'Google');
 
     // Standardize known technical vocabulary
     const technicalKeywords = [
@@ -904,6 +923,7 @@ class DesktopVoiceController {
       { regex: /\bchrome\b/gi, rep: 'Chrome' },
       { regex: /\bapi\b/gi, rep: 'API' },
       { regex: /\blocalhost\b/gi, rep: 'localhost' },
+      { regex: /\bdesktop\b/gi, rep: 'Desktop' },
     ];
     for (const { regex, rep } of technicalKeywords) {
       text = text.replace(regex, rep);
@@ -919,6 +939,8 @@ class DesktopVoiceController {
       { regex: /समझाओ/g, rep: 'samjhao' },
       { regex: /लिखो/g, rep: 'likho' },
       { regex: /सेव/g, rep: 'save' },
+      { regex: /यू\s*ट्यूब/g, rep: 'YouTube' },
+      { regex: /गूगल/g, rep: 'Google' },
       { regex: /कालकुलेटर|कैलकुलेटर/g, rep: 'calculator' },
       { regex: /डेस्कटॉप/g, rep: 'Desktop' },
       { regex: /फोल्डर/g, rep: 'folder' },
@@ -937,7 +959,9 @@ class DesktopVoiceController {
       text = text.replace(regex, rep);
     }
 
-    return text.replace(/\s{2,}/g, ' ').trim();
+    const normalized = text.replace(/\s{2,}/g, ' ').trim();
+    console.log(`[VOICE_DIAGNOSTICS] Normalized Command: "${normalized}"`);
+    return normalized;
   }
 
   // ── Restart Listening Cycle Safely ────────────────────────────────
