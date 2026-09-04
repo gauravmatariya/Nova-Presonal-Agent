@@ -63,7 +63,11 @@ $FrontendJob = Start-Job -ScriptBlock {
     param($Dir)
     Set-Location $Dir
     while ($true) {
-        npm run dev
+        if (Get-Command npm.cmd -ErrorAction SilentlyContinue) {
+            npm.cmd run dev
+        } else {
+            npm run dev
+        }
         Write-Host "⚠️ Frontend crashed or stopped. Restarting in 2s..."
         Start-Sleep -Seconds 2
     }

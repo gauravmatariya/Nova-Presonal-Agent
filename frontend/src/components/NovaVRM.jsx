@@ -31,6 +31,7 @@ import React, {
 } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader }                from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls }             from 'three/examples/jsm/controls/OrbitControls.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 
 // ─────────────────────────────────────────────────────────────────
@@ -62,6 +63,7 @@ const ENG = {
   canvas:      null,
   scene:       null,
   camera:      null,
+  controls:    null,
   vrm:         null,
   rafId:       null,
   elapsed:     0,
@@ -165,6 +167,18 @@ function initEngine(containerEl) {
 
   // Attach canvas to container
   containerEl.appendChild(ENG.canvas);
+
+  // ── OrbitControls ───────────────────────────────────────────────
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, 1.35, 0); // Focus on chest/face
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
+  controls.enableZoom = true;
+  controls.enablePan = true;
+  controls.minDistance = 0.5;
+  controls.maxDistance = 10.0;
+  controls.update();
+  ENG.controls = controls;
 
   // ── MCU Cinematic Lighting ─────────────────────────────────────
   // 1. Soft ambient base
@@ -283,6 +297,10 @@ function initEngine(containerEl) {
 
       // F. SPRING BONE PHYSICS ────────────────────────────────────
       vrm.update(delta);
+    }
+
+    if (ENG.controls) {
+      ENG.controls.update();
     }
 
     ENG.renderer.render(ENG.scene, ENG.camera);

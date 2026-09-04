@@ -29,9 +29,12 @@ import NovaCompanion from './components/NovaCompanion.jsx';
 import { askBrainStream, abortBrainRequest } from './services/brain.js';
 import { getNovaTTS } from './services/voice.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
+import voiceController, { verifyMicrophoneAccess, isMicAvailable } from './services/desktopVoice.js';
+import desktopTtsQueue from './services/desktopTtsQueue.js';
 
 // ── Constants ──────────────────────────────────────────────────────
 const BACKEND = 'http://127.0.0.1:8000';
+const isDesktop = typeof window !== 'undefined' && !!window.novaDesktop;
 
 const STATUS_COLORS = {
   idle:      '#00e5ff',
@@ -147,8 +150,11 @@ function AmbientBg({ status }) {
 
   return (
     <div style={{
-      position: 'fixed', inset: 0,
-      pointerEvents: 'none', overflow: 'hidden', zIndex: 10,
+      position: 'absolute',
+      inset: 0,
+      pointerEvents: 'none',
+      overflow: 'hidden',
+      zIndex: 10,
     }}>
       {/* Center radial */}
       <div style={{
@@ -169,6 +175,7 @@ function AmbientBg({ status }) {
     </div>
   );
 }
+
 
 /** Status indicator pill — top left */
 function StatusPill({ status, backendOnline }) {
@@ -305,6 +312,10 @@ export default function App() {
   const [messages,      setMessages]      = useState([]);
   const [subtitle,      setSubtitle]      = useState('');
   const [showSubtitle,  setShowSubtitle]  = useState(false);
+  
+  // Floating Mode State
+  const [isFloatingMode, setIsFloatingMode] = useState(false);
+  const [isHoveringNova, setIsHoveringNova] = useState(false);
   const [isChatOpen,    setIsChatOpen]    = useState(false);
   const [inputText,     setInputText]     = useState('');
   const [backendOnline, setBackendOnline] = useState(false);
@@ -314,6 +325,21 @@ export default function App() {
   const [isLiveMode,    setIsLiveMode]    = useState(false);
   // Partial streaming text shown before full response is ready
   const [streamingText, setStreamingText] = useState('');
+  
+  // First Run Setup State
+  const [firstRun, setFirstRun] = useState(false);
+  const [setupStep, setSetupStep] = useState(0);
+
+  // ── First Run Check ───────────────────────────────────────────────
+  useEffect(() => {
+    if (window.novaDesktop?.getSettings) {
+      window.novaDesktop.getSettings().then(settings => {
+        if (!settings.firstRunComplete) {
+          setFirstRun(true);
+        }
+      });
+    }
+  }, []);
 
   // ── Backend ping ──────────────────────────────────────────────────
   useEffect(() => {
@@ -335,11 +361,17 @@ export default function App() {
     ttsRef.current = getNovaTTS();
   }, []);
 
-  // ── Mic availability ─────────────────────────────────────────────
+  // ── Mic availability & Hardware Device Detection ──────────────────
   useEffect(() => {
-    if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
-      setIsMicAvail(true);
-    }
+    verifyMicrophoneAccess().then(({ available }) => {
+      setIsMicAvail(available);
+      if (!available) {
+        console.warn('[VOICE_INIT] Microphone access unavailable or denied');
+      }
+    }).catch(err => {
+      console.error('[VOICE_INIT] Mic verification threw:', err);
+      setIsMicAvail(false);
+    });
   }, []);
 
   // ── Auto-scroll chat ─────────────────────────────────────────────
@@ -370,14 +402,57 @@ export default function App() {
     setTimeout(() => setSubtitle(''), 500);
   }, []);
 
+  // ── Sync with Electron IPC for Floating Mode & Voice Pause ─────────
+  useEffect(() => {
+    if (window.novaDesktop?.onFloatingModeChanged) {
+      window.novaDesktop.onFloatingModeChanged((isFloating) => {
+        setIsFloatingMode(isFloating);
+      });
+    }
+
+    if (window.novaDesktop?.onVoicePause) {
+      window.novaDesktop.onVoicePause((isPaused) => {
+        if (isPaused) {
+          if (isDesktop) {
+            voiceController.setLiveMode(false);
+          } else {
+            engineRef.current?.stop();
+          }
+          setStatus('idle');
+        } else {
+          if (isDesktop) {
+            voiceController.setLiveMode(true);
+          } else {
+            engineRef.current?.start();
+          }
+        }
+      });
+    }
+  }, []);
+
+  // ── Handle Hover for Pointer Passthrough in Floating Mode ──────────
+  useEffect(() => {
+    if (isFloatingMode) {
+      if (window.novaDesktop?.setIgnoreMouseEvents) {
+        // If hovered, don't ignore (so user can drag/interact). If not, ignore (click through).
+        window.novaDesktop.setIgnoreMouseEvents(!isHoveringNova, { forward: true });
+      }
+    } else {
+      // Normal mode: always catch mouse events
+      if (window.novaDesktop?.setIgnoreMouseEvents) {
+        window.novaDesktop.setIgnoreMouseEvents(false);
+      }
+    }
+  }, [isFloatingMode, isHoveringNova]);
+
   // ── Speak a Nova response — notifies voice engine before/after ─────
   const speakResponse = useCallback(async (text, emotion = 'neutral') => {
     setStatus('speaking');
     novaRef.current?.setEmotion(emotion);
-    // showSub(text); // Removed to prevent Nova's text showing on main screen overlay
 
     // Tell the voice engine Nova is about to speak (pauses listening loop)
     engineRef.current?.notifySpeakingStart();
+    voiceController.notifySpeakingStart();
 
     try {
       const res = await fetch(`${BACKEND}/api/tts`, {
@@ -417,7 +492,8 @@ export default function App() {
 
     // Tell the voice engine Nova finished speaking (resumes live listening loop)
     engineRef.current?.notifySpeakingDone();
-  }, [showSub, hideSub]);
+    voiceController.notifySpeakingDone();
+  }, [hideSub]);
 
   // ── Send a message to Nova brain (shared by chat, voice, live mode) ─
   const sendMessage = useCallback(async (userText) => {
@@ -439,34 +515,113 @@ export default function App() {
     }
 
     let accumulatedText = '';
-    let emotion   = 'neutral';
+    let emotion = 'neutral';
+    const sessionId = `NOVA_SESSION_${Date.now()}`;
+    console.log(`[Nova] Starting brain session: ${sessionId}`);
+
+    // ── Desktop high-performance pre-buffered streaming TTS session ──
+    if (isDesktop) {
+      desktopTtsQueue.startSession({
+        onSentenceStart: (sentence, emo) => {
+          novaRef.current?.setEmotion(emo || emotion);
+          showSub(sentence);
+        },
+        onAmplitude: (v) => {
+          window.__novaMouth = v;
+        },
+        onEnd: () => {
+          window.__novaMouth = 0;
+          novaRef.current?.setEmotion('neutral');
+          setStatus('idle');
+          voiceController.notifySpeakingDone();
+        },
+      });
+    }
+
+    // ── Website sentence-streaming TTS queue (100% preserved) ────────
+    const ttsQueue = [];
+    let isTtsBusy = false;
+    let ttsAborted = false;
+    let finalFullText = '';
+    let speakingNotified = false;
+
+    function drainTTSQueue() {
+      if (isTtsBusy || ttsQueue.length === 0 || ttsAborted) return;
+      isTtsBusy = true;
+      const sentence = ttsQueue.shift();
+      novaRef.current?.setEmotion(emotion);
+
+      if (!speakingNotified) {
+        speakingNotified = true;
+        setStatus('speaking');
+        engineRef.current?.notifySpeakingStart();
+      }
+
+      ttsRef.current?.speak(sentence, {
+        onAmplitude: (v) => { window.__novaMouth = v; },
+        onEnd: () => {
+          window.__novaMouth = 0;
+          isTtsBusy = false;
+          if (ttsQueue.length > 0) {
+            drainTTSQueue();
+          } else if (finalFullText) {
+            novaRef.current?.setEmotion('neutral');
+            setStatus('idle');
+            engineRef.current?.notifySpeakingDone();
+          }
+        },
+      });
+    }
 
     try {
       const success = await askBrainStream(trimmed, {
         onSentence: (text) => {
           accumulatedText += (accumulatedText ? ' ' : '') + text;
-          // Show partial response as it streams in
           setStreamingText(accumulatedText);
+
+          if (isDesktop) {
+            if (!speakingNotified) {
+              speakingNotified = true;
+              setStatus('speaking');
+              voiceController.notifySpeakingStart();
+            }
+            desktopTtsQueue.enqueue(text, emotion);
+          } else {
+            ttsQueue.push(text);
+            if (!isTtsBusy) drainTTSQueue();
+          }
         },
         onEmotion: (e) => { emotion = e; },
         onDone: async (receivedFullText) => {
-          const finalText = receivedFullText || accumulatedText;
-          // Clear streaming display and add final message
+          finalFullText = receivedFullText || accumulatedText;
           setStreamingText('');
-          const novaMsg = { role: 'nova', text: finalText, emotion, id: Date.now() + 1 };
+          const novaMsg = { role: 'nova', text: finalFullText, emotion, id: Date.now() + 1 };
           setMessages(prev => [...prev, novaMsg]);
-          await speakResponse(finalText, emotion);
+
+          if (isDesktop) {
+            desktopTtsQueue.setStreamComplete();
+          } else {
+            if (!isTtsBusy && ttsQueue.length === 0) {
+              novaRef.current?.setEmotion('neutral');
+              setStatus('idle');
+              engineRef.current?.notifySpeakingDone();
+            }
+          }
         },
         onError: async () => {
+          if (isDesktop) desktopTtsQueue.stop();
+          ttsAborted = true;
           const errMsg = 'Sorry, something went wrong. Please try again.';
           setStreamingText('');
           const novaMsg = { role: 'nova', text: errMsg, emotion: 'sad', id: Date.now() + 1 };
           setMessages(prev => [...prev, novaMsg]);
           await speakResponse(errMsg, 'sad');
         },
-      });
+      }, sessionId);
 
       if (!success && !accumulatedText) {
+        if (isDesktop) desktopTtsQueue.stop();
+        ttsAborted = true;
         const errMsg = backendOnline
           ? 'Nova is thinking... please try again.'
           : 'Backend is offline. Please start the server.';
@@ -476,6 +631,8 @@ export default function App() {
         await speakResponse(errMsg, 'sad');
       }
     } catch (err) {
+      if (isDesktop) desktopTtsQueue.stop();
+      ttsAborted = true;
       console.error('[App] Brain error:', err);
       const errMsg = backendOnline
         ? 'I had trouble processing that. Can you try again?'
@@ -488,26 +645,78 @@ export default function App() {
 
     // Signal processing done so live mode can resume listening
     engineRef.current?.notifyProcessingDone();
-  }, [speakResponse, backendOnline]);
+    voiceController.notifyProcessingDone();
+  }, [speakResponse, backendOnline, showSub]);
 
-  // ── Init Wake Word Engine (runs once after sendMessage is stable) ──
+  // ── Desktop Voice Engine Lifecycle (Nova.exe / Desktop Software) ───
   useEffect(() => {
-    if (!isMicAvail || engineRef.current) return;
+    if (!isDesktop || !isMicAvail) return;
+
+    // Automatically start continuous Live Mode on desktop startup (like website)
+    voiceController.setLiveMode(true, {
+      onCommand: (text) => {
+        if (text?.trim()) {
+          console.log('[Nova Desktop] Voice command dispatched:', text);
+          sendMessage(text);
+        }
+      },
+      onInterim: (partial) => {
+        if (partial?.trim()) showSub(partial);
+      },
+      onStatusChange: (s) => {
+        setStatus(s);
+        if (s === 'idle') hideSub();
+      },
+      onStateChange: (state) => {
+        const liveActive = voiceController.isLiveMode();
+        setIsLiveMode(liveActive);
+      },
+      onInterrupt: () => {
+        console.log('[Nova Desktop] Barge-in: interrupting TTS output');
+        novaRef.current?.stopAudio?.();
+        ttsRef.current?.stop?.();
+        abortBrainRequest();
+        hideSub();
+        window.__novaMouth = 0;
+        if (window.novaDesktop?.wakeUp) {
+          window.novaDesktop.wakeUp();
+        }
+      },
+      onError: (err) => {
+        console.warn('[Nova Desktop] Voice error:', err);
+        setStatus('error');
+      },
+    }).then((nowLive) => {
+      setIsLiveMode(nowLive);
+      if (nowLive) {
+        setStatus('listening');
+        showSub('🟢 Live Mode Active — Speak anytime');
+        setTimeout(() => hideSub(), 3000);
+      }
+    });
+
+    return () => {
+      voiceController.setLiveMode(false);
+    };
+  }, [sendMessage, showSub, hideSub, isMicAvail]);
+
+  // ── Website Wake Word Engine (Preserved for Browser / Localhost) ───
+  useEffect(() => {
+    // DO NOT run wakeWord engine on Desktop (prevents duplicate mic streams and network errors)
+    if (isDesktop || !isMicAvail || engineRef.current) return;
 
     const engine = createWakeWordEngine({
-      // Wake word detected — flash waking indicator
       onWake: () => {
         setStatus('waking');
         novaRef.current?.setEmotion('smile');
+        if (window.novaDesktop?.wakeUp) {
+          window.novaDesktop.wakeUp();
+        }
       },
-
-      // Command received (wake+command or live mode utterance)
       onCommand: (text) => {
         console.log('[Nova Engine] Command:', text);
         sendMessage(text);
       },
-
-      // Phase changes drive status bar
       onPhaseChange: (phase) => {
         switch (phase) {
           case WAKE_PHASE.PASSIVE:
@@ -534,13 +743,9 @@ export default function App() {
             break;
         }
       },
-
-      // Interim transcript — show partial user speech as subtitle
       onInterim: (text) => {
         if (text?.trim()) showSub('🎤 ' + text);
       },
-
-      // Live mode toggle
       onLiveModeChange: (active) => {
         setIsLiveMode(active);
         if (!active) {
@@ -549,26 +754,31 @@ export default function App() {
           hideSub();
         }
       },
-
-      // Error handling
       onError: (err) => {
         console.warn('[Nova Engine] Error:', err);
         if (err === 'not-allowed') {
           setStatus('error');
         }
       },
-
       onMicPermission: (granted) => {
         if (!granted) setStatus('error');
       },
-
-      // Interrupt — Nova was mid-speech and user spoke
       onInterrupt: () => {
+        console.log('[Nova] Voice interaction interrupted by user');
         novaRef.current?.stopAudio?.();
         ttsRef.current?.stop?.();
         abortBrainRequest();
         hideSub();
         window.__novaMouth = 0;
+        if (window.novaDesktop?.wakeUp) {
+          window.novaDesktop.wakeUp();
+        }
+        setTimeout(() => {
+          engineRef.current?.handleInterruptComplete();
+        }, 50);
+      },
+      onSpeechAPIFailed: () => {
+        console.log('[Nova Engine] Speech API unavailable');
       },
     });
 
@@ -591,30 +801,86 @@ export default function App() {
     }
   }, [sendMessage, inputText]);
 
-  // ── Mic button = Live Mode toggle ─────────────────────────────────
+  // ── Mic button / Live Mode Master Toggle (Requirement 1, 3, 30) ────
   const toggleLiveMode = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    const nowLive = engine.toggleLiveMode();
-    setIsLiveMode(nowLive);
-    if (nowLive) {
-      setStatus('live');
-    } else {
-      setStatus('idle');
-      novaRef.current?.setEmotion('neutral');
-      hideSub();
+    // ── Desktop path: Unified DesktopVoiceController ─────────────────
+    if (isDesktop) {
+      voiceController.toggleLiveMode({
+        onCommand: (text) => {
+          if (text?.trim()) {
+            console.log('[Nova Desktop] Voice command dispatched:', text);
+            sendMessage(text);
+          }
+        },
+        onInterim: (partial) => {
+          if (partial?.trim()) showSub(partial);
+        },
+        onStatusChange: (s) => {
+          setStatus(s);
+          if (s === 'idle') hideSub();
+        },
+        onStateChange: (state) => {
+          const liveActive = voiceController.isLiveMode();
+          setIsLiveMode(liveActive);
+        },
+        onInterrupt: () => {
+          console.log('[Nova Desktop] Barge-in: interrupting TTS output');
+          desktopTtsQueue.stop();
+          novaRef.current?.stopAudio?.();
+          ttsRef.current?.stop?.();
+          abortBrainRequest();
+          hideSub();
+          window.__novaMouth = 0;
+          if (window.novaDesktop?.wakeUp) {
+            window.novaDesktop.wakeUp();
+          }
+        },
+        onError: () => {
+          setStatus('idle');
+          hideSub();
+        },
+      }).then((nowLive) => {
+        setIsLiveMode(nowLive);
+        if (!nowLive) {
+          hideSub();
+          setStatus('idle');
+          showSub('Live Mode Paused');
+          setTimeout(() => hideSub(), 1500);
+        } else {
+          setStatus('listening');
+          showSub('🟢 Live Mode Active — Speak anytime');
+          setTimeout(() => hideSub(), 2500);
+        }
+        console.log(`[Nova Desktop] Master Live Mode toggled: ${nowLive ? 'ON' : 'OFF'}`);
+      });
+      return;
     }
-  }, [hideSub]);
+
+    // ── Website path: wakeWord.js engine (webkitSpeechRecognition) ────
+    const engine = engineRef.current;
+    if (engine && engine.isStarted()) {
+      const nowLive = engine.toggleLiveMode();
+      setIsLiveMode(nowLive);
+      if (!nowLive) { hideSub(); setStatus('idle'); }
+      console.log(`[Nova Web] Live mode ${nowLive ? 'ON' : 'OFF'} via wakeWord engine`);
+      return;
+    }
+  }, [sendMessage, showSub, hideSub]);
 
   // ── Interrupt Nova while speaking ─────────────────────────────────
   const interrupt = useCallback(() => {
+    if (isDesktop) {
+      desktopTtsQueue.stop();
+      voiceController.notifySpeakingDone();
+    } else {
+      engineRef.current?.handleInterruptComplete();
+    }
     novaRef.current?.stopAudio?.();
     ttsRef.current?.stop?.();
     abortBrainRequest();
     hideSub();
     window.__novaMouth = 0;
     setStatus('idle');
-    engineRef.current?.handleInterruptComplete();
   }, [hideSub]);
 
   // ── Quick suggestions ─────────────────────────────────────────────
@@ -630,23 +896,316 @@ export default function App() {
   const isLive = isLiveMode;
 
   return (
-    <>
-      {/* ══════════════════════════════════════════════════════════
-          ALL layers use position:fixed + explicit z-index.
-          They are siblings under a React Fragment — no parent
-          stacking context that could trap children.
-          ══════════════════════════════════════════════════════════ */}
+    <div style={{
+      position: 'fixed',
+      inset: 0,
+      overflow: 'hidden',
+      background: isFloatingMode ? 'transparent' : '#030712',
+      color: 'white',
+      fontFamily: "'Space Grotesk', sans-serif",
+    }}>
+
+      {/* ── CUSTOM TITLE BAR — only in normal (non-floating) mode ── */}
+      {!isFloatingMode && (
+        <div
+          id="nova-title-bar"
+          style={{
+            position: 'absolute',
+            top: 0, left: 0, right: 0,
+            height: 36,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            zIndex: 9000,
+            WebkitAppRegion: 'drag',
+            userSelect: 'none',
+            background: 'rgba(3,7,18,0.85)',
+            backdropFilter: 'blur(24px)',
+            borderBottom: '1px solid rgba(0,229,255,0.1)',
+          }}
+        >
+          {/* Left: Nova wordmark */}
+          <div style={{
+            paddingLeft: 14,
+            display: 'flex', alignItems: 'center', gap: 8,
+            pointerEvents: 'none',
+          }}>
+            <div style={{
+              width: 8, height: 8, borderRadius: '50%',
+              background: '#00e5ff',
+              boxShadow: '0 0 6px #00e5ff',
+            }} />
+            <span style={{
+              fontFamily: 'Orbitron, sans-serif',
+              fontSize: '0.6rem',
+              letterSpacing: '0.35em',
+              color: 'rgba(0,229,255,0.8)',
+              fontWeight: 700,
+            }}>NOVA AI</span>
+          </div>
+
+          {/* Right: Window controls */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            height: '100%',
+            WebkitAppRegion: 'no-drag',
+          }}>
+            {/* Minimize */}
+            <button
+              id="nova-btn-minimize"
+              onClick={() => window.novaDesktop?.minimize()}
+              title="Minimize"
+              style={{
+                width: 46, height: 36,
+                background: 'transparent',
+                border: 'none',
+                color: 'rgba(0,229,255,0.6)',
+                cursor: 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'background 0.15s, color 0.15s',
+                fontSize: '1rem',
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.1)'; e.currentTarget.style.color = '#00e5ff'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'rgba(0,229,255,0.6)'; }}
+            >
+              <svg width="10" height="1" viewBox="0 0 10 1"><rect width="10" height="1.5" fill="currentColor" rx="1"/></svg>
+            </button>
+
+            {/* Maximize / Restore */}
+            <button
+              id="nova-btn-maximize"
+              onClick={() => window.novaDesktop?.maximize()}
+              title="Maximize / Restore"
+              style={{
+                width: 46, height: 36,
+                background: 'transparent',
+                border: 'none',
+                color: 'rgba(0,229,255,0.6)',
+                cursor: 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'background 0.15s, color 0.15s',
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.1)'; e.currentTarget.style.color = '#00e5ff'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'rgba(0,229,255,0.6)'; }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <rect x="0.75" y="0.75" width="8.5" height="8.5" stroke="currentColor" strokeWidth="1.5" rx="1"/>
+              </svg>
+            </button>
+
+            {/* Close (cleanly terminates Nova) */}
+            <button
+              id="nova-btn-close"
+              onClick={() => window.novaDesktop?.close()}
+              title="Close Nova"
+              style={{
+                width: 46, height: 36,
+                background: 'transparent',
+                border: 'none',
+                color: 'rgba(0,229,255,0.6)',
+                cursor: 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'background 0.15s, color 0.15s',
+                borderRadius: '0 0 0 0',
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,51,102,0.2)'; e.currentTarget.style.color = '#ff3366'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'rgba(0,229,255,0.6)'; }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10">
+                <path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+
+
+      {/* ── FIRST RUN SETUP WIZARD ── */}
+      {firstRun && (
+        <div style={{
+          position: 'absolute', inset: 0, zIndex: 9999,
+          background: 'rgba(4,12,30,0.95)', backdropFilter: 'blur(20px)',
+          display: 'flex', flexDirection: 'column',
+          alignItems: 'center', justifyContent: 'center',
+          color: '#00e5ff'
+        }}>
+          <div style={{
+            background: 'rgba(10,25,50,0.9)', border: '1px solid rgba(0,229,255,0.3)',
+            padding: 40, borderRadius: 20, maxWidth: 500, width: '90%',
+            boxShadow: '0 0 50px rgba(0,229,255,0.15)'
+          }}>
+            <h1 style={{ fontFamily: 'Orbitron, sans-serif', textAlign: 'center', marginBottom: 20, fontSize: '1.5rem', letterSpacing: '0.1em' }}>
+              NOVA INITIALIZATION
+            </h1>
+            
+            {setupStep === 0 && (
+              <>
+                <p style={{ textAlign: 'center', marginBottom: 30, color: '#e8f4ff', lineHeight: 1.6 }}>
+                  Welcome to Nova, your advanced desktop companion. <br/><br/>
+                  Before we begin, I need to configure your environment and check core systems.
+                </p>
+                <button onClick={() => setSetupStep(1)} style={{
+                  width: '100%', padding: '15px 0', background: 'rgba(0,229,255,0.1)',
+                  border: '1px solid #00e5ff', color: '#00e5ff', borderRadius: 8, cursor: 'pointer', fontWeight: 'bold', letterSpacing: '0.1em'
+                }}>BEGIN SYSTEM CHECK</button>
+              </>
+            )}
+
+            {setupStep === 1 && (
+              <>
+                <div style={{ marginBottom: 30, background: 'rgba(0,0,0,0.3)', padding: 20, borderRadius: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 15, borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: 10 }}>
+                    <span style={{ color: '#a5b4fc' }}>Core AI Services:</span>
+                    <span style={{ color: backendOnline ? '#10ffaa' : '#fbbf24', fontWeight: 'bold' }}>
+                      {backendOnline ? 'ONLINE' : 'CONNECTING...'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#a5b4fc' }}>Microphone Access:</span>
+                    <span style={{ color: isMicAvail ? '#10ffaa' : '#ff3366', fontWeight: 'bold' }}>
+                      {isMicAvail ? 'GRANTED' : 'WAITING FOR OS'}
+                    </span>
+                  </div>
+                </div>
+                
+                {!isMicAvail && (
+                  <p style={{ fontSize: '0.9rem', color: '#fbbf24', marginBottom: 20, textAlign: 'center' }}>
+                    Please allow microphone access if prompted by Windows.
+                  </p>
+                )}
+
+                <button 
+                  onClick={() => setSetupStep(2)} 
+                  disabled={!backendOnline || !isMicAvail}
+                  style={{
+                    width: '100%', padding: '15px 0', background: 'rgba(0,229,255,0.1)',
+                    border: '1px solid #00e5ff', color: '#00e5ff', borderRadius: 8,
+                    cursor: (backendOnline && isMicAvail) ? 'pointer' : 'not-allowed',
+                    opacity: (backendOnline && isMicAvail) ? 1 : 0.4, fontWeight: 'bold', letterSpacing: '0.1em'
+                  }}
+                >{(backendOnline && isMicAvail) ? 'CONTINUE' : 'WAITING FOR SERVICES...'}</button>
+              </>
+            )}
+
+            {setupStep === 2 && (
+              <>
+                <p style={{ textAlign: 'center', marginBottom: 30, color: '#e8f4ff', lineHeight: 1.6 }}>
+                  All systems are fully operational. <br/><br/>
+                  You can say <b>"Hey Nova"</b> anytime to wake me up. I will run silently in the background when not in use.
+                </p>
+                <button onClick={async () => {
+                  if (window.novaDesktop?.saveSettings) {
+                    await window.novaDesktop.saveSettings({ firstRunComplete: true });
+                  }
+                  setFirstRun(false);
+                }} style={{
+                  width: '100%', padding: '15px 0', background: 'rgba(16,255,170,0.15)',
+                  border: '1px solid #10ffaa', color: '#10ffaa', borderRadius: 8, cursor: 'pointer', fontWeight: 'bold', letterSpacing: '0.1em'
+                }}>FINISH SETUP</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ── LAYER 0 (z-0): 3D VRM Canvas + loading overlay ── */}
-      <NovaCompanion
-        ref={novaRef}
-        onLoaded={handleVrmLoaded}
-        onLoadProgress={setLoadPct}
-        onError={(e) => console.error('[App] VRM Error:', e)}
-      />
+      <div 
+        style={{ position: 'absolute', inset: 0, zIndex: 0, pointerEvents: 'auto' }}
+        onMouseEnter={() => setIsHoveringNova(true)}
+        onMouseLeave={() => setIsHoveringNova(false)}
+      >
+        <NovaCompanion
+          ref={novaRef}
+          onLoaded={handleVrmLoaded}
+          onLoadProgress={setLoadPct}
+          isFloatingMode={isFloatingMode}
+          onError={(e) => console.error('[App] VRM Error:', e)}
+        />
+        
+        {/* Hologram Hover Controls — shown when hovering the floating avatar */}
+        {isFloatingMode && isHoveringNova && (
+          <div style={{
+            position: 'absolute',
+            bottom: 20,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 12px',
+            background: 'rgba(4,12,30,0.92)',
+            backdropFilter: 'blur(20px)',
+            border: '1px solid rgba(0,229,255,0.3)',
+            borderRadius: 20,
+            zIndex: 200,
+            pointerEvents: 'auto',
+            WebkitAppRegion: 'drag',
+            boxShadow: '0 4px 20px rgba(0,0,0,0.6)',
+          }}>
+            {/* Drag label */}
+            <span style={{
+              fontFamily: 'Orbitron, sans-serif',
+              fontSize: '0.55rem',
+              color: 'rgba(0,229,255,0.7)',
+              letterSpacing: '0.1em',
+              WebkitAppRegion: 'no-drag',
+              pointerEvents: 'none',
+            }}>⠿ DRAG</span>
+
+            <div style={{ width: 1, height: 14, background: 'rgba(0,229,255,0.2)' }} />
+
+            {/* Live Mode toggle */}
+            <button
+              id="nova-hologram-mic"
+              onClick={toggleLiveMode}
+              style={{
+                background: isLive ? 'rgba(16,255,170,0.15)' : 'transparent',
+                border: isLive ? '1px solid rgba(16,255,170,0.4)' : 'none',
+                cursor: 'pointer',
+                WebkitAppRegion: 'no-drag',
+                padding: '4px 8px',
+                borderRadius: 8,
+                color: isLive ? '#10ffaa' : 'rgba(0,229,255,0.8)',
+                fontSize: '0.7rem',
+              }}
+              title={isLive ? 'Stop Live Mode' : 'Start Live Mode'}
+            >
+              {isLive ? '⏹ STOP' : '🎙'}
+            </button>
+
+            <div style={{ width: 1, height: 14, background: 'rgba(0,229,255,0.2)' }} />
+
+            {/* Close hologram — hides visual only, Nova keeps running */}
+            <button
+              id="nova-hologram-close"
+              onClick={() => {
+                setIsFloatingMode(false);
+                if (window.novaDesktop?.setIgnoreMouseEvents) {
+                  window.novaDesktop.setIgnoreMouseEvents(false);
+                }
+              }}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                cursor: 'pointer',
+                WebkitAppRegion: 'no-drag',
+                padding: '4px 6px',
+                borderRadius: 6,
+                color: 'rgba(255,80,80,0.8)',
+                fontSize: '0.7rem',
+                transition: 'color 0.2s',
+              }}
+              title="Hide hologram (Nova keeps running)"
+              onMouseEnter={e => e.currentTarget.style.color = '#ff3366'}
+              onMouseLeave={e => e.currentTarget.style.color = 'rgba(255,80,80,0.8)'}
+            >✕</button>
+          </div>
+        )}
+      </div>
 
       {/* ── LAYER 1 (z-10): Ambient gradients ── */}
-      <AmbientBg status={status} />
+      {!isFloatingMode && <AmbientBg status={status} />}
 
       {/* ── LAYER 2 (z-50): Sci-Fi HUD overlay ── */}
       <div style={{
@@ -661,13 +1220,14 @@ export default function App() {
 
 
         {/* ── TOP BAR ── */}
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-start',
-          padding: '20px 24px 0',
-          pointerEvents: 'none',
-        }}>
+        {!isFloatingMode && (
+          <div style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            padding: '56px 24px 0', // 36px title bar + 20px gap
+            pointerEvents: 'none',
+          }}>
           {/* Status pill — left */}
           <StatusPill status={status} backendOnline={backendOnline} />
 
@@ -676,7 +1236,7 @@ export default function App() {
             position: 'absolute',
             left: '50%',
             transform: 'translateX(-50%)',
-            top: 20,
+            top: 56, // 36px title bar + 20px gap
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -723,6 +1283,7 @@ export default function App() {
           {/* Clock — right */}
           <ClockDisplay />
         </div>
+        )}
 
         {/* ── SPACER ── */}
         <div style={{ flex: 1 }} />
@@ -731,7 +1292,7 @@ export default function App() {
         <Subtitles text={subtitle} visible={showSubtitle} />
 
         {/* ── RIGHT-SIDE FLOATING TOGGLE BUTTON (when closed) ── */}
-        {!isChatOpen && (
+        {!isFloatingMode && !isChatOpen && (
           <div style={{
             position: 'absolute',
             right: 28,
@@ -819,7 +1380,7 @@ export default function App() {
         )}
 
         {/* ── GLOBAL MIC / LIVE MODE BUTTON (bottom-left, visible when chatbox is closed) ── */}
-        {isMicAvail && !isChatOpen && (
+        {!isFloatingMode && isMicAvail && !isChatOpen && (
           <div style={{
             position: 'absolute',
             left: 28,
@@ -883,7 +1444,7 @@ export default function App() {
         )}
 
         {/* ── RIGHT-SIDE VERTICALLY CENTERED CHAT PANEL (when open) ── */}
-        {isChatOpen && (
+        {!isFloatingMode && isChatOpen && (
           <div style={{
             position: 'absolute',
             right: 28,
@@ -1255,7 +1816,6 @@ export default function App() {
             </div>
           </div>
         )}
-
       </div>
 
       {/* ── VRM Load progress bar (bottom, full width, z-60) ── */}
@@ -1318,6 +1878,6 @@ export default function App() {
           border-radius: 4px;
         }
       `}</style>
-    </>
+    </div>
   );
 }

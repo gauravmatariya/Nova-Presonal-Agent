@@ -38,11 +38,11 @@ from pathlib import Path
 
 logger = logging.getLogger("nova.smart_memory")
 
-# ── Paths ─────────────────────────────────────────────────────────
-_BACKEND_DIR   = Path(__file__).parent.parent
+import os
+_BACKEND_DIR   = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).parent.parent))
 _DB_PATH       = _BACKEND_DIR / "nova_memory.db"
 _JSON_PATH     = _BACKEND_DIR / "nova_user_memory.json"
-_LEGACY_PATH   = _BACKEND_DIR.parent / "user_memory.json"
+_LEGACY_PATH   = _BACKEND_DIR / "user_memory.json"
 
 # ── Key Aliases — maps variations → canonical key ─────────────────
 _KEY_ALIASES: Dict[str, str] = {

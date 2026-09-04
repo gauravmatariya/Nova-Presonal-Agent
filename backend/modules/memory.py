@@ -96,8 +96,8 @@ class SQLiteStore(MemoryProvider):
     def __init__(self):
         import sqlite3
         db_path = MEMORY_CONFIG.get("db_path", "nova_memory.db")
-        # Resolve relative to backend dir
-        backend_dir = os.path.dirname(os.path.dirname(__file__))
+        # Resolve relative to backend dir or NOVA_USER_DATA
+        backend_dir = os.environ.get("NOVA_USER_DATA", os.path.dirname(os.path.dirname(__file__)))
         self.db_path = os.path.join(backend_dir, db_path)
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._init_db()

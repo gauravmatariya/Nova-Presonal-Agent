@@ -184,9 +184,15 @@ class NovaWorkspaceAgent:
         try:
             target = resolve_path(path)
             os.makedirs(str(target), exist_ok=True)
+            
+            # Explicit verification
+            if not target.exists() or not target.is_dir():
+                return {"success": False, "path": str(target), "message": f"Verification failed: directory {target} was not created.", "tool": "create_directory"}
+                
             logger.info(f"[WORKSPACE] ✅ mkdir: {target}")
             return {"success": True, "path": str(target),
-                    "message": f"Directory created: {target.name}", "tool": "create_directory"}
+                    "message": f"Directory created: {target.name}", "tool": "create_directory",
+                    "verification": {"passed": True}}
         except PermissionError as e:
             return {"success": False, "path": path, "message": f"Permission denied: {e}", "tool": "create_directory"}
         except Exception as e:
@@ -199,9 +205,18 @@ class NovaWorkspaceAgent:
             target = resolve_path(path)
             os.makedirs(str(target.parent), exist_ok=True)
             target.write_text(content, encoding="utf-8")
-            logger.info(f"[WORKSPACE] ✅ write_file: {target} ({len(content)} chars)")
+            
+            # Explicit verification
+            if not target.exists():
+                return {"success": False, "path": str(target), "message": f"Verification failed: file {target} does not exist after write.", "tool": "write_file"}
+            read_back = target.read_text(encoding="utf-8")
+            if read_back != content:
+                return {"success": False, "path": str(target), "message": f"Verification failed: file content mismatch.", "tool": "write_file"}
+                
+            logger.info(f"[WORKSPACE] ✅ write: {target} ({len(content)} chars)")
             return {"success": True, "path": str(target),
-                    "message": f"File written: {target.name}", "tool": "write_file"}
+                    "message": f"File written: {target.name}", "tool": "write_file",
+                    "verification": {"passed": True}}
         except PermissionError as e:
             return {"success": False, "path": path, "message": f"Permission denied: {e}", "tool": "write_file"}
         except Exception as e:
@@ -274,15 +289,18 @@ class NovaWorkspaceAgent:
             work_dir = str(resolve_path(cwd)) if cwd else os.path.expanduser("~")
             res = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=30, shell=True)
             success = res.returncode == 0
-            output = (res.stdout or res.stderr or "").strip()[:300]
+            stdout = (res.stdout or "").strip()[:1500]
+            stderr = (res.stderr or "").strip()[:1500]
+            output = stdout if stdout else stderr
             return {"success": success, "path": work_dir,
                     "message": output or ("OK" if success else "Command failed"),
-                    "tool": "run_command", "output": output}
+                    "tool": "run_command", "output": output,
+                    "stdout": stdout, "stderr": stderr, "exit_code": res.returncode}
         except subprocess.TimeoutExpired:
-            return {"success": False, "path": cwd or "", "message": "Command timed out (30s)", "tool": "run_command"}
+            return {"success": False, "path": cwd or "", "message": "Command timed out (30s)", "tool": "run_command", "exit_code": -1}
         except Exception as e:
             logger.error(f"[WORKSPACE] run_command error: {e}", exc_info=True)
-            return {"success": False, "path": cwd or "", "message": str(e), "tool": "run_command"}
+            return {"success": False, "path": cwd or "", "message": str(e), "tool": "run_command", "exit_code": -1}
 
     # ── Dispatch a Single Plan Step ────────────────────────────────
     def execute_step(self, step: dict) -> dict:

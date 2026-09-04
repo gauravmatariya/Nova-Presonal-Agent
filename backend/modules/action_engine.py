@@ -31,7 +31,7 @@ from typing import Optional, Dict, List, Any
 
 logger = logging.getLogger("nova.action_engine")
 
-_BACKEND_DIR = Path(__file__).parent.parent
+_BACKEND_DIR = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).parent.parent))
 _DB_PATH = _BACKEND_DIR / "nova_actions.db"
 
 # ═══════════════════════════════════════════════════════════════════

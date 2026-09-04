@@ -16,22 +16,25 @@ import re
 import time
 import logging
 import subprocess
+import glob
+import winreg
+from pathlib import Path
 from difflib import SequenceMatcher
 from typing import Optional
 
 logger = logging.getLogger("nova.agent")
 
 # ── Installed app cache ──────────────────────────────────────────
-_app_cache: list[str] = []
+_app_cache: dict[str, str] = {}
 _cache_time: float = 0.0
-CACHE_TTL = 120  # seconds
+CACHE_TTL = 300  # seconds
 
-def discover_installed_apps(force: bool = False) -> list[str]:
+def discover_installed_apps(force: bool = False) -> dict[str, str]:
     """
-    Discover all installed macOS applications using Spotlight (mdfind).
+    Discover all installed Windows applications using Start Menu shortcuts.
     Results are cached for CACHE_TTL seconds.
 
-    Returns list of app names (without .app extension).
+    Returns dict mapping app names to their executable/shortcut paths.
     """
     global _app_cache, _cache_time
     now = time.time()
@@ -39,35 +42,42 @@ def discover_installed_apps(force: bool = False) -> list[str]:
     if not force and _app_cache and (now - _cache_time) < CACHE_TTL:
         return _app_cache
 
-    apps = set()
+    apps = {}
 
-    # Method 1: Spotlight — finds apps in all locations
-    try:
-        result = subprocess.run(
-            ["mdfind", "kMDItemContentTypeTree == 'com.apple.application-bundle'"],
-            capture_output=True, text=True, timeout=8
-        )
-        for line in result.stdout.strip().splitlines():
-            line = line.strip()
-            if line.endswith(".app"):
-                name = os.path.basename(line)[:-4]  # strip .app
-                apps.add(name)
-    except Exception as e:
-        logger.warning(f"mdfind failed: {e}")
+    start_menu_paths = [
+        os.path.join(os.environ.get('PROGRAMDATA', 'C:\\ProgramData'), r'Microsoft\Windows\Start Menu\Programs'),
+        os.path.join(os.environ.get('APPDATA', ''), r'Microsoft\Windows\Start Menu\Programs')
+    ]
 
-    # Method 2: /Applications directory (fallback + supplement)
-    for app_dir in ["/Applications", os.path.expanduser("~/Applications")]:
-        try:
-            if os.path.isdir(app_dir):
-                for entry in os.listdir(app_dir):
-                    if entry.endswith(".app"):
-                        apps.add(entry[:-4])
-        except Exception as e:
-            logger.warning(f"listdir {app_dir} failed: {e}")
+    for sm_path in start_menu_paths:
+        if not os.path.isdir(sm_path):
+            continue
+        for root, dirs, files in os.walk(sm_path):
+            for file in files:
+                if file.endswith('.lnk') or file.endswith('.url'):
+                    name = os.path.splitext(file)[0]
+                    # Ignore common uninstallers/helpers
+                    if any(x in name.lower() for x in ['uninstall', 'setup', 'help', 'readme', 'website', 'update']):
+                        continue
+                    apps[name] = os.path.join(root, file)
+                    
+    # Also manually add common paths if missing
+    common = {
+        "Calculator": "calc.exe",
+        "Notepad": "notepad.exe",
+        "Paint": "mspaint.exe",
+        "Command Prompt": "cmd.exe",
+        "PowerShell": "powershell.exe",
+        "Explorer": "explorer.exe",
+        "Settings": "ms-settings:"
+    }
+    for name, cmd in common.items():
+        if name not in apps:
+            apps[name] = cmd
 
-    _app_cache = sorted(apps, key=str.lower)
+    _app_cache = apps
     _cache_time = now
-    logger.info(f"Discovered {len(_app_cache)} installed apps")
+    logger.info(f"Discovered {len(_app_cache)} installed Windows apps")
     return _app_cache
 
 
@@ -76,134 +86,112 @@ def _similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, a.lower(), b.lower()).ratio()
 
 
-def find_best_app_match(query: str, threshold: float = 0.55) -> Optional[str]:
+def find_best_app_match(query: str, threshold: float = 0.55) -> Optional[tuple[str, str]]:
     """
     Fuzzy-match a user query against all installed app names.
-    Returns the best matching app name, or None if below threshold.
-
-    Examples:
-      "photoshop"     → "Adobe Photoshop 2024"
-      "vscode"        → "Visual Studio Code"
-      "whatsapp"      → "WhatsApp"
+    Returns (app_name, app_path), or None if below threshold.
     """
     apps = discover_installed_apps()
     if not apps:
         return None
 
     q = query.strip().lower()
+    app_names = list(apps.keys())
 
     # 1. Exact match (case-insensitive)
-    for app in apps:
+    for app in app_names:
         if app.lower() == q:
-            return app
+            return app, apps[app]
 
     # 2. Starts with query
-    candidates = [a for a in apps if a.lower().startswith(q)]
+    candidates = [a for a in app_names if a.lower().startswith(q)]
     if len(candidates) == 1:
-        return candidates[0]
+        return candidates[0], apps[candidates[0]]
     if len(candidates) > 1:
-        # Pick shortest (most likely the main app, not a helper)
-        return min(candidates, key=len)
+        best = min(candidates, key=len)
+        return best, apps[best]
 
     # 3. Query is contained in app name
-    contained = [a for a in apps if q in a.lower()]
+    contained = [a for a in app_names if q in a.lower()]
     if contained:
-        return min(contained, key=len)
+        best = min(contained, key=len)
+        return best, apps[best]
 
     # 4. App name contains query words
     words = q.split()
     word_matches = []
-    for app in apps:
+    for app in app_names:
         app_lower = app.lower()
         score = sum(1 for w in words if w in app_lower) / max(len(words), 1)
         if score >= 0.7:
             word_matches.append((score, app))
     if word_matches:
         word_matches.sort(reverse=True)
-        return word_matches[0][1]
+        best = word_matches[0][1]
+        return best, apps[best]
 
     # 5. Fuzzy similarity fallback
-    scored = [(s, a) for a in apps if (s := _similarity(q, a)) >= threshold]
+    scored = [(s, a) for a in app_names if (s := _similarity(q, a)) >= threshold]
     if scored:
         scored.sort(reverse=True)
-        return scored[0][1]
+        best = scored[0][1]
+        return best, apps[best]
 
     return None
 
 
 def smart_open_app(query: str) -> dict:
     """
-    Intelligently open any macOS application.
-    
-    Strategy:
-    1. Try `open -a <query>` directly (fastest path)
-    2. Fuzzy-match against all installed apps
-    3. Try title-cased version
-    4. Return helpful error if not found
+    Intelligently open any Windows application.
     """
     q = query.strip()
 
-    # Step 1: Try exact/direct launch
+    # Fast path for known commands in PATH (e.g., 'code', 'chrome')
     try:
         r = subprocess.run(
-            ["open", "-a", q],
-            capture_output=True, text=True, timeout=6
+            f'start "" "{q}"',
+            shell=True,
+            capture_output=True,
+            timeout=5
         )
         if r.returncode == 0:
-            logger.info(f"Direct launch: {q}")
-            return {"success": True, "app": q, "message": f"Opened {q}."}
+            logger.info(f"Direct start launch: {q}")
+            return {"success": True, "app": q, "message": f"Opened {q} directly."}
     except Exception:
         pass
 
-    # Step 2: Try title case
-    q_title = q.title()
-    if q_title != q:
-        try:
-            r = subprocess.run(
-                ["open", "-a", q_title],
-                capture_output=True, text=True, timeout=6
-            )
-            if r.returncode == 0:
-                logger.info(f"Title-case launch: {q_title}")
-                return {"success": True, "app": q_title, "message": f"Opened {q_title}."}
-        except Exception:
-            pass
-
-    # Step 3: Fuzzy match from installed apps
+    # Fuzzy match from installed apps list
     match = find_best_app_match(q)
     if match:
+        name, path = match
         try:
-            r = subprocess.run(
-                ["open", "-a", match],
-                capture_output=True, text=True, timeout=6
-            )
-            if r.returncode == 0:
-                logger.info(f"Fuzzy launch: {q} → {match}")
-                return {
-                    "success": True,
-                    "app": match,
-                    "message": f"Opened {match}.",
-                    "matched_from": q
-                }
-        except Exception:
-            pass
+            os.startfile(path)
+            logger.info(f"Fuzzy launch: {q} → {name} ({path})")
+            return {
+                "success": True,
+                "app": name,
+                "message": f"Opened {name}.",
+                "matched_from": q,
+                "path": path
+            }
+        except Exception as e:
+            logger.error(f"Failed to launch {name}: {e}")
+            return {"success": False, "error": f"Failed to launch {name}: {e}"}
 
-    # Step 4: Not found
+    # Not found
     logger.warning(f"App not found: {q}")
-    # Suggest close alternatives
-    apps = discover_installed_apps()
+    apps = list(discover_installed_apps().keys())
     suggestions = sorted(
         [(s, a) for a in apps if (s := _similarity(q, a)) > 0.3],
         reverse=True
     )[:3]
     suggestion_text = ""
     if suggestions:
-        names = ", ".join(a for _, a in suggestions)
-        suggestion_text = f" Did you mean: {names}?"
+        suggestion_text = " Did you mean: " + ", ".join(a for _, a in suggestions) + "?"
+        
     return {
         "success": False,
-        "app": q,
-        "message": f"'{q}' doesn't appear to be installed on this Mac.{suggestion_text}",
+        "error": f"Could not find application '{q}'.{suggestion_text}"
     }
 
 

@@ -1,0 +1,192 @@
+
+[Nova] Starting application...
+[Nova Service] Starting Python backend from: C:\Users\gaura\AppData\Local\Programs\frontend\resources\backend\nova_core.exe
+[Nova Service] Checking backend health...
+[Python Err] main.py:681: DeprecationWarning: 
+        on_event is deprecated, use lifespan event handlers instead.
+
+        Read more about it in the
+        [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+        
+
+[Python Err] INFO:     Started server process [23976]
+INFO:     Waiting for application startup.
+
+[Python Err] 2026-09-04 09:32:25 | INFO     | nova.realtime_sync | [WS] Real-time sync engine initialized ✓
+2026-09-04 09:32:25 | INFO     | nova | [NOVA] Real-time sync engine ready
+
+[Python Err] 2026-09-04 09:32:25 | INFO     | nova.proactive_monitor | [MONITOR] Proactive System Monitor started (SA-9)
+
+[Python Err] 2026-09-04 09:32:25 | INFO     | nova.proactive_monitor | [MONITOR] SA-9 daemon thread launched (battery + CPU)
+2026-09-04 09:32:25 | INFO     | nova | [NOVA] Proactive Monitor (SA-9): started=True
+2026-09-04 09:32:25 | INFO     | nova | [NOVA] JARVIS v6.0 fully initialized (Steps 1-6)
+
+[Python Err] INFO:     Application startup complete.
+
+[Python Err] INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+
+[Python Err] 2026-09-04 09:32:25 | INFO     | nova | [f8936875] GET /api/nova/health → 200 (0.0ms)
+
+[Nova Service] Backend is READY.
+[Python] [NOVA] OK: .env loaded from C:\Users\gaura\AppData\Local\Programs\frontend\resources\backend\_internal\.env
+[NOVA] OK: Communication Agent loaded (Step 4 — Sub-Agent 4: WhatsApp)
+[NOVA] OK: System Power Agent loaded (Step 4 — Sub-Agent 5: Lock/Screenshot)
+[NOVA] OK: Vision Agent loaded (Step 5 — Sub-Agent 6: Screen Analysis)
+[NOVA] OK: Memory Agent loaded (Step 5 — Sub-Agent 7: Persistent Memory)
+[NOVA] OK: Proactive Monitor loaded (Step 6 — Sub-Agent 9: Battery + CPU)
+[NOVA] OK: Coder Agent loaded (Step 7 -- Sub-Agent 10: Auto-Coder)
+[NOVA] OK: Network Agent loaded (Step 7 -- Sub-Agent 11: Network Scanner)
+[NOVA] OK: Nova Master Router v7.0 loaded (Steps 1-7 -- Agentic System)
+[NOVA] OK: Nova Orchestrator v1.0 loaded (autonomous multi-step execution)
+[NOVA] OK: Nova Engine v1.0 loaded → POST /api/nova/chat, GET /api/nova/health
+
+============================================================
+  🚀 STARTING NOVA COMMAND ENGINE ON http://127.0.0.1:8000
+============================================================
+
+INFO:     127.0.0.1:53216 - "GET /api/nova/health HTTP/1.1" 200 OK
+
+(electron) 'console-message' arguments are deprecated and will be removed. Please use Event<WebContentsConsoleMessageEventParams> object instead.
+[Renderer] [VOICE_INIT] Verifying microphone hardware & OS permissions...
+[Python Err] 2026-09-04 09:32:26 | INFO     | nova | [38acd3a8] GET /api/nova/health → 200 (1.7ms)
+
+[Python] INFO:     127.0.0.1:49376 - "GET /api/nova/health HTTP/1.1" 200 OK
+
+[Renderer] [NovaCompanion] VRM loaded successfully from: nova://models/nova.vrm
+[Renderer] [App] VRM ready: [object Object]
+[Renderer] [VOICE_PERMISSION] Microphone access verified
+[Renderer] [VOICE_DEVICE] #1: Default - Microphone (Conexant ISST Audio) (default)
+[Renderer] [VOICE_DEVICE] #2: Communications - Microphone (Conexant ISST Audio) (communications)
+[Renderer] [VOICE_DEVICE] #3: Microphone (Conexant ISST Audio) (e5dceab63c2ac9178f453d428c414dca49ac158fe58e27ca23d72a31480ff744)
+[Renderer] [VOICE_STATE] LIVE_OFF → LIVE_STARTING (NO_SESSION)
+[Renderer] [VOICE_SESSION_START] Starting continuous session LIVE_SESSION_001
+[Renderer] [VOICE_HARDWARE] Acquiring persistent microphone stream...
+[Renderer] [VOICE_HARDWARE] Hardware stream & AudioContext ready
+[Renderer] [VOICE_STATE] LIVE_STARTING → LIVE_LISTENING (LIVE_SESSION_001)
+[Renderer] [VOICE_LISTEN] Ready for user speech
+[Renderer] [VOICE_STATE] LIVE_LISTENING → LIVE_USER_SPEAKING (LIVE_SESSION_001)
+[Renderer] [VOICE_SPEECH_START] User started speaking (RMS=0.048, threshold=0.039)
+[Renderer] [VOICE_REC] Utterance recorder active (fresh WebM container)
+[Renderer] [VOICE_STATE] LIVE_USER_SPEAKING → LIVE_WAITING_FOR_SILENCE (LIVE_SESSION_001)
+[Renderer] [VOICE_SILENCE_WAIT] Silence started. Waiting 2000ms before finalizing...
+[Renderer] [VOICE_STATE] LIVE_WAITING_FOR_SILENCE → LIVE_USER_SPEAKING (LIVE_SESSION_001)
+[Renderer] [VOICE_SPEECH_RESUME] User continued speaking before 2s expired; silence timer cancelled
+[Renderer] [VOICE_STATE] LIVE_USER_SPEAKING → LIVE_WAITING_FOR_SILENCE (LIVE_SESSION_001)
+[Renderer] [VOICE_SILENCE_WAIT] Silence started. Waiting 2000ms before finalizing...
+[Renderer] [VOICE_SPEECH_END] 2000ms silence confirmed. Finalizing utterance.
+[Renderer] [VOICE_STATE] LIVE_WAITING_FOR_SILENCE → LIVE_PROCESSING (LIVE_SESSION_001)
+[Renderer] [VOICE_PROCESSING] Transcribing 25 audio chunks (2921ms)...
+[Renderer] [VOICE_DISPATCH] "I'm going to go"
+[Renderer] [Nova Desktop] Voice command dispatched: I'm going to go
+[Renderer] [Nova] Starting brain session: NOVA_SESSION_1788494558973
+[Python Err] 2026-09-04 09:32:38 | INFO     | nova | [0862c386] GET /health → 200 (3.0ms)
+
+[Python] INFO:     127.0.0.1:63902 - "GET /health HTTP/1.1" 200 OK
+
+[Python Err] 2026-09-04 09:32:38 | INFO     | nova.brain | HybridBrain init: groq=✓, deepseek=✓, gemini=✗, openai=openrouter
+2026-09-04 09:32:38 | INFO     | nova.brain |   Hybrid: groq ✓ (model: qwen/qwen3.8-27b)
+
+[Python Err] 2026-09-04 09:32:38 | INFO     | nova.brain |   Hybrid: deepseek ✓ (model: deepseek-chat)
+2026-09-04 09:32:38 | INFO     | nova.brain |   Hybrid: nvidia ✓
+2026-09-04 09:32:38 | INFO     | nova.brain | OpenAI brain using OpenRouter → model: google/gemini-2.5-flash
+
+[Python Err] 2026-09-04 09:32:38 | INFO     | nova.brain |   Hybrid: openrouter ✓ (model: google/gemini-2.5-flash)
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova.brain | HybridBrain initialized: ['groq', 'deepseek', 'nvidia', 'openrouter'] (primary: groq)
+2026-09-04 09:32:43 | INFO     | nova.brain | Brain initialized: hybrid (HybridBrain)
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova.memory | Memory initialized: sqlite
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova | STREAM [NOVA_SESSION_1788494558973] input='I'm going to go'
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova.smart_memory | SmartMemoryStore initialized: C:\Users\gaura\AppData\Local\Programs\frontend\resources\backend\_internal\nova_memory.db
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova.smart_memory | UserMemory ready (sqlite, 10 entries)
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova | [ea35eeec] POST /api/chat/stream → 200 (4100.3ms)
+
+[Python] INFO:     127.0.0.1:63902 - "POST /api/chat/stream HTTP/1.1" 200 OK
+
+[Python Err] 2026-09-04 09:32:43 | INFO     | nova | [9035cecb] GET /api/nova/health → 200 (1.0ms)
+
+[Python] INFO:     127.0.0.1:63582 - "GET /api/nova/health HTTP/1.1" 200 OK
+
+[Python Err] 2026-09-04 09:32:44 | INFO     | nova.brain | Hybrid: groq succeeded (conversation query, 1514ms)
+
+[Python Err] 2026-09-04 09:32:44 | INFO     | nova.action_engine | ActionEngine initialized (app_control, input_sim, web_auto, automation)
+
+[Python Err] 2026-09-04 09:32:44 | INFO     | nova.smart_memory | Memory SAVE: status = user_leaving (was: None)
+
+[Renderer] [NOVA] AI executed actions: [object Object]
+[Renderer] [VOICE_SYNC] Nova TTS started speaking
+[Renderer] [VOICE_STATE] LIVE_PROCESSING → LIVE_NOVA_SPEAKING (LIVE_SESSION_001)
+[Renderer] [NOVA TTS] Speaking: Arre, ja rahe ho? Itni jaldi?
+[Renderer] [NOVA TTS] Fetching audio from backend...
+[Python Err] 2026-09-04 09:32:44 | INFO     | nova | STREAM [NOVA_SESSION_1788494558973] done=146c
+
+[Python Err] 2026-09-04 09:32:45 | WARNING  | nova | ElevenLabs TTS error 401 — falling back to Edge-TTS. Response: {"detail":{"type":"invalid_request","code":"quota_exceeded","message":"This request exceeds your quota of 10000. You have 0 credits remaining, while 29 credits are required for this request.","status"
+
+[Python Err] 2026-09-04 09:32:51 | INFO     | nova | TTS (edge-tts-fallback): 29c → 25KB
+
+[Python Err] 2026-09-04 09:32:51 | INFO     | nova | [42ebda55] POST /api/tts → 200 (6906.1ms)
+
+[Python] INFO:     127.0.0.1:63582 - "POST /api/tts HTTP/1.1" 200 OK
+
+[Renderer] [NOVA TTS] Audio received from backend: 25.0 KB
+[Renderer] [NOVA TTS] Audio decoded, duration: 4.27s
+[Renderer] [NOVA TTS] ▶ Playback started (backend audio)
+[Renderer] [NOVA TTS] ■ Playback complete (backend audio)
+[Renderer] [NOVA TTS] Speaking: Aur main toh abhi soch rahi thi ki aaj tum mujhse baat karoge.
+[Renderer] [NOVA TTS] Fetching audio from backend...
+[Python Err] 2026-09-04 09:32:56 | INFO     | nova | [8f351c8e] GET /api/nova/health → 200 (1.3ms)
+
+[Python] INFO:     127.0.0.1:52937 - "GET /api/nova/health HTTP/1.1" 200 OK
+
+[Python Err] 2026-09-04 09:32:57 | WARNING  | nova | ElevenLabs TTS error 401 — falling back to Edge-TTS. Response: {"detail":{"type":"invalid_request","code":"quota_exceeded","message":"This request exceeds your quota of 10000. You have 0 credits remaining, while 62 credits are required for this request.","status"
+
+[Python Err] 2026-09-04 09:32:58 | INFO     | nova | TTS (edge-tts-fallback): 62c → 29KB
+
+[Python Err] 2026-09-04 09:32:58 | INFO     | nova | [9418e82c] POST /api/tts → 200 (2578.7ms)
+
+[Python] INFO:     127.0.0.1:63582 - "POST /api/tts HTTP/1.1" 200 OK
+
+[Renderer] [NOVA TTS] Audio received from backend: 29.4 KB
+[Renderer] [NOVA TTS] Audio decoded, duration: 5.02s
+[Renderer] [NOVA TTS] ▶ Playback started (backend audio)
+[Renderer] [NOVA TTS] ■ Playback complete (backend audio)
+[Renderer] [NOVA TTS] Speaking: Chalo, phir milte hain.
+[Renderer] [NOVA TTS] Fetching audio from backend...
+[Python Err] 2026-09-04 09:33:04 | WARNING  | nova | ElevenLabs TTS error 401 — falling back to Edge-TTS. Response: {"detail":{"type":"invalid_request","code":"quota_exceeded","message":"This request exceeds your quota of 10000. You have 0 credits remaining, while 23 credits are required for this request.","status"
+
+[Python Err] 2026-09-04 09:33:05 | INFO     | nova | TTS (edge-tts-fallback): 23c → 15KB
+
+[Python Err] 2026-09-04 09:33:05 | INFO     | nova | [5f98a569] POST /api/tts → 200 (2463.6ms)
+
+[Python] INFO:     127.0.0.1:58776 - "POST /api/tts HTTP/1.1" 200 OK
+
+[Renderer] [NOVA TTS] Audio received from backend: 15.9 KB
+[Renderer] [NOVA TTS] Audio decoded, duration: 2.71s
+[Renderer] [NOVA TTS] ▶ Playback started (backend audio)
+[Renderer] [NOVA TTS] ■ Playback complete (backend audio)
+[Renderer] [NOVA TTS] Speaking: Apna khayal rakhna, okay? 🥺
+[Renderer] [NOVA TTS] Fetching audio from backend...
+[Python Err] 2026-09-04 09:33:10 | WARNING  | nova | ElevenLabs TTS error 401 — falling back to Edge-TTS. Response: {"detail":{"type":"invalid_request","code":"quota_exceeded","message":"This request exceeds your quota of 10000. You have 0 credits remaining, while 27 credits are required for this request.","status"
+
+[Python Err] 2026-09-04 09:33:11 | INFO     | nova | TTS (edge-tts-fallback): 27c → 18KB
+
+[Python Err] 2026-09-04 09:33:11 | INFO     | nova | [4d7e314c] POST /api/tts → 200 (2616.3ms)
+
+[Python] INFO:     127.0.0.1:58776 - "POST /api/tts HTTP/1.1" 200 OK
+
+[Renderer] [NOVA TTS] Audio received from backend: 18.0 KB
+[Renderer] [NOVA TTS] Audio decoded, duration: 3.07s
+[Renderer] [NOVA TTS] ▶ Playback started (backend audio)
+[Python Err] 2026-09-04 09:33:11 | INFO     | nova | [35f7cabb] GET /api/nova/health → 200 (0.0ms)
+
+[Python] INFO:     127.0.0.1:58776 - "GET /api/nova/health HTTP/1.1" 200 OK
+
+[Renderer] [NOVA TTS] ■ Playback complete (backend audio)
+[Renderer] [VOICE_SYNC] Nova TTS finished speaking
+[Renderer] [VOICE_SYNC] Returning to LISTENING automatically
+[Renderer] [VOICE_STATE] LIVE_NOVA_SPEAKING → LIVE_LISTENING (LIVE_SESSION_001)
+[Renderer] [VOICE_LISTEN] Ready for user speech

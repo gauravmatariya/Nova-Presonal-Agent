@@ -22,7 +22,8 @@ from pathlib import Path
 
 logger = logging.getLogger("nova.screen_agent")
 
-_BACKEND_DIR = Path(__file__).parent.parent
+import os
+_BACKEND_DIR = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).parent.parent))
 _SCREENSHOTS_DIR = _BACKEND_DIR / "screenshots"
 _SCREENSHOTS_DIR.mkdir(exist_ok=True)
 

@@ -650,63 +650,20 @@ class NovaOSController:
 
 
     def open_app(self, app_name: str) -> dict:
-        """Open a desktop application by name, with self-contained fallback logic."""
-        import os as _os, subprocess as _sp, shutil as _sh
-
-        _WIN_APPS = {
-            "chrome": "chrome", "google chrome": "chrome",
-            "edge": "msedge", "microsoft edge": "msedge",
-            "firefox": "firefox", "brave": "brave",
-            "opera": "opera", "vivaldi": "vivaldi",
-            "terminal": "wt", "windows terminal": "wt",
-            "cmd": "cmd", "command prompt": "cmd",
-            "powershell": "powershell",
-            "vscode": "code", "code": "code", "vs code": "code",
-            "visual studio code": "code",
-            "cursor": "cursor", "sublime": "subl",
-            "notepad": "notepad", "notepad++": "notepad++",
-            "explorer": "explorer", "file explorer": "explorer",
-            "settings": "ms-settings:", "task manager": "taskmgr",
-            "calculator": "calc", "calc": "calc", "paint": "mspaint",
-            "snipping tool": "snippingtool",
-            "word": "winword", "excel": "excel",
-            "powerpoint": "powerpnt", "outlook": "outlook",
-            "teams": "ms-teams:", "onenote": "onenote",
-            "zoom": "zoom", "discord": "discord", "slack": "slack",
-            "telegram": "telegram", "spotify": "spotify", "vlc": "vlc",
-            "steam": "steam", "figma": "figma",
-            "notion": "notion", "obsidian": "obsidian",
-            "postman": "postman",
-            "photos": "ms-photos:", "camera": "microsoft.windows.camera:",
-            "sticky notes": "ms-stickynotes:",
-            "clock": "ms-clock:", "alarm": "ms-clock:",
-        }
-
-        key = app_name.strip().lower()
-        exe = _WIN_APPS.get(key, key)
-
+        """Open a desktop application by name using the Windows app index."""
         try:
-            if exe.startswith("ms-"):
-                _os.startfile(exe)
+            from modules.agent import smart_open_app
+            result = smart_open_app(app_name)
+            if result.get("success"):
+                logger.info(f"[OS_CTRL] ✅ open_app '{app_name}' -> success")
+                # Ensure the result matches orchestrator expectations
+                return {"success": True, "app": result.get("app", app_name), "message": result.get("message")}
             else:
-                _sp.Popen(
-                    ["cmd", "/c", "start", "", exe],
-                    creationflags=_sp.CREATE_NEW_PROCESS_GROUP,
-                    close_fds=True,
-                )
-            logger.info(f"[OS_CTRL] ✅ open_app '{app_name}' → {exe}")
-            return {"success": True, "app": app_name, "message": f"Opened {app_name}"}
-        except Exception as first_err:
-            # Fallback: try main.launch_app (only available when running as FastAPI server)
-            try:
-                from main import launch_app
-                result = launch_app(app_name)
-                logger.info(f"[OS_CTRL] open_app via main.launch_app '{app_name}' → {result}")
-                return result
-            except Exception:
-                pass
-            logger.error(f"[OS_CTRL] open_app failed: {first_err}")
-            return {"success": False, "app": app_name, "message": str(first_err)}
+                logger.error(f"[OS_CTRL] open_app failed: {result.get('error')}")
+                return {"success": False, "app": app_name, "message": result.get('error')}
+        except Exception as e:
+            logger.error(f"[OS_CTRL] open_app crashed: {e}")
+            return {"success": False, "app": app_name, "message": str(e)}
 
 
 

@@ -3184,6 +3184,66 @@ def voice_list_voices():
     return {"voices": engine.get_available_voices()}
 
 
+class VoiceSTTRequest(BaseModel):
+    audio_base64: str
+    filename: Optional[str] = "audio.webm"
+    language: Optional[str] = None
+
+
+@app.post("/api/voice/stt", tags=["jarvis-voice"])
+def voice_stt(req: VoiceSTTRequest):
+    """
+    Speech-to-Text via Groq Whisper API (whisper-large-v3-turbo).
+    Ultra-low latency (~150ms), accepts base64 audio.
+    """
+    import base64
+    import requests
+    groq_key = os.environ.get("GROQ_API_KEY", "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")
+    if not groq_key:
+        raise HTTPException(500, "GROQ_API_KEY not configured")
+
+    try:
+        raw_b64 = req.audio_base64
+        if "," in raw_b64:
+            raw_b64 = raw_b64.split(",", 1)[1]
+        audio_bytes = base64.b64decode(raw_b64)
+    except Exception as e:
+        raise HTTPException(400, f"Invalid base64 audio: {e}")
+
+    mime = "audio/wav" if (req.filename and req.filename.endswith(".wav")) else "audio/webm"
+    files = {"file": (req.filename or "audio.webm", audio_bytes, mime)}
+    data = {
+        "model": "whisper-large-v3-turbo",
+        "temperature": "0.0",
+        "prompt": "Nova, VS Code, Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, PowerShell, CMD, localhost, API, React, MongoDB, OpenAI, YouTube, Chrome, calculator, Desktop. Hindi, Hinglish voice commands: folder banao, kholo, run karo, samjhao, save karke, play karo, project, multiply, code likho."
+    }
+    if req.language:
+        data["language"] = req.language
+
+    try:
+        resp = requests.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {groq_key}"},
+            files=files,
+            data=data,
+            timeout=12
+        )
+        if resp.status_code == 200:
+            result = resp.json()
+            raw_text = result.get("text", "").strip()
+            # Anti-hallucination sanitization
+            clean_text = raw_text.strip(" .\t\r\n,;:!?")
+            # If the result is just punctuation or single character or known silence hallucination phrases
+            known_hallucinations = {"thank you", "thank you.", "you", "subtitles by", "subtitles by the amara.org community", "bye"}
+            if not clean_text or len(clean_text) < 2 or clean_text.lower() in known_hallucinations:
+                return {"text": "", "success": True, "raw": raw_text, "discarded": True}
+            return {"text": raw_text, "clean_text": clean_text, "success": True}
+        else:
+            return {"text": "", "success": False, "error": resp.text}
+    except Exception as e:
+        return {"text": "", "success": False, "error": str(e)}
+
+
 # ════════════════════════════════════════════════════════════════
 # MODULE 6 — Real-Time Sync Status
 # ════════════════════════════════════════════════════════════════
