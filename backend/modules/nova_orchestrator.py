@@ -56,6 +56,7 @@ class TaskStatus:
 
 
 class ErrorClass:
+    # Legacy aliases
     TRANSIENT    = "TRANSIENT"
     PERMISSION   = "PERMISSION"
     MISSING_APP  = "MISSING_APP"
@@ -71,17 +72,68 @@ class ErrorClass:
     LOGIC        = "LOGIC"
     UNKNOWN      = "UNKNOWN"
 
+    # Canonical Step 5 Failure Categories
+    APP_NOT_FOUND              = "APP_NOT_FOUND"
+    APP_NOT_INSTALLED          = "APP_NOT_INSTALLED"
+    APP_LAUNCH_FAILED          = "APP_LAUNCH_FAILED"
+    PROCESS_FAILED             = "PROCESS_FAILED"
+    PROCESS_CRASHED            = "PROCESS_CRASHED"
+    WINDOW_NOT_FOUND           = "WINDOW_NOT_FOUND"
+    WINDOW_NOT_RESPONSIVE      = "WINDOW_NOT_RESPONSIVE"
+    WINDOW_FOCUS_FAILED        = "WINDOW_FOCUS_FAILED"
+
+    TIMEOUT_EXPIRED            = "TIMEOUT"
+    IPC_FAILURE                = "IPC_FAILURE"
+    TOOL_FAILURE               = "TOOL_FAILURE"
+    CAPABILITY_UNSUPPORTED     = "CAPABILITY_UNSUPPORTED"
+    CONTROL_FAILURE            = "CONTROL_FAILURE"
+    KEYBOARD_FAILURE           = "KEYBOARD_FAILURE"
+    MOUSE_FAILURE              = "MOUSE_FAILURE"
+
+    BROWSER_NOT_FOUND          = "BROWSER_NOT_FOUND"
+    BROWSER_NAVIGATION_FAILED  = "BROWSER_NAVIGATION_FAILED"
+    BROWSER_STATE_UNKNOWN      = "BROWSER_STATE_UNKNOWN"
+
+    FILE_NOT_FOUND             = "FILE_NOT_FOUND"
+    PATH_INVALID               = "PATH_INVALID"
+    FILE_WRITE_FAILED          = "FILE_WRITE_FAILED"
+    FILE_READ_FAILED           = "FILE_READ_FAILED"
+    FILE_LOCKED                = "FILE_LOCKED"
+    PERMISSION_DENIED          = "PERMISSION_DENIED"
+
+    COMMAND_FAILED             = "COMMAND_FAILED"
+    SHELL_FAILED               = "SHELL_FAILED"
+    COMMAND_TIMEOUT            = "COMMAND_TIMEOUT"
+
+    VERIFICATION_FAILED        = "VERIFICATION_FAILED"
+    EXPECTED_STATE_NOT_REACHED = "EXPECTED_STATE_NOT_REACHED"
+    UNEXPECTED_STATE           = "UNEXPECTED_STATE"
+
+    NETWORK_FAILURE            = "NETWORK_FAILURE"
+    SERVICE_UNAVAILABLE        = "SERVICE_UNAVAILABLE"
+    RATE_LIMIT                 = "RATE_LIMIT"
+    AUTHENTICATION_FAILURE     = "AUTHENTICATION_FAILURE"
+
+    PLAN_INVALID               = "PLAN_INVALID"
+    DEPENDENCY_BLOCKED         = "DEPENDENCY_BLOCKED"
+    CONTEXT_LOST               = "CONTEXT_LOST"
+    RESOURCE_BUSY              = "RESOURCE_BUSY"
+    UNKNOWN_FAILURE            = "UNKNOWN_FAILURE"
+
 
 class RecoveryStrategy:
-    RETRY        = "retry"
-    FIX_PATH     = "fix_path"
-    INSTALL_DEP  = "install_dep"
-    REFOCUS      = "refocus"
-    RECONNECT    = "reconnect"
-    USE_FALLBACK = "use_fallback"
-    SKIP         = "skip"
-    ASK_USER     = "ask_user"
-    REPLAN       = "replan"
+    RETRY            = "retry"
+    FIX_PATH         = "fix_path"
+    INSTALL_DEP      = "install_dep"
+    REFOCUS          = "refocus"
+    RECONNECT        = "reconnect"
+    USE_FALLBACK     = "use_fallback"
+    SKIP             = "skip"
+    ASK_USER         = "ask_user"
+    REPLAN           = "replan"
+    RESTART_APP      = "restart_app"
+    ALTERNATIVE_TOOL = "alternative_tool"
+    WAIT_AND_RETRY   = "wait_and_retry"
 
 
 class OrchestratorEvent:
@@ -98,10 +150,83 @@ class OrchestratorEvent:
     RECOVERY_STARTED      = "RECOVERY_STARTED"
     RETRY                 = "RETRY"
     REPLAN                = "REPLAN"
+    PLAN_DIFF             = "PLAN_DIFF"
     CHECKPOINT            = "CHECKPOINT"
     GOAL_VERIFICATION     = "GOAL_VERIFICATION"
     GOAL_COMPLETED        = "GOAL_COMPLETED"
     DEBUG                 = "DEBUG"
+
+
+@dataclass
+class FailureReport:
+    """Structured Failure Model for Step 5 Advanced Recovery."""
+    task_id: str
+    action_id: str = ""
+    tool: str = ""
+    error_code: str = ""
+    error_type: str = ErrorClass.UNKNOWN
+    message: str = ""
+    phase: str = "execution"  # "execution" or "verification"
+    severity: str = "medium"  # "low", "medium", "high", "critical"
+    transient: bool = False
+    recoverable: bool = True
+    retryable: bool = False
+    alternatives: List[str] = field(default_factory=list)
+    observed_state: Dict[str, Any] = field(default_factory=dict)
+    expected_state: Dict[str, Any] = field(default_factory=dict)
+    last_successful_state: Dict[str, Any] = field(default_factory=dict)
+    attempt: int = 1
+    max_attempts: int = 2
+    recovery_history: List[Dict[str, Any]] = field(default_factory=list)
+    suggested_recovery: str = RecoveryStrategy.RETRY
+    timestamp: float = field(default_factory=time.time)
+
+    def __iter__(self):
+        """Backwards compatibility for: error_class, msg, meta = diagnose(...)"""
+        yield self.error_type
+        yield self.message
+        yield {"error_code": self.error_code, **self.observed_state}
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "taskId": self.task_id,
+            "actionId": self.action_id,
+            "tool": self.tool,
+            "errorCode": self.error_code,
+            "errorType": self.error_type,
+            "message": self.message,
+            "phase": self.phase,
+            "severity": self.severity,
+            "transient": self.transient,
+            "recoverable": self.recoverable,
+            "retryable": self.retryable,
+            "alternatives": self.alternatives,
+            "observedState": self.observed_state,
+            "expectedState": self.expected_state,
+            "lastSuccessfulState": self.last_successful_state,
+            "attempt": self.attempt,
+            "maxAttempts": self.max_attempts,
+            "recoveryHistory": self.recovery_history,
+            "suggestedRecovery": self.suggested_recovery,
+            "timestamp": self.timestamp,
+        }
+
+
+@dataclass
+class PlanDiff:
+    """Represents a dynamic replanning difference."""
+    removed_tasks: List[str]
+    added_tasks: List[Dict[str, Any]]
+    reason: str
+    timestamp: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "removedTasks": self.removed_tasks,
+            "addedTasks": self.added_tasks,
+            "reason": self.reason,
+            "timestamp": self.timestamp,
+        }
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -188,6 +313,7 @@ class TaskNode:
     error:             Optional[str]  = None
     error_class:       Optional[str]  = None
     recovery_strategy: str            = RecoveryStrategy.RETRY
+    recovery_history:  List[Dict[str, Any]] = field(default_factory=list)
     checkpoint_name:   Optional[str]  = None
     priority:          int            = 1  # 0=low, 1=normal, 2=high, 3=critical
     critical:          bool           = True
@@ -303,15 +429,24 @@ class TaskNode:
 class NaturalReferenceResolver:
     """
     Resolves natural language references and pronouns in Hindi and English:
-    "usko", "isme", "isko", "usme", "wahi folder", "previous project", "ye file".
+    "it", "that", "this file", "the previous one", "that app", "the browser",
+    "same folder", "usko", "isme", "isko", "usme", "wahi folder", "previous project", "ye file".
     """
 
     PRONOUNS_FOLDER = re.compile(
-        r"\b(usko|isko|usme|isme|wahi\s+folder|same\s+folder|that\s+folder|this\s+folder|previous\s+project|woh\s+project)\b",
+        r"\b(usko|isko|usme|isme|wahi\s+folder|same\s+folder|that\s+folder|this\s+folder|there|previous\s+project|woh\s+project)\b",
         re.IGNORECASE
     )
     PRONOUNS_FILE = re.compile(
-        r"\b(ye\s+file|woh\s+file|same\s+file|that\s+file|this\s+file|us\s+file)\b",
+        r"\b(it|that|this\s+file|that\s+file|the\s+file|the\s+file\s+i\s+was\s+working\s+on|the\s+previous\s+one|ye\s+file|woh\s+file|same\s+file|us\s+file)\b",
+        re.IGNORECASE
+    )
+    PRONOUNS_APP = re.compile(
+        r"\b(that\s+app|the\s+app|the\s+application|that\s+program|us\s+app|woh\s+app)\b",
+        re.IGNORECASE
+    )
+    PRONOUNS_BROWSER = re.compile(
+        r"\b(the\s+browser|that\s+browser|browser)\b",
         re.IGNORECASE
     )
 
@@ -320,16 +455,55 @@ class NaturalReferenceResolver:
         if not target or not isinstance(target, str):
             return target
         cleaned = target.strip()
+        cleaned_lower = cleaned.lower()
+
+        # 1. Folder pronouns
         if cls.PRONOUNS_FOLDER.search(cleaned):
             if context.get("current_folder"):
                 return context["current_folder"]
             if context.get("last_folder"):
                 return context["last_folder"]
+            if context.get("current_workspace"):
+                return context["current_workspace"]
+
+        # 2. Application pronouns
+        if cls.PRONOUNS_APP.search(cleaned):
+            if context.get("current_application"):
+                return context["current_application"]
+            if context.get("last_app"):
+                return context["last_app"]
+
+        # 3. Browser pronouns
+        if cls.PRONOUNS_BROWSER.search(cleaned):
+            if context.get("current_browser"):
+                return context["current_browser"]
+
+        # 4. File / Generic pronouns ("it", "that", "this file", "the file I was working on")
         if cls.PRONOUNS_FILE.search(cleaned):
-            if context.get("current_file"):
-                return context["current_file"]
-            if context.get("last_file"):
-                return context["last_file"]
+            if cleaned_lower in ("it", "that"):
+                if context.get("current_file"):
+                    return context["current_file"]
+                if context.get("last_file"):
+                    return context["last_file"]
+                if context.get("current_application"):
+                    return context["current_application"]
+                if context.get("last_app"):
+                    return context["last_app"]
+            else:
+                if context.get("current_file"):
+                    return context["current_file"]
+                if context.get("last_file"):
+                    return context["last_file"]
+
+        # 5. Check WorkingMemory global state fallback
+        try:
+            from modules.memory import get_memory_manager
+            resolved = get_memory_manager().resolve_reference(cleaned)
+            if resolved != cleaned:
+                return resolved
+        except Exception:
+            pass
+
         return target
 
 
@@ -340,7 +514,8 @@ class NaturalReferenceResolver:
 class TaskGraph:
     """Scalable, dependency-aware directed acyclic graph for up to 100+ tasks."""
 
-    def __init__(self, goal: str):
+    def __init__(self, goal: str, task_id: Optional[str] = None):
+        self.task_id     = task_id or f"task_{uuid.uuid4().hex[:8]}"
         self.goal        = goal
         self.nodes:      Dict[str, TaskNode] = {}
         self.order:      List[str]           = []
@@ -363,6 +538,7 @@ class TaskGraph:
         }
         self.cancelled   = False
         self.checkpoints: Dict[str, Dict[str, Any]] = {}
+        self.plan_diffs:  List[PlanDiff] = []
 
     def add(self, node: TaskNode):
         self.nodes[node.task_id] = node
@@ -382,6 +558,73 @@ class TaskGraph:
         if target_node:
             if new_node.task_id not in target_node.dependencies:
                 target_node.dependencies.append(new_node.task_id)
+
+    def replan_downstream(self, failed_node_id: str, replacement_nodes: List[TaskNode], reason: str = "") -> PlanDiff:
+        """
+        Dynamically rewires the DAG when a task fails permanently or a new strategy is needed.
+        Preserves completed work, marks failed_node_id as SKIPPED, inserts replacement_nodes,
+        and rewires downstream dependencies to depend on replacement_nodes.
+        """
+        failed_node = self.nodes.get(failed_node_id)
+        if failed_node:
+            failed_node.status = TaskStatus.SKIPPED
+
+        added_dicts = []
+        new_ids = []
+
+        if failed_node_id in self.order:
+            idx = self.order.index(failed_node_id) + 1
+        else:
+            idx = len(self.order)
+
+        for offset, r_node in enumerate(replacement_nodes):
+            self.nodes[r_node.task_id] = r_node
+            insert_pos = idx + offset
+            if insert_pos < len(self.order):
+                self.order.insert(insert_pos, r_node.task_id)
+            else:
+                self.order.append(r_node.task_id)
+            added_dicts.append(r_node.to_dict())
+            new_ids.append(r_node.task_id)
+
+        # Rewire downstream dependencies:
+        for nid, node in self.nodes.items():
+            if nid in new_ids or nid == failed_node_id:
+                continue
+            if failed_node_id in node.dependencies:
+                node.dependencies.remove(failed_node_id)
+                if new_ids:
+                    node.dependencies.append(new_ids[-1])
+                if node.status == TaskStatus.BLOCKED:
+                    node.status = TaskStatus.PENDING
+
+        diff = PlanDiff(
+            removed_tasks=[failed_node_id],
+            added_tasks=added_dicts,
+            reason=reason or f"Replanned after failure of {failed_node_id}"
+        )
+        self.plan_diffs.append(diff)
+        logger.info(f"[ORCHESTRATOR] Replanned downstream for {failed_node_id}: {diff.to_dict()}")
+        return diff
+
+    def verify_checkpoint(self, checkpoint_name: str) -> bool:
+        """
+        Validates whether a previously saved checkpoint is still physically valid on Windows.
+        Checks if the paths/files in the checkpoint snapshot still exist on the filesystem.
+        """
+        cp = self.checkpoints.get(checkpoint_name)
+        if not cp:
+            return False
+        ctx = cp.get("context", {})
+        folder = ctx.get("current_folder") or ctx.get("last_folder")
+        if folder and not os.path.exists(folder):
+            logger.warning(f"[ORCHESTRATOR] Checkpoint '{checkpoint_name}' invalid: folder '{folder}' missing")
+            return False
+        file_path = ctx.get("current_file") or ctx.get("last_file")
+        if file_path and not os.path.exists(file_path):
+            logger.warning(f"[ORCHESTRATOR] Checkpoint '{checkpoint_name}' invalid: file '{file_path}' missing")
+            return False
+        return True
 
     def get_ready_tasks(self) -> List[TaskNode]:
         """Returns all tasks whose status is PENDING and all dependencies are verified SUCCESS."""
@@ -446,11 +689,17 @@ class TaskGraph:
             ],
             "context": {
                 k: v for k, v in self.context.items()
-                if isinstance(v, (str, int, float, bool, list, dict))
+                if isinstance(v, (str, int, float, bool, list, dict)) and k != "checkpoints"
             },
         }
         self.checkpoints[checkpoint_name] = snapshot
-        self.context["checkpoints"][checkpoint_name] = snapshot
+        try:
+            from modules.nova_resume import get_resume_manager
+            rm = get_resume_manager()
+            rm.save_checkpoint(self.task_id, checkpoint_name, snapshot)
+            rm.task_store.save_task(self.task_id, self.goal, "ACTIVE", self.to_dict())
+        except Exception as ce:
+            logger.warning(f"[ORCHESTRATOR] Failed to persist checkpoint '{checkpoint_name}': {ce}")
         logger.info(f"[ORCHESTRATOR] Saved checkpoint '{checkpoint_name}'")
 
     def cancel_all_pending(self):
@@ -486,16 +735,17 @@ class TaskGraph:
 
     def to_dict(self) -> Dict[str, Any]:
         return {
+            "task_id": getattr(self, "task_id", f"task_{uuid.uuid4().hex[:8]}"),
             "goal": self.goal,
             "order": self.order,
             "nodes": {nid: n.to_dict() for nid, n in self.nodes.items()},
-            "context": {k: v for k, v in self.context.items() if isinstance(v, (str, int, float, bool, list, dict))},
+            "context": {k: v for k, v in self.context.items() if isinstance(v, (str, int, float, bool, list, dict)) and k != "checkpoints"},
             "checkpoints": self.checkpoints,
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TaskGraph":
-        graph = cls(goal=data.get("goal", ""))
+        graph = cls(goal=data.get("goal", ""), task_id=data.get("task_id"))
         graph.order = data.get("order", [])
         graph.context.update(data.get("context", {}))
         graph.checkpoints = data.get("checkpoints", {})
@@ -505,25 +755,23 @@ class TaskGraph:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 6. ERROR DIAGNOSIS ENGINE (14 Canonical Classes)
+# 6. ERROR DIAGNOSIS ENGINE (Comprehensive Canonical Classes)
 # ═══════════════════════════════════════════════════════════════════
 
 class ErrorDiagnosisEngine:
     """
     Classifies failure signals (stderr, error message, exit codes, process state)
-    into 14 standardized error classes.
+    into canonical ErrorClass categories and produces structured FailureReport objects.
     """
 
     @classmethod
-    def diagnose(cls, node: TaskNode, context: Dict[str, Any]) -> tuple[str, str, Dict[str, Any]]:
-        """
-        Returns: (error_class, diagnostic_message, metadata)
-        """
+    def diagnose_report(cls, node: TaskNode, context: Dict[str, Any]) -> FailureReport:
         err_str = (node.error or "").lower()
         res = node.result or {}
         stderr = str(res.get("stderr", "")).lower()
         stdout = str(res.get("stdout", "")).lower()
         exit_code = res.get("exit_code")
+        ver_dict = node.verification or res.get("verification") or {}
 
         combined = f"{err_str} {stderr} {stdout}"
         meta: Dict[str, Any] = {}
@@ -533,84 +781,557 @@ class ErrorDiagnosisEngine:
             m = re.search(r"no module named ['\"]?([a-zA-Z0-9_\-\.]+)['\"]?", combined, re.IGNORECASE)
             pkg = m.group(1).split(".")[0] if m else None
             meta["missing_package"] = pkg
-            return ErrorClass.DEPENDENCY, f"Missing Python package '{pkg}'", meta
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.DEPENDENCY,
+                message=f"Missing Python package '{pkg}'",
+                transient=False, recoverable=True, retryable=False,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.INSTALL_DEP,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
 
-        # 2. Permission errors
+        # 2. File locked / Sharing violation / WinError 32 (Transient)
+        if (
+            "winerror 32" in combined or "sharing violation" in combined
+            or "used by another process" in combined or "file_locked" in combined
+            or "resource busy" in combined
+        ):
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_code="WINERROR_32",
+                error_type=ErrorClass.FILE_LOCKED,
+                message="Target file is currently locked by another process (WinError 32)",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=3
+            )
+
+        # 3. Permission errors
         if "permissionerror" in combined or "access is denied" in combined or "requires elevation" in combined:
-            return ErrorClass.PERMISSION, "Operation requires administrative or elevated permission", meta
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.PERMISSION_DENIED,
+                message="Operation requires administrative or elevated permission",
+                transient=False, recoverable=False, retryable=False,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.ASK_USER,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
 
-        # 3. Missing file / Wrong path
+        # 4. Missing file / Wrong path / Not ready yet
         if "filenotfounderror" in combined or "no such file or directory" in combined or "cannot find the file" in combined:
             meta["path"] = res.get("path") or node.params.get("path")
-            return ErrorClass.MISSING_FILE, "Target file does not exist", meta
+            can_retry = (node.retry_count < node.max_retries)
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.FILE_NOT_FOUND,
+                message="Target file does not exist",
+                transient=can_retry, recoverable=True, retryable=can_retry,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY if can_retry else RecoveryStrategy.FIX_PATH,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
 
         if "path not found" in combined or "directory not found" in combined or "invalid directory" in combined:
-            return ErrorClass.WRONG_PATH, "Target path or directory not found", meta
+            meta["path"] = res.get("path") or node.params.get("path")
+            can_retry = (node.retry_count < node.max_retries)
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.PATH_INVALID,
+                message="Target path or directory not found",
+                transient=can_retry, recoverable=True, retryable=can_retry,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY if can_retry else RecoveryStrategy.FIX_PATH,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
 
-        # 4. App not found
-        if "app_not_found" in combined or "could not open" in combined or "executable not found" in combined:
-            return ErrorClass.MISSING_APP, f"Application '{node.params.get('app', '')}' not installed or registered", meta
+        # 4b. Process Not Running Yet (Startup Delay)
+        if "is not running" in combined or "not running" in combined:
+            can_retry = (node.retry_count < node.max_retries)
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.APP_LAUNCH_FAILED,
+                message="Target application/process not running yet (startup delay)",
+                transient=True, recoverable=True, retryable=can_retry,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
 
-        # 5. Window focus failure
+        # 5. App not found / Not installed
+        if (
+            node.error_class in (ErrorClass.APP_NOT_FOUND, ErrorClass.APP_NOT_INSTALLED, ErrorClass.MISSING_APP)
+            or "app_not_found" in combined or "executable not found" in combined
+            or "not installed" in combined or "not found or installed" in combined
+            or ("not found" in combined and any(k in combined for k in ("app", "application", "code", "vscode")))
+            or "is not recognized as an internal or external command" in combined
+        ):
+            app_name = node.params.get("app", "")
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.APP_NOT_FOUND,
+                message=f"Application '{app_name or node.error or 'target'}' not installed or registered",
+                transient=False, recoverable=True, retryable=False,
+                observed_state={"app": app_name}, suggested_recovery=RecoveryStrategy.REPLAN,
+                attempt=node.retry_count + 1, max_attempts=1
+            )
+
+        # 6. App Launch Failed
+        if "failed to launch" in combined or "unable to start application" in combined or "could not open" in combined:
+            app_name = node.params.get("app", "")
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.APP_LAUNCH_FAILED,
+                message=f"Application '{app_name}' failed to launch in expected time",
+                transient=True, recoverable=True, retryable=True,
+                observed_state={"app": app_name}, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=3
+            )
+
+        # 7. Process Crashed / Terminated
+        if (
+            "process exited unexpectedly" in combined or "process terminated" in combined
+            or "crashed" in combined or "-1073741819" in combined
+        ):
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.PROCESS_CRASHED,
+                message="Target process terminated or crashed unexpectedly",
+                transient=False, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.RESTART_APP,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
+
+        # 8. Window focus failure / Not responsive
+        if "not responding" in combined or "window not responsive" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.WINDOW_NOT_RESPONSIVE,
+                message="Target window is not responding",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
+
         if "focus" in combined or "cannot focus" in combined or "window not found" in combined:
-            return ErrorClass.FOCUS, f"Could not bring target window to foreground", meta
+            win_name = node.params.get("window", node.params.get("app", ""))
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.WINDOW_FOCUS_FAILED,
+                message=f"Could not bring target window '{win_name}' to foreground",
+                transient=True, recoverable=True, retryable=True,
+                observed_state={"window": win_name}, suggested_recovery=RecoveryStrategy.REFOCUS,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
 
-        # 6. Input failure
-        if "input_failed" in combined or "pyautogui" in combined or "keystroke" in combined:
-            return ErrorClass.INPUT, "Keystroke or input simulation failed", meta
+        # 9. Input / Control failure
+        if "mouse click failed" in combined or "mouse" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.MOUSE_FAILURE,
+                message="Mouse simulation action failed",
+                transient=False, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.ALTERNATIVE_TOOL,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
 
-        # 7. Browser issues
-        if "browser" in combined or "cdp" in combined or "tab_not_found" in combined:
-            return ErrorClass.BROWSER, "Browser connection or tab manipulation failed", meta
+        if "input_failed" in combined or "pyautogui" in combined or "keystroke" in combined or "sendkeys" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.KEYBOARD_FAILURE,
+                message="Keystroke or input simulation failed",
+                transient=False, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.ALTERNATIVE_TOOL,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
 
-        # 8. Network issues
-        if "connection refused" in combined or "network" in combined or "getaddrinfo failed" in combined or "timeout" in combined and "http" in combined:
-            return ErrorClass.NETWORK, "Network connection failure", meta
+        # 10. Browser issues
+        if "browser" in combined or "cdp" in combined or "tab_not_found" in combined or "navigation failed" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.BROWSER_NAVIGATION_FAILED,
+                message="Browser connection or tab manipulation failed",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.ALTERNATIVE_TOOL,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
 
-        # 9. Process issues
-        if "process_not_found" in combined or "process terminated" in combined:
-            return ErrorClass.PROCESS, "Target process terminated or not found", meta
+        # 11. Network issues
+        if "429" in combined or "rate limit" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.RATE_LIMIT,
+                message="Service returned rate limit error (429)",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=3
+            )
 
-        # 10. Timeout
+        if "503" in combined or "service unavailable" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.SERVICE_UNAVAILABLE,
+                message="Remote service temporarily unavailable (503)",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=3
+            )
+
+        if "unauthorized" in combined or "401" in combined or "authentication" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.AUTHENTICATION_FAILURE,
+                message="Authentication required or token expired",
+                transient=False, recoverable=False, retryable=False,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.ASK_USER,
+                attempt=node.retry_count + 1, max_attempts=1
+            )
+
+        if "connection refused" in combined or "network" in combined or "getaddrinfo failed" in combined:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.NETWORK_FAILURE,
+                message="Network connection failure",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=3
+            )
+
+        # 12. Timeout
         if "timeout" in combined or "timed out" in combined:
-            return ErrorClass.TIMEOUT, "Execution timed out", meta
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.TIMEOUT,
+                message="Execution timed out",
+                transient=True, recoverable=True, retryable=True,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=2
+            )
 
-        # 11. Logic / Code syntax error
+        # 13. Logic / Code syntax error
         if "syntaxerror" in combined or "indentationerror" in combined:
-            return ErrorClass.LOGIC, "Python syntax or code error in script", meta
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.LOGIC,
+                message="Python syntax or code error in script",
+                transient=False, recoverable=False, retryable=False,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.ASK_USER,
+                attempt=node.retry_count + 1, max_attempts=1
+            )
 
-        # 12. Transient
+        # 14. Verification failure
+        if isinstance(ver_dict, dict) and ver_dict.get("passed") is False:
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.VERIFICATION_FAILED,
+                message=ver_dict.get("details") or "Verification failed: expected state not reached on OS",
+                phase="verification",
+                transient=False, recoverable=True, retryable=True,
+                observed_state=ver_dict, suggested_recovery=RecoveryStrategy.RETRY,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
+
+        # 15. Transient non-zero exit code
         if exit_code and exit_code in (-1, 1, 2) and node.retry_count < node.max_retries:
-            return ErrorClass.TRANSIENT, "Transient execution failure", meta
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_type=ErrorClass.TRANSIENT,
+                message=f"Transient execution failure (exit code {exit_code})",
+                transient=True, recoverable=True, retryable=True,
+                observed_state={"exit_code": exit_code}, suggested_recovery=RecoveryStrategy.WAIT_AND_RETRY,
+                attempt=node.retry_count + 1, max_attempts=node.max_retries
+            )
 
-        return ErrorClass.UNKNOWN, err_str or "Unknown execution error", meta
+        # 16. Fallback Unknown
+        return FailureReport(
+            task_id=node.task_id, tool=node.tool,
+            error_type=ErrorClass.UNKNOWN,
+            message=err_str or "Unknown execution error",
+            transient=False, recoverable=True,
+            retryable=node.retry_count < node.max_retries,
+            observed_state=meta, suggested_recovery=RecoveryStrategy.RETRY,
+            attempt=node.retry_count + 1, max_attempts=node.max_retries
+        )
+
+    @classmethod
+    def diagnose(cls, node: TaskNode, context: Dict[str, Any]) -> FailureReport:
+        """
+        Returns FailureReport (which unpacks as (error_type, message, meta) for backward compatibility).
+        """
+        return cls.diagnose_report(node, context)
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 7. RECOVERY & DYNAMIC REPLANNING ENGINE
+# 7. RECOVERY & DYNAMIC REPLANNING ENGINE (Unified Recovery Engine)
 # ═══════════════════════════════════════════════════════════════════
 
 class RecoveryEngine:
     """
-    Determines recovery strategy and dynamically mutates the TaskGraph
-    to heal from runtime failures.
+    Centralized Unified Recovery Engine for Nova (Step 5).
+    - 5 Recovery Levels (Local, Action, Task, Replan, User)
+    - Structured Failure Classification
+    - Transient vs Permanent distinction
+    - Smart exponential backoff & loop detection
+    - Ranked alternative strategy selection
+    - Pre-retry idempotency reality checks
+    - Dynamic Replanning with DAG dependency rewiring and PlanDiff
     """
 
     def __init__(self):
         self._diagnostician = ErrorDiagnosisEngine()
+        self._recovery_history: List[Dict[str, Any]] = []
+        self._strategy_counts: Dict[str, int] = {}
+
+    def get_action_signature(self, node: TaskNode) -> str:
+        param_str = json.dumps(node.params, sort_keys=True, default=str)
+        return f"{node.tool}:{param_str}:{node.error_class or 'NONE'}"
+
+    def detect_recovery_loop(self, node: TaskNode, strategy: str) -> bool:
+        sig = self.get_action_signature(node)
+        key = f"{sig}-->{strategy}"
+        count = self._strategy_counts.get(key, 0)
+        if count >= 2:
+            logger.warning(f"[RECOVERY] Loop detected for signature '{sig}' and strategy '{strategy}' (count={count})")
+            return True
+        return False
+
+    def record_recovery_attempt(self, node: TaskNode, strategy: str, report: FailureReport):
+        sig = self.get_action_signature(node)
+        key = f"{sig}-->{strategy}"
+        self._strategy_counts[key] = self._strategy_counts.get(key, 0) + 1
+        entry = {
+            "taskId": node.task_id,
+            "signature": sig,
+            "strategy": strategy,
+            "errorType": report.error_type,
+            "attempt": node.retry_count + 1,
+            "timestamp": time.time(),
+        }
+        self._recovery_history.append(entry)
+        if not hasattr(node, "recovery_history") or node.recovery_history is None:
+            node.recovery_history = []
+        node.recovery_history.append(entry)
+
+    def is_action_idempotent(self, tool: str, params: Dict[str, Any]) -> bool:
+        idempotent_tools = {
+            "verify_path", "verify_process", "verify_output",
+            "read_file", "list_files", "focus_window", "wait"
+        }
+        return tool in idempotent_tools
+
+    def _check_pre_retry_idempotency(self, node: TaskNode, graph: TaskGraph) -> bool:
+        """
+        CRITICAL SAFETY CHECK (Section 20 & 21):
+        Before retrying a potentially non-idempotent action that supposedly failed,
+        verify actual Windows reality to see if the side-effect already succeeded!
+        """
+        tool = node.tool
+        params = node.params
+
+        if tool in ("write_file", "create_file"):
+            raw_path = params.get("path", "")
+            if raw_path:
+                p = Path(raw_path)
+                if not p.is_absolute():
+                    p = Path(graph.context.get("current_folder", str(Path.home() / "Desktop"))) / raw_path
+                if p.exists() and p.is_file():
+                    expected_content = params.get("content", "")
+                    try:
+                        actual_content = p.read_text(encoding="utf-8", errors="ignore")
+                        if expected_content and expected_content.strip() == actual_content.strip():
+                            logger.info(f"[RECOVERY] Idempotency check: File '{p}' already exists with exact content! Marking SUCCESS without re-executing.")
+                            return True
+                    except Exception:
+                        pass
+
+        elif tool in ("create_directory", "create_folder"):
+            raw_path = params.get("path", "")
+            if raw_path:
+                p = Path(raw_path)
+                if not p.is_absolute():
+                    p = Path(graph.context.get("current_folder", str(Path.home() / "Desktop"))) / raw_path
+                if p.exists() and p.is_dir():
+                    logger.info(f"[RECOVERY] Idempotency check: Directory '{p}' already exists! Marking SUCCESS without re-executing.")
+                    return True
+
+        elif tool in ("open_app", "launch_app"):
+            app_name = params.get("app", "")
+            if app_name:
+                try:
+                    import psutil
+                    for proc in psutil.process_iter(['name']):
+                        if app_name.lower() in (proc.info.get('name') or "").lower():
+                            logger.info(f"[RECOVERY] Idempotency check: App '{app_name}' is already running! Avoiding duplicate instance.")
+                            return True
+                except Exception:
+                    pass
+
+        return False
+
+    def calculate_retry_budget(self, node: TaskNode, report: FailureReport) -> int:
+        if not report.recoverable or not report.retryable:
+            return 0
+        if report.error_type in (
+            ErrorClass.APP_NOT_INSTALLED,
+            ErrorClass.APP_NOT_FOUND,
+            ErrorClass.PERMISSION_DENIED,
+            ErrorClass.CAPABILITY_UNSUPPORTED,
+            ErrorClass.AUTHENTICATION_FAILURE,
+            ErrorClass.LOGIC
+        ):
+            return 0
+        if report.error_type in (ErrorClass.FILE_LOCKED, ErrorClass.RESOURCE_BUSY, ErrorClass.TIMEOUT, ErrorClass.NETWORK_FAILURE):
+            return 3
+        if report.error_type in (ErrorClass.WINDOW_FOCUS_FAILED, ErrorClass.FOCUS, ErrorClass.WINDOW_NOT_RESPONSIVE):
+            return 2
+        return min(node.max_retries, 2)
+
+    def get_alternatives(self, node: TaskNode, context: Dict[str, Any]) -> List[Dict[str, Any]]:
+        tool = node.tool
+        params = node.params
+        alts = []
+
+        if tool == "open_vscode":
+            alts.append({
+                "tool": "open_app",
+                "params": {"app": "notepad"},
+                "reason": "Fallback to lightweight editor when VS Code unavailable"
+            })
+            script_path = context.get("current_file") or params.get("path")
+            if script_path:
+                alts.append({
+                    "tool": "run_command",
+                    "params": {"cmd": f"python \"{script_path}\"", "cwd": context.get("current_folder", "")},
+                    "reason": "Execute directly via Python runtime"
+                })
+
+        elif tool in ("open_website", "open_url"):
+            url = params.get("url", params.get("target", ""))
+            alts.append({
+                "tool": "run_command",
+                "params": {"cmd": f"start {url}"},
+                "reason": "Launch URL via default Windows browser shell"
+            })
+            alts.append({
+                "tool": "open_app",
+                "params": {"app": "msedge", "args": url},
+                "reason": "Fallback to Microsoft Edge"
+            })
+
+        elif tool in ("app_input", "type_text", "key_press"):
+            text = params.get("text", "")
+            if text:
+                alts.append({
+                    "tool": "run_command",
+                    "params": {"cmd": f"powershell -Command \"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{text}')\""},
+                    "reason": "PowerShell Windows Forms SendKeys alternative"
+                })
+
+        elif tool in ("write_file", "create_file"):
+            path = params.get("path", "")
+            content = params.get("content", "")
+            if path and content:
+                escaped = content.replace('"', '`"')
+                alts.append({
+                    "tool": "run_command",
+                    "params": {"cmd": f"powershell -Command \"Set-Content -Path '{path}' -Value '{escaped}'\""},
+                    "reason": "PowerShell Set-Content alternative for file write"
+                })
+
+        # Step 6: Cross-reference with Episodic Memory to avoid repeating recently failed tools
+        try:
+            from modules.memory import get_memory_manager
+            mm = get_memory_manager()
+            recent_events = mm.get_recent_episodic_events(limit=10)
+            failed_tools = {e.get("tool") for e in recent_events if not e.get("success")}
+            alts.sort(key=lambda a: 1 if a.get("tool") in failed_tools else 0)
+        except Exception:
+            pass
+
+        return alts
+
+    def _try_replan(self, node: TaskNode, graph: TaskGraph, reason: str) -> Optional[PlanDiff]:
+        if node.tool in ("open_vscode", "open_app"):
+            curr_file = graph.context.get("current_file")
+            replacements = []
+            if curr_file:
+                replacements.append(TaskNode(
+                    task_id=f"run_direct_{uuid.uuid4().hex[:6]}",
+                    description=f"Execute {os.path.basename(curr_file)} via Python directly",
+                    tool="run_command",
+                    params={"cmd": f"python \"{curr_file}\"", "cwd": graph.context.get("current_folder", "")},
+                    dependencies=[],
+                    critical=True,
+                    recovery_strategy=RecoveryStrategy.RETRY,
+                ))
+            diff = graph.replan_downstream(node.task_id, replacements, reason=reason)
+            return diff
+        return None
 
     def handle_failure(self, node: TaskNode, graph: TaskGraph) -> tuple[str, Optional[TaskNode]]:
-        """
-        Diagnoses failure, records error_class, and returns:
-        (strategy, optional_recovery_task_or_replan)
-        """
-        error_class, diagnostic_msg, meta = self._diagnostician.diagnose(node, graph.context)
-        node.error_class = error_class
-        logger.info(f"[RECOVERY] Task {node.task_id} failed with [{error_class}]: {diagnostic_msg}")
+        report = self._diagnostician.diagnose_report(node, graph.context)
+        node.error_class = report.error_type
+        node.error = report.message
+        setattr(node, "failure_report", report)
 
-        # ── Strategy 1: Dependency Recovery (Inject install_package) ──
-        if error_class == ErrorClass.DEPENDENCY:
-            pkg = meta.get("missing_package") or graph.context.get("missing_module")
+        logger.info(f"[RECOVERY] Task {node.task_id} failed with [{report.error_type}]: {report.message} (transient={report.transient}, attempt={node.retry_count+1})")
+
+        # 1. Check Idempotency Reality
+        if not self.is_action_idempotent(node.tool, node.params):
+            if self._check_pre_retry_idempotency(node, graph):
+                logger.info(f"[RECOVERY] Reality check verified {node.task_id} side-effects exist on OS. Bypassing failure.")
+                node.mark_success({"success": True, "idempotent_bypass": True, "message": "State verified on real system."})
+                return ("IDEMPOTENT_SUCCESS", None)
+
+        # 2. Calculate retry budget
+        budget = self.calculate_retry_budget(node, report)
+
+        # 3. Check for Recovery Loop before selecting strategy
+        preliminary_strategy = report.suggested_recovery
+        if self.detect_recovery_loop(node, preliminary_strategy):
+            logger.warning(f"[RECOVERY] Breaking loop for {node.task_id}. Escalating out of repetitive failure.")
+            replan_diff = self._try_replan(node, graph, reason="Loop detected on repeated failure")
+            if replan_diff:
+                self.record_recovery_attempt(node, RecoveryStrategy.REPLAN, report)
+                return RecoveryStrategy.REPLAN, None
+            self.record_recovery_attempt(node, RecoveryStrategy.ASK_USER, report)
+            return RecoveryStrategy.ASK_USER, None
+
+        # ── Level 1: Local State Recovery ──
+        if report.error_type in (ErrorClass.FOCUS, ErrorClass.WINDOW_FOCUS_FAILED, ErrorClass.WINDOW_NOT_FOUND):
+            target_win = node.params.get("window", node.params.get("app", graph.context.get("last_app", "")))
+            if target_win and node.retry_count < budget:
+                refocus_task = TaskNode(
+                    task_id=f"refocus_{uuid.uuid4().hex[:6]}",
+                    description=f"Refocus window: {target_win}",
+                    tool="focus_window",
+                    params={"window": target_win},
+                    dependencies=[],
+                    critical=False,
+                    required_locks=["KEYBOARD_FOCUS"],
+                )
+                self.record_recovery_attempt(node, RecoveryStrategy.REFOCUS, report)
+                return RecoveryStrategy.REFOCUS, refocus_task
+
+        if report.error_type in (ErrorClass.PROCESS_CRASHED, ErrorClass.PROCESS_FAILED):
+            app_name = node.params.get("app", graph.context.get("last_app", ""))
+            if app_name and node.retry_count < budget:
+                self.record_recovery_attempt(node, RecoveryStrategy.RESTART_APP, report)
+                return RecoveryStrategy.RESTART_APP, None
+
+        # ── Level 2: Action Recovery (Alternative Tools) ──
+        if report.error_type in (
+            ErrorClass.KEYBOARD_FAILURE, ErrorClass.CONTROL_FAILURE,
+            ErrorClass.MOUSE_FAILURE, ErrorClass.INPUT, ErrorClass.TOOL_FAILURE
+        ):
+            alts = self.get_alternatives(node, graph.context)
+            if alts and node.retry_count < budget:
+                alt = alts[0]
+                logger.info(f"[RECOVERY] Switching to alternative tool '{alt['tool']}' for task {node.task_id}")
+                node.tool = alt["tool"]
+                node.params = alt["params"]
+                self.record_recovery_attempt(node, RecoveryStrategy.ALTERNATIVE_TOOL, report)
+                return RecoveryStrategy.ALTERNATIVE_TOOL, None
+
+        # ── Level 3: Task Recovery ──
+        if report.error_type == ErrorClass.DEPENDENCY:
+            pkg = report.observed_state.get("missing_package") or graph.context.get("missing_module")
             if pkg:
                 graph.context["missing_module"] = pkg
                 recovery_task = TaskNode(
@@ -625,51 +1346,43 @@ class RecoveryEngine:
                     speak_on_start=f"Boss, {pkg} package missing hai. Install kar rahi hoon...",
                     speak_on_success=f"{pkg} install ho gaya! Dobara run karti hoon.",
                 )
+                self.record_recovery_attempt(node, RecoveryStrategy.INSTALL_DEP, report)
                 return RecoveryStrategy.INSTALL_DEP, recovery_task
 
-        # ── Strategy 2: Focus Recovery (Refocus target window) ──
-        if error_class == ErrorClass.FOCUS:
-            target_win = node.params.get("window", node.params.get("app", graph.context.get("last_app", "")))
-            if target_win and node.retry_count < node.max_retries:
-                refocus_task = TaskNode(
-                    task_id=f"refocus_{uuid.uuid4().hex[:6]}",
-                    description=f"Refocus window: {target_win}",
-                    tool="focus_window",
-                    params={"window": target_win},
-                    dependencies=[],
-                    critical=False,
-                    required_locks=["KEYBOARD_FOCUS"],
-                )
-                return RecoveryStrategy.REFOCUS, refocus_task
-
-        # ── Strategy 3: Wrong Path Recovery ──
-        if error_class in (ErrorClass.WRONG_PATH, ErrorClass.MISSING_FILE):
+        if report.error_type in (ErrorClass.WRONG_PATH, ErrorClass.PATH_INVALID, ErrorClass.MISSING_FILE):
             raw_path = node.params.get("path", "")
             if raw_path and not os.path.isabs(raw_path):
-                # Try Desktop or last_folder fallback
                 desktop = str(Path.home() / "Desktop")
                 resolved = os.path.join(desktop, raw_path.replace("Desktop/", "").replace("Desktop\\", ""))
                 if os.path.exists(resolved):
                     node.params["path"] = resolved
+                    self.record_recovery_attempt(node, RecoveryStrategy.FIX_PATH, report)
                     return RecoveryStrategy.FIX_PATH, None
 
-        # ── Strategy 4: Bounded Retry for Transient Failures ──
-        if error_class in (ErrorClass.TRANSIENT, ErrorClass.TIMEOUT, ErrorClass.PROCESS):
-            if node.retry_count < node.max_retries:
-                return RecoveryStrategy.RETRY, None
+        # ── Level 4: Plan Rebuild (Dynamic Replanning) ──
+        if report.error_type in (ErrorClass.APP_NOT_FOUND, ErrorClass.APP_NOT_INSTALLED, ErrorClass.CAPABILITY_UNSUPPORTED):
+            replan_diff = self._try_replan(node, graph, reason=f"Application or capability unavailable: {report.message}")
+            if replan_diff:
+                self.record_recovery_attempt(node, RecoveryStrategy.REPLAN, report)
+                return RecoveryStrategy.REPLAN, None
 
-        # ── Strategy 5: Safety Blocked / User Confirmation ──
-        if error_class == ErrorClass.PERMISSION:
-            return RecoveryStrategy.ASK_USER, None
+        # ── Transient Failures (Smart Backoff & Retry) ──
+        if report.transient and node.retry_count < budget:
+            self.record_recovery_attempt(node, RecoveryStrategy.WAIT_AND_RETRY, report)
+            return RecoveryStrategy.WAIT_AND_RETRY, None
 
-        # If non-critical, we can skip
+        # Non-critical tasks can be skipped
         if not node.critical:
+            self.record_recovery_attempt(node, RecoveryStrategy.SKIP, report)
             return RecoveryStrategy.SKIP, None
 
-        # Default: If retries left, retry once more; else ask user
-        if node.retry_count < node.max_retries:
+        # Standard bounded retry
+        if node.retry_count < budget:
+            self.record_recovery_attempt(node, RecoveryStrategy.RETRY, report)
             return RecoveryStrategy.RETRY, None
 
+        # ── Level 5: User Confirmation / Escalation ──
+        self.record_recovery_attempt(node, RecoveryStrategy.ASK_USER, report)
         return RecoveryStrategy.ASK_USER, None
 
 
@@ -708,6 +1421,18 @@ class ToolDispatcher:
             # ── 1. Filesystem: Create Folder ──────────────────────
             if tool in ("create_directory", "create_folder"):
                 path = params.get("path", "Desktop/Nova_Project")
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                if p.exists() and p.is_dir():
+                    resolved_path = str(p)
+                    context["current_folder"] = resolved_path
+                    context["last_folder"] = resolved_path
+                    context["last_folder_name"] = p.name
+                    return {
+                        "success": True, "tool": tool, "target": resolved_path,
+                        "message": f"Folder already exists: {p.name}",
+                        "verification": {"passed": True, "type": "DIRECTORY_EXISTS", "observed_state": {"path": resolved_path}}
+                    }
                 res = engine.execute("create_folder", path, params, source="orchestrator")
                 if res.get("success"):
                     resolved_path = res.get("output", {}).get("path") or path
@@ -720,7 +1445,24 @@ class ToolDispatcher:
             elif tool in ("write_file", "create_file"):
                 path = params.get("path", "")
                 content = params.get("content", "")
-                res = engine.execute("write_file", path, {"content": content}, source="orchestrator")
+                try:
+                    res = engine.execute("write_file", path, {"content": content}, source="orchestrator")
+                except PermissionError as pe:
+                    if getattr(pe, "winerror", None) == 32 or "used by another process" in str(pe).lower():
+                        return {
+                            "success": False, "tool": tool, "target": path,
+                            "error": f"FILE_LOCKED: {pe}", "error_code": "FILE_LOCKED",
+                            "message": "File is locked by another process (WinError 32)"
+                        }
+                    return {"success": False, "tool": tool, "target": path, "error": str(pe), "error_code": "PERMISSION_DENIED", "message": str(pe)}
+                except Exception as ex:
+                    if "winerror 32" in str(ex).lower() or "sharing violation" in str(ex).lower() or "used by another process" in str(ex).lower():
+                        return {
+                            "success": False, "tool": tool, "target": path,
+                            "error": f"FILE_LOCKED: {ex}", "error_code": "FILE_LOCKED",
+                            "message": "File is locked by another process (WinError 32)"
+                        }
+                    return {"success": False, "tool": tool, "target": path, "error": str(ex), "message": str(ex)}
                 if res.get("success"):
                     resolved_path = res.get("output", {}).get("path") or path
                     context["current_file"] = resolved_path
@@ -1054,6 +1796,21 @@ class NovaOrchestrator:
         Executes a pre-constructed or resumed TaskGraph.
         """
         self._active_graph = graph
+        # Step 6: Persist task initially as ACTIVE in TaskStore and initialize WorkingMemory
+        try:
+            from modules.nova_resume import get_resume_manager
+            from modules.memory import get_memory_manager
+            rm = get_resume_manager()
+            mm = get_memory_manager()
+            rm.task_store.save_task(graph.task_id, graph.goal, "ACTIVE", graph.to_dict())
+            mm.update_working_context({
+                "current_goal": graph.goal,
+                "current_task_id": graph.task_id,
+                "current_task": graph.goal,
+            }, task_id=graph.task_id)
+        except Exception as te:
+            logger.warning(f"[ORCHESTRATOR] Task persistence warning: {te}")
+
         total = len(graph.nodes)
         yield {
             "type": "event", "event": OrchestratorEvent.PLAN_CREATED,
@@ -1146,6 +1903,29 @@ class NovaOrchestrator:
                     }
                 }
 
+                # Step 6: Propagate runtime context to WorkingMemory
+                try:
+                    from modules.memory import get_memory_manager
+                    mm = get_memory_manager()
+                    w_updates = {
+                        "last_action": node.tool,
+                        "last_result": result,
+                        "last_verification": ver_dict,
+                    }
+                    if graph.context.get("current_application"):
+                        w_updates["current_application"] = graph.context["current_application"]
+                    if graph.context.get("current_window"):
+                        w_updates["current_window"] = graph.context["current_window"]
+                    if graph.context.get("current_folder"):
+                        w_updates["current_folder"] = graph.context["current_folder"]
+                    if graph.context.get("current_file"):
+                        w_updates["current_file"] = graph.context["current_file"]
+                    if graph.context.get("current_url"):
+                        w_updates["current_url"] = graph.context["current_url"]
+                    mm.update_working_context(w_updates, task_id=graph.task_id)
+                except Exception:
+                    pass
+
                 if success:
                     node.mark_success(result)
                     completed += 1
@@ -1173,6 +1953,23 @@ class NovaOrchestrator:
                         result=result
                     )
                     graph.context["failed_tasks"].append(node.task_id)
+
+                    # Step 6: Record failure event in EpisodicMemory
+                    try:
+                        from modules.memory import get_memory_manager
+                        get_memory_manager().record_episodic_event(
+                            event_type="tool_failed",
+                            summary=f"Task '{node.description}' ({node.tool}) failed: {node.error}",
+                            details={"task_id": node.task_id, "tool": node.tool, "error": node.error},
+                            task_id=graph.task_id,
+                            tool=node.tool,
+                            app_id=graph.context.get("current_application"),
+                            success=False,
+                            importance=3
+                        )
+                    except Exception:
+                        pass
+
                     yield {
                         "type": "event", "event": OrchestratorEvent.TASK_FAILED,
                         "task_id": node.task_id, "error": node.error
@@ -1190,11 +1987,77 @@ class NovaOrchestrator:
                         "task_id": node.task_id, "strategy": strategy
                     }
 
-                    if strategy == RecoveryStrategy.RETRY:
+                    if strategy == "IDEMPOTENT_SUCCESS":
+                        node.status = TaskStatus.SUCCESS
+                        completed += 1
+                        graph.context["completed_tasks"].append(node.task_id)
+                        yield {"type": "sentence", "text": f"Boss, '{node.description}' already system par verified hai. Aage badhti hoon."}
+                        continue
+
+                    elif strategy == RecoveryStrategy.RETRY:
                         node.retry_count += 1
                         node.status = TaskStatus.PENDING
                         recovery_cycles += 1
+                        backoff = min(0.15 * (2 ** (node.retry_count - 1)), 1.5)
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.RETRY,
+                            "task_id": node.task_id, "backoff": backoff, "attempt": node.retry_count
+                        }
                         yield {"type": "sentence", "text": f"Boss, '{node.description}' dobara try kar rahi hoon..."}
+                        self._cancel_flag.wait(backoff)
+
+                    elif strategy == RecoveryStrategy.WAIT_AND_RETRY:
+                        node.retry_count += 1
+                        node.status = TaskStatus.PENDING
+                        recovery_cycles += 1
+                        backoff = min(0.3 * (2 ** (node.retry_count - 1)), 2.5)
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.RETRY,
+                            "task_id": node.task_id, "backoff": backoff, "attempt": node.retry_count
+                        }
+                        yield {"type": "sentence", "text": f"Boss, transient delay detect hua hai. Thoda wait karke retry karti hoon..."}
+                        self._cancel_flag.wait(backoff)
+
+                    elif strategy == RecoveryStrategy.ALTERNATIVE_TOOL:
+                        node.retry_count += 1
+                        node.status = TaskStatus.PENDING
+                        recovery_cycles += 1
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.RETRY,
+                            "task_id": node.task_id, "alternative_tool": node.tool, "attempt": node.retry_count
+                        }
+                        yield {"type": "sentence", "text": f"Boss, alternative control method '{node.tool}' use kar rahi hoon."}
+
+                    elif strategy == RecoveryStrategy.RESTART_APP:
+                        node.retry_count += 1
+                        node.status = TaskStatus.PENDING
+                        recovery_cycles += 1
+                        app_name = node.params.get("app", graph.context.get("last_app", ""))
+                        yield {"type": "sentence", "text": f"Boss, application '{app_name}' crash hui thi. Restart karke continue karti hoon."}
+                        try:
+                            self._dispatcher.dispatch(TaskNode(
+                                task_id=f"restart_{uuid.uuid4().hex[:6]}",
+                                description=f"Restart {app_name}",
+                                tool="open_app",
+                                params={"app": app_name}
+                            ), graph.context)
+                        except Exception:
+                            pass
+
+                    elif strategy == RecoveryStrategy.REPLAN:
+                        recovery_cycles += 1
+                        latest_diff = graph.plan_diffs[-1] if graph.plan_diffs else None
+                        diff_dict = latest_diff.to_dict() if latest_diff else {}
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.REPLAN,
+                            "task_id": node.task_id,
+                            "plan_diff": diff_dict
+                        }
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.PLAN_DIFF,
+                            "diff": diff_dict
+                        }
+                        yield {"type": "sentence", "text": "Boss, plan dynamically replan kar diya. Remaining steps continue karti hoon!"}
 
                     elif strategy == RecoveryStrategy.INSTALL_DEP and recovery_task:
                         graph.inject_task_before(node.task_id, recovery_task)
@@ -1223,12 +2086,14 @@ class NovaOrchestrator:
                         yield {"type": "sentence", "text": f"Boss, '{node.description}' skip karke aage badh rahi hoon."}
 
                     elif strategy == RecoveryStrategy.ASK_USER:
-                        node.mark_failed(node.error)
+                        node.mark_failed(node.error or "Action requires user confirmation")
+                        rep = getattr(node, "failure_report", None)
                         yield {
                             "type": "needs_user",
                             "task": node.description,
                             "error": node.error,
                             "task_id": node.task_id,
+                            "failure_report": rep.to_dict() if rep else {},
                         }
                         yield {"type": "sentence", "text": f"Boss, '{node.description}' ke liye aapki confirmation chahiye."}
 
@@ -1270,6 +2135,25 @@ class NovaOrchestrator:
 
         final_text = self._build_final_speak(summary, graph, is_partial=is_partial)
         yield {"type": "sentence", "text": final_text}
+
+        # Step 6: Update persistent task store with final status & record episodic event
+        try:
+            from modules.nova_resume import get_resume_manager
+            from modules.memory import get_memory_manager
+            rm = get_resume_manager()
+            mm = get_memory_manager()
+            rm.task_store.update_status(graph.task_id, status_str)
+            mm.record_episodic_event(
+                event_type="task_completed",
+                summary=f"Goal '{graph.goal}' finished with status {status_str}",
+                details={"summary": summary, "success": goal_success, "status": status_str},
+                task_id=graph.task_id,
+                success=goal_success,
+                importance=4
+            )
+        except Exception:
+            pass
+
         yield {
             "type": "done",
             "summary": summary,
@@ -1282,7 +2166,10 @@ class NovaOrchestrator:
         logger.info(f"[ORCHESTRATOR] Goal finished: {summary} (status={status_str}, success={goal_success})")
 
     def resume_from_checkpoint(self, checkpoint_name: str) -> Generator[Dict[str, Any], None, None]:
-        """Resumes execution of an active or stored graph from the specified checkpoint."""
+        """
+        Resumes execution of an active or stored graph from the specified checkpoint.
+        Cross-references with Reality Engine before executing uncompleted steps.
+        """
         if not self._active_graph:
             yield {"type": "sentence", "text": "Boss, resume karne ke liye koi active task graph nahi mila."}
             return
@@ -1292,6 +2179,26 @@ class NovaOrchestrator:
             yield {"type": "sentence", "text": f"Boss, checkpoint '{checkpoint_name}' nahi mila."}
             return
 
+        # Step 6: Validate checkpoint against actual Windows OS reality!
+        try:
+            from modules.nova_resume import get_resume_manager
+            rm = get_resume_manager()
+            val = rm.validate_checkpoint(cp, reality_check=True)
+            if val.get("is_stale"):
+                yield {
+                    "type": "event",
+                    "event": "STALE_CHECKPOINT",
+                    "checkpoint": checkpoint_name,
+                    "discrepancies": val.get("discrepancies", [])
+                }
+                yield {
+                    "type": "sentence",
+                    "text": f"Boss, checkpoint '{checkpoint_name}' stale ho chuka hai: {', '.join(val.get('discrepancies', []))}."
+                }
+                return
+        except Exception as ve:
+            logger.warning(f"[ORCHESTRATOR] Checkpoint validation error: {ve}")
+
         logger.info(f"[ORCHESTRATOR] Resuming from checkpoint '{checkpoint_name}'")
         completed_ids = set(cp.get("completed_nodes", []))
         for nid, node in self._active_graph.nodes.items():
@@ -1299,8 +2206,8 @@ class NovaOrchestrator:
                 node.status = TaskStatus.SUCCESS
 
         yield {"type": "sentence", "text": f"Boss, checkpoint '{checkpoint_name}' se task resume kar rahi hoon..."}
-        # Continue execution
-        yield from self.execute_goal(self._active_graph.goal)
+        # Continue execution of the existing graph
+        yield from self.execute_graph(self._active_graph)
 
     def _default_success_speak(self, node: TaskNode, result: dict) -> str:
         base = os.path.basename(str(result.get("path") or result.get("target") or ""))

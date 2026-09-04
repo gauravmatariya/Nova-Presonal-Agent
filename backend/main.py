@@ -700,7 +700,46 @@ async def jarvis_startup():
         except Exception as _me:
             logger.warning(f"[NOVA] Proactive Monitor failed to start: {_me}")
 
+    # ── Step 6: Initialize Unified MemoryManager and Task Resume Engine ──
+    try:
+        from modules.memory import get_memory_manager
+        from modules.nova_resume import get_resume_manager
+        mm = get_memory_manager()
+        rm = get_resume_manager()
+        cleanup_stats = mm.cleanup()
+        interrupted = rm.detect_interrupted_tasks_on_startup()
+        logger.info(f"[NOVA] Step 6 Memory ready ({cleanup_stats}), {len(interrupted)} interrupted tasks detected")
+    except Exception as _mme:
+        logger.warning(f"[NOVA] Memory/Resume startup initialization warning: {_mme}")
+
     logger.info("[NOVA] JARVIS v6.0 fully initialized (Steps 1-6)")
+
+
+# ── Step 6: Task Resume & Interrupted Tasks Endpoints ────────────────
+@app.get("/api/tasks/interrupted", tags=["tasks"])
+def get_interrupted_tasks():
+    """Returns all tasks interrupted by crash or restart."""
+    try:
+        from modules.nova_resume import get_resume_manager
+        return {"tasks": get_resume_manager().detect_interrupted_tasks_on_startup(), "success": True}
+    except Exception as e:
+        return {"tasks": [], "error": str(e), "success": False}
+
+
+@app.post("/api/tasks/resume", tags=["tasks"])
+async def resume_interrupted_task(request: Request):
+    """Resumes an interrupted task by taskId after reality validation."""
+    try:
+        from modules.nova_resume import get_resume_manager
+        body = await request.json()
+        task_id = body.get("task_id", "")
+        if not task_id:
+            return {"error": "Missing task_id", "success": False}
+        rm = get_resume_manager()
+        analysis = rm.determine_resume_point(task_id)
+        return {"analysis": analysis, "success": analysis.get("safe_to_resume", False)}
+    except Exception as e:
+        return {"error": str(e), "success": False}
 
 # ── JARVIS: WebSocket endpoint (Module 6 — Real-Time UI Sync) ─────
 if _REALTIME_AVAILABLE:
@@ -1466,14 +1505,26 @@ def chat_endpoint(req: ChatRequest):
 
     mem_block = get_user_memory().build_context_block()
 
-    # ── Step 5: Proactive memory recall — inject facts relevant to this message
+    # ── Step 6: Unified Cognitive Memory & Working Context Injection ─────
+    _memory_mgr_ctx = ""
+    try:
+        from modules.memory import get_memory_manager
+        _memory_mgr_ctx = get_memory_manager().build_llm_context(
+            user_message=req.message,
+            session_id=req.session_id or "default",
+            max_char_budget=1500
+        )
+    except Exception:
+        pass
+
+    # ── Step 5: Proactive memory recall fallback
     _recall_ctx = ""
-    if _MEM_AGENT_AVAILABLE:
+    if not _memory_mgr_ctx and _MEM_AGENT_AVAILABLE:
         try:
             _recall_ctx = get_memory_agent().build_context_for_prompt(req.message)
         except Exception:
             pass
-    full_prompt = system_prompt + "\n" + (_recall_ctx or mem_block) + _ACTION_PROMPT_SUPPLEMENT
+    full_prompt = system_prompt + "\n" + (_memory_mgr_ctx or _recall_ctx or mem_block) + _ACTION_PROMPT_SUPPLEMENT
 
     max_history = BRAIN_CONFIG.get("max_history", 6)
     history = memory.get_context_messages(req.session_id, max_history=max_history)
@@ -1607,7 +1658,17 @@ async def chat_stream_endpoint(req: StreamChatRequest):
     # ── Build system prompt (LEAN — same as /api/chat) ─────────────
     system_prompt = BRAIN_CONFIG.get("system_prompt", "You are NOVA, a warm intelligent AI assistant.")
     mem_block = get_user_memory().build_context_block()
-    full_prompt = system_prompt + "\n" + mem_block + _ACTION_PROMPT_SUPPLEMENT
+    _memory_mgr_ctx = ""
+    try:
+        from modules.memory import get_memory_manager
+        _memory_mgr_ctx = get_memory_manager().build_llm_context(
+            user_message=req.message,
+            session_id=req.session_id or "default",
+            max_char_budget=1500
+        )
+    except Exception:
+        pass
+    full_prompt = system_prompt + "\n" + (_memory_mgr_ctx or mem_block) + _ACTION_PROMPT_SUPPLEMENT
 
     max_history = BRAIN_CONFIG.get("max_history", 6)
     history = memory.get_context_messages(req.session_id, max_history=max_history)
