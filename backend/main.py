@@ -3897,6 +3897,156 @@ def get_os_agent_health():
     return agent.self_test()
 
 
+
+# ═════════════════════════════════════════════════════════════════════
+# PHASE 4 — NOVA MASTER ORCHESTRATOR / MASTER BOSS REST ENDPOINTS
+# ═════════════════════════════════════════════════════════════════════
+
+@app.post("/api/master/goal", tags=["phase4-master-orchestrator"])
+async def master_submit_goal(request: Request):
+    """
+    Submits a high-level user goal to Nova Master Orchestrator.
+    Creates Goal object, parses plan, generates DAG, and executes or returns plan.
+    """
+    try:
+        body = await request.json()
+        user_input = body.get("goal") or body.get("user_input", "")
+        if not user_input.strip():
+            raise HTTPException(status_code=400, detail="Missing required 'goal' parameter")
+        
+        from modules.nova_orchestrator import get_orchestrator
+        orch = get_orchestrator()
+        
+        goal_obj = orch.create_goal(user_input, constraints=body.get("constraints"))
+        plan = orch.create_plan(goal_obj)
+        graph = orch.create_task_graph(plan)
+        
+        execute_now = body.get("execute", True)
+        if execute_now:
+            import asyncio
+            loop = asyncio.get_event_loop()
+            
+            def _run_sync() -> dict:
+                last_done = {}
+                for ev in orch.execute_graph(graph):
+                    if isinstance(ev, dict) and ev.get("type") == "done":
+                        last_done = ev
+                return last_done
+
+            result = await loop.run_in_executor(None, _run_sync)
+            return {
+                "success": result.get("success", False),
+                "goal_id": goal_obj.goal_id,
+                "status": result.get("status", "UNKNOWN"),
+                "summary": result.get("summary", {}),
+                "final_verification": result.get("goal_verification", {}),
+                "evidence": (result.get("goal_verification") or {}).get("evidence", []),
+            }
+        else:
+            return {
+                "success": True,
+                "goal_id": goal_obj.goal_id,
+                "status": "PLAN_READY",
+                "plan": plan.to_dict(),
+                "node_count": len(graph.nodes),
+            }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[MASTER_API] Goal submission error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/master/goal/{goal_id}/status", tags=["phase4-master-orchestrator"])
+def master_get_goal_status(goal_id: str):
+    """Retrieves current execution progress and node states for a goal session."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        orch = get_orchestrator()
+        return orch.get_task_status(goal_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/master/agents", tags=["phase4-master-orchestrator"])
+def master_list_agents():
+    """Lists all registered specialist agents, their capabilities, and current status."""
+    try:
+        from modules.agent_registry import get_agent_registry
+        reg = get_agent_registry()
+        return {
+            "agents": [a.to_dict() for a in reg.list_agents()],
+            "health": reg.get_health_summary(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/master/resources", tags=["phase4-master-orchestrator"])
+def master_get_resources():
+    """Lists active system resource locks and their holding tasks/agents."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        orch = get_orchestrator()
+        return orch.get_resource_state()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/master/world-state", tags=["phase4-master-orchestrator"])
+def master_get_world_state():
+    """Returns verified real-time physical world snapshot."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        orch = get_orchestrator()
+        return orch.get_world_state()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/master/task/{task_id}/pause", tags=["phase4-master-orchestrator"])
+def master_pause_task(task_id: str):
+    """Pauses active task execution in Nova Master."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        ok = get_orchestrator().pause_task(task_id)
+        return {"task_id": task_id, "paused": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/master/task/{task_id}/resume", tags=["phase4-master-orchestrator"])
+def master_resume_task(task_id: str):
+    """Resumes paused task execution in Nova Master."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        ok = get_orchestrator().resume_task(task_id)
+        return {"task_id": task_id, "resumed": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/master/task/{task_id}/cancel", tags=["phase4-master-orchestrator"])
+def master_cancel_task(task_id: str):
+    """Cancels active task execution in Nova Master and releases all held locks."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        ok = get_orchestrator().cancel_task(task_id)
+        return {"task_id": task_id, "cancelled": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/master/shutdown", tags=["phase4-master-orchestrator"])
+def master_shutdown():
+    """Coordinates graceful complete X shutdown across Nova Master and workers."""
+    try:
+        from modules.nova_orchestrator import get_orchestrator
+        return get_orchestrator().shutdown()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 if __name__ == "__main__":
     import uvicorn
     print("\n" + "=" * 60)

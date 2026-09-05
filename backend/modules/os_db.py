@@ -339,6 +339,9 @@ def update_step(
     stdout_summary: str = "",
     stderr_summary: str = "",
     evidence: Optional[Dict] = None,
+    started_at: Optional[str] = None,
+    completed_at: Optional[str] = None,
+    **kwargs: Any,
 ) -> None:
     conn = _get_conn()
     conn.execute("""
@@ -350,7 +353,7 @@ def update_step(
     """, (
         status, exit_code, duration_ms,
         _redact(stdout_summary, 512), _redact(stderr_summary, 256),
-        json.dumps(evidence or {}), _now(),
+        json.dumps(evidence or {}), completed_at or _now(),
         step_id,
     ))
     conn.commit()

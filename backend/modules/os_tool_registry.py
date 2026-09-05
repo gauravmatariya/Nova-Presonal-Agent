@@ -224,7 +224,7 @@ class _FilesystemTool:
                 return self._move_file(params, start)
             elif action == "rename_file":
                 return self._rename_file(params, start)
-            elif action == "create_dir":
+            elif action in ("create_dir", "create_folder", "mkdir"):
                 return self._create_dir(params, start)
             elif action == "list_dir":
                 return self._list_dir(params, start)

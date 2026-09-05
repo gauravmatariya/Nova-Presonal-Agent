@@ -17,6 +17,7 @@ import os
 import re
 import json
 import uuid
+import time
 import logging
 from typing import Optional, List, Dict, Any
 from pathlib import Path
@@ -26,8 +27,13 @@ logger = logging.getLogger("nova.goal_planner")
 
 @dataclass
 class GoalModel:
-    """Structured extraction of user intent and constraints."""
+    """Structured extraction of user intent, constraints, and orchestration metadata."""
     goal: str
+    goal_id: str = field(default_factory=lambda: f"goal_{uuid.uuid4().hex[:8]}")
+    user_input: str = ""
+    normalized_goal: str = ""
+    intent: str = "multi_step"
+    priority: int = 1
     constraints: List[str] = field(default_factory=list)
     requested_outcome: str = ""
     target_application: Optional[str] = None
@@ -39,6 +45,10 @@ class GoalModel:
     expected_result: Optional[str] = None
     verification_requirement: bool = True
     risk_level: str = "LOW"
+    required_capabilities: List[str] = field(default_factory=list)
+    status: str = "RECEIVED"
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

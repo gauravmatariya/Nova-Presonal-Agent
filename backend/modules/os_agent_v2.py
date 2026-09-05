@@ -78,7 +78,7 @@ _LEGAL_TRANSITIONS: Dict[OSTaskState, Set[OSTaskState]] = {
                                         OSTaskState.TIMED_OUT, OSTaskState.FAILED},
     OSTaskState.OBSERVING:             {OSTaskState.VERIFYING, OSTaskState.RECOVERING,
                                         OSTaskState.CANCELLED},
-    OSTaskState.VERIFYING:             {OSTaskState.SUCCEEDED, OSTaskState.RECOVERING,
+    OSTaskState.VERIFYING:             {OSTaskState.SUCCEEDED, OSTaskState.EXECUTING, OSTaskState.RECOVERING,
                                         OSTaskState.FAILED, OSTaskState.CANCELLED},
     OSTaskState.RECOVERING:            {OSTaskState.REPLANNING, OSTaskState.EXECUTING,
                                         OSTaskState.FAILED, OSTaskState.CANCELLED},
@@ -218,6 +218,8 @@ class OSTask:
         Illegal transitions are rejected and logged.
         """
         with self._lock:
+            if new_state == self._state:
+                return True
             allowed = _LEGAL_TRANSITIONS.get(self._state, set())
             if new_state not in allowed:
                 logger.error(
@@ -544,7 +546,7 @@ Produce the JSON execution plan now.
         plan = OSPlan.from_dict(data)
 
         if not plan.steps:
-            return _fallback_plan(goal)
+            return _fallback_plan(goal, context)
 
         logger.info(f"[OS_PLANNER] Plan for task {task_id}: {len(plan.steps)} steps, "
                     f"max_risk={plan.max_risk}")
@@ -552,18 +554,67 @@ Produce the JSON execution plan now.
 
     except json.JSONDecodeError as exc:
         logger.error(f"[OS_PLANNER] JSON parse failed: {exc}")
-        return _fallback_plan(goal)
+        return _fallback_plan(goal, context)
     except Exception as exc:
         logger.error(f"[OS_PLANNER] Plan generation failed: {exc}")
-        return _fallback_plan(goal)
+        return _fallback_plan(goal, context)
 
 
-def _fallback_plan(goal: str) -> OSPlan:
-    """Minimal plan when LLM is unavailable. Uses system diagnostics."""
-    return OSPlan(
-        goal=goal,
-        assumptions=["LLM unavailable; using minimal diagnostic plan"],
-        steps=[
+def _fallback_plan(goal: str, context: Optional[Dict[str, Any]] = None) -> OSPlan:
+    """Deterministic plan when LLM is offline or unavailable. Uses structured context or diagnostics."""
+    context = context or {}
+    tool = str(context.get("tool", "")).lower()
+    path = context.get("path") or context.get("target")
+
+    steps = []
+    if tool in ("create_folder", "create_directory") or ("create" in goal.lower() and ("folder" in goal.lower() or "dir" in goal.lower())):
+        target_path = path or context.get("folder")
+        if not target_path:
+            import re
+            m = re.search(r'(?:folder|dir|directory)\s+([^\s]+)', goal, re.IGNORECASE)
+            if m:
+                target_path = m.group(1).strip("'\"")
+        if target_path:
+            steps.append(
+                OSTaskStep(
+                    description=f"Create folder: {target_path}",
+                    tool="filesystem",
+                    params={"action": "create_dir", "path": str(target_path)},
+                    expected_result="Folder created on disk",
+                    verification=f"path {target_path} exists",
+                    risk="LOW",
+                )
+            )
+    elif tool in ("write_file", "create_file") or ("write" in goal.lower() and "file" in goal.lower()):
+        target_path = path or context.get("file")
+        content = context.get("content", "")
+        if target_path:
+            steps.append(
+                OSTaskStep(
+                    description=f"Write file: {target_path}",
+                    tool="filesystem",
+                    params={"action": "write_file", "path": str(target_path), "content": content},
+                    expected_result="File created on disk",
+                    verification=f"path {target_path} exists",
+                    risk="LOW",
+                )
+            )
+    elif tool in ("cmd", "run_command") or context.get("cmd") or context.get("command"):
+        cmd = context.get("cmd") or context.get("command", "")
+        if cmd:
+            steps.append(
+                OSTaskStep(
+                    description=f"Run command: {cmd}",
+                    tool="cmd",
+                    params={"action": "execute", "command": cmd},
+                    expected_result="Command executed with output",
+                    verification="exit code 0",
+                    risk="LOW",
+                )
+            )
+
+    if not steps:
+        steps.append(
             OSTaskStep(
                 description="Inspect current OS state",
                 tool="system_diagnostics",
@@ -572,7 +623,12 @@ def _fallback_plan(goal: str) -> OSPlan:
                 verification="output contains resource_usage",
                 risk="SAFE",
             )
-        ],
+        )
+
+    return OSPlan(
+        goal=goal,
+        assumptions=["Using deterministic plan based on task context and goal"],
+        steps=steps,
     )
 
 
@@ -1200,7 +1256,7 @@ class OSAgentV2:
                     )
 
             # Transition back to EXECUTING for next step
-            if task.state not in (OSTaskState.BLOCKED, OSTaskState.CANCELLED,
+            if idx < total_steps - 1 and task.state not in (OSTaskState.BLOCKED, OSTaskState.CANCELLED,
                                    OSTaskState.FAILED, OSTaskState.TIMED_OUT):
                 task.transition(OSTaskState.EXECUTING, "Next step")
 

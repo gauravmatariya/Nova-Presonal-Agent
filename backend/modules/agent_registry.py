@@ -1,0 +1,517 @@
+"""
+NOVA Agent Registry & Selection Engine — Phase 4
+═════════════════════════════════════════════════
+Central registry of all specialist worker agents for Nova Master Orchestrator.
+
+Enforces:
+  • Nova Master is the supreme controller. Workers are bounded specialists.
+  • Centralized metadata: capabilities, schemas, DB references, health, workload.
+  • Isolated worker databases (e.g. nova_os_agent.db).
+  • Formal registration of OS System Agent (v2.0).
+  • Stubs & clean extension points for 15 future specialist agents.
+  • Prompt Creator Agent extension boundary.
+  • Dynamic agent selection engine based on capabilities, workload, and risk.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import logging
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+logger = logging.getLogger("nova.agent_registry")
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 1. Enums & Statuses
+# ─────────────────────────────────────────────────────────────────────
+
+class AgentStatus(str, Enum):
+    ONLINE      = "ONLINE"
+    BUSY        = "BUSY"
+    OFFLINE     = "OFFLINE"
+    UNAVAILABLE = "UNAVAILABLE"
+    DEGRADED    = "DEGRADED"
+    FAILED      = "FAILED"
+
+
+class AgentCapability(str, Enum):
+    # Core OS & System
+    SYSTEM_MANAGEMENT    = "SYSTEM_MANAGEMENT"
+    FILE_SYSTEM          = "FILE_SYSTEM"
+    PROCESS_MANAGEMENT   = "PROCESS_MANAGEMENT"
+    NETWORK_DIAGNOSTICS  = "NETWORK_DIAGNOSTICS"
+    PORT_MANAGEMENT      = "PORT_MANAGEMENT"
+    SYSTEM_DIAGNOSTICS   = "SYSTEM_DIAGNOSTICS"
+
+    # Future Specialist Capabilities
+    PROMPT_CREATION      = "PROMPT_CREATION"
+    RESEARCH             = "RESEARCH"
+    DOCUMENT_PROCESSING  = "DOCUMENT_PROCESSING"
+    WEB_BROWSING         = "WEB_BROWSING"
+    CODE_DEVELOPMENT     = "CODE_DEVELOPMENT"
+    DATABASE_OPERATIONS  = "DATABASE_OPERATIONS"
+    DATA_EXCEL_ANALYSIS  = "DATA_EXCEL_ANALYSIS"
+    TESTING_QA           = "TESTING_QA"
+    DEVOPS_DEPLOYMENT    = "DEVOPS_DEPLOYMENT"
+    COMMUNICATIONS       = "COMMUNICATIONS"
+    IMAGE_GENERATION     = "IMAGE_GENERATION"
+    VIDEO_MEDIA          = "VIDEO_MEDIA"
+    FINANCIAL_ANALYSIS   = "FINANCIAL_ANALYSIS"
+    SECURITY_AUDIT       = "SECURITY_AUDIT"
+    TASK_VERIFICATION    = "TASK_VERIFICATION"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 2. Agent Assignment Packet (Nova Master → Worker)
+# ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class AgentAssignmentPacket:
+    """
+    Standardized task contract passed from Nova Master to specialist workers.
+    Contains only relevant context — never dumps entire conversation histories.
+    """
+    task_id: str
+    goal_id: str
+    goal: str
+    subgoal: str
+    context: Dict[str, Any] = field(default_factory=dict)
+    current_state: Dict[str, Any] = field(default_factory=dict)
+    required_resources: List[str] = field(default_factory=list)
+    constraints: List[str] = field(default_factory=list)
+    expected_result: Optional[str] = None
+    verification_requirements: Dict[str, Any] = field(default_factory=dict)
+    risk_level: str = "LOW"
+    timeout: float = 300.0
+    retry_policy: Dict[str, Any] = field(default_factory=lambda: {"max_retries": 2, "backoff": 1.0})
+    dependencies: List[str] = field(default_factory=list)
+    output_format: str = "json"
+    dry_run: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 3. Prompt Creator Agent Extension Boundary
+# ─────────────────────────────────────────────────────────────────────
+
+class PromptCreatorExtensionInterface(ABC):
+    """
+    Service boundary for future Prompt Creator Agent.
+    Transforms raw task packets into specialist-optimized instruction packets.
+    """
+    @abstractmethod
+    def transform_task_packet(self, packet: AgentAssignmentPacket, target_agent: str) -> AgentAssignmentPacket:
+        pass
+
+
+class DefaultPromptCreatorBridge(PromptCreatorExtensionInterface):
+    """Pass-through bridge used when Prompt Creator Agent is not loaded."""
+    def transform_task_packet(self, packet: AgentAssignmentPacket, target_agent: str) -> AgentAssignmentPacket:
+        return packet
+
+
+_prompt_creator_bridge: PromptCreatorExtensionInterface = DefaultPromptCreatorBridge()
+
+
+def set_prompt_creator_bridge(bridge: PromptCreatorExtensionInterface) -> None:
+    global _prompt_creator_bridge
+    _prompt_creator_bridge = bridge
+    logger.info(f"[AGENT_REGISTRY] Prompt Creator bridge updated: {type(bridge).__name__}")
+
+
+def get_prompt_creator_bridge() -> PromptCreatorExtensionInterface:
+    return _prompt_creator_bridge
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 4. Agent Descriptor
+# ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class AgentDescriptor:
+    agent_id: str
+    name: str
+    version: str
+    status: AgentStatus
+    capabilities: Set[AgentCapability]
+    tools: List[str] = field(default_factory=list)
+    database_reference: Optional[str] = None
+    memory_reference: Optional[str] = None
+    risk_classes: Set[str] = field(default_factory=lambda: {"LOW", "MEDIUM"})
+    supported_task_types: List[str] = field(default_factory=list)
+    required_context: List[str] = field(default_factory=list)
+    input_schema: Dict[str, Any] = field(default_factory=dict)
+    output_schema: Dict[str, Any] = field(default_factory=dict)
+    health: Dict[str, Any] = field(default_factory=lambda: {"healthy": True, "latency_ms": 0.0})
+    availability: bool = True
+    current_tasks: int = 0
+    max_concurrency: int = 4
+    adapter: Optional[Callable[[AgentAssignmentPacket], Dict[str, Any]]] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "agent_id":             self.agent_id,
+            "name":                 self.name,
+            "version":              self.version,
+            "status":               self.status.value if isinstance(self.status, AgentStatus) else str(self.status),
+            "capabilities":         [c.value if isinstance(c, AgentCapability) else str(c) for c in self.capabilities],
+            "tools":                self.tools,
+            "database_reference":   self.database_reference,
+            "memory_reference":     self.memory_reference,
+            "risk_classes":         list(self.risk_classes),
+            "supported_task_types": self.supported_task_types,
+            "required_context":     self.required_context,
+            "health":               self.health,
+            "availability":         self.availability,
+            "current_tasks":        self.current_tasks,
+            "max_concurrency":      self.max_concurrency,
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5. OS Agent v2 Adapter
+# ─────────────────────────────────────────────────────────────────────
+
+def _os_agent_v2_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to OSAgentV2.
+    Converts packet to OSTaskContract, executes, and returns structured result.
+    """
+    try:
+        from modules.os_agent_v2 import get_os_agent_v2, OSTaskContract, OSTaskState
+        agent = get_os_agent_v2()
+        contract = OSTaskContract(
+            task_id=packet.task_id,
+            parent_task_id=packet.goal_id,
+            goal=packet.goal,
+            subgoal=packet.subgoal or packet.goal,
+            priority=1,
+            context=packet.context or {},
+            constraints=packet.constraints or [],
+            expected_result=packet.expected_result or "",
+            verification_requirements=(
+                list(packet.verification_requirements.keys())
+                if isinstance(packet.verification_requirements, dict)
+                else (packet.verification_requirements or [])
+            ),
+            timeout=int(packet.timeout or 300),
+            dry_run=packet.dry_run,
+        )
+
+        res = agent.execute_task(contract)
+        success = (res.status == OSTaskState.SUCCEEDED)
+        report = res.to_nova_report()
+        return {
+            "success":             success,
+            "task_id":             res.task_id,
+            "status":              res.status.value if hasattr(res.status, "value") else str(res.status),
+            "progress":            res.progress,
+            "actions_taken":       res.actions_taken,
+            "evidence":            res.evidence,
+            "verification_status": res.verification_status,
+            "error":               res.error,
+            "final_result":        res.final_result,
+            "nova_report":         report,
+            "confidence":          res.confidence,
+        }
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] OS Agent v2 execution failure: {exc}", exc_info=True)
+        return {
+            "success":             False,
+            "task_id":             packet.task_id,
+            "status":              "FAILED",
+            "progress":            0.0,
+            "actions_taken":       [],
+            "evidence":            [],
+            "verification_status": "FAILED",
+            "error":               str(exc),
+            "final_result":        None,
+            "confidence":          0.0,
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 6. Central Agent Registry
+# ─────────────────────────────────────────────────────────────────────
+
+class AgentRegistry:
+    """
+    Thread-safe central registry for all Nova specialist agents.
+    Maintains descriptors, status, and routes assignments.
+    """
+    _instance: Optional[AgentRegistry] = None
+    _lock = threading.RLock()
+
+    def __init__(self):
+        self._agents: Dict[str, AgentDescriptor] = {}
+        self._init_builtins()
+
+    @classmethod
+    def get_instance(cls) -> AgentRegistry:
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = AgentRegistry()
+            return cls._instance
+
+    def _init_builtins(self):
+        """Initializes existing OS Agent and registers future agent stubs."""
+        # 1. OS / System Agent (ACTIVE & ONLINE)
+        self.register_agent(AgentDescriptor(
+            agent_id="os_system_agent",
+            name="Nova OS System Specialist Agent",
+            version="2.0.0",
+            status=AgentStatus.ONLINE,
+            capabilities={
+                AgentCapability.SYSTEM_MANAGEMENT,
+                AgentCapability.FILE_SYSTEM,
+                AgentCapability.PROCESS_MANAGEMENT,
+                AgentCapability.NETWORK_DIAGNOSTICS,
+                AgentCapability.PORT_MANAGEMENT,
+                AgentCapability.SYSTEM_DIAGNOSTICS,
+            },
+            tools=[
+                "filesystem",
+                "process_manager",
+                "port_manager",
+                "network_diagnostics",
+                "system_diagnostics",
+                "project_builder",
+                "powershell",
+                "cmd",
+            ],
+            database_reference="nova_os_agent.db",
+            memory_reference="os_knowledge",
+            risk_classes={"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH", "PRIVILEGED", "DESTRUCTIVE"},
+            supported_task_types=["os_task", "file_task", "system_task", "process_task", "port_task"],
+            availability=True,
+            adapter=_os_agent_v2_adapter,
+            max_concurrency=4,
+        ))
+
+        # 2. Pre-register 15 Future Specialists (Marked UNAVAILABLE)
+        future_agents = [
+            ("prompt_creator_agent", "Prompt Creator Specialist", {AgentCapability.PROMPT_CREATION}),
+            ("research_agent", "Deep Web & Literature Research Agent", {AgentCapability.RESEARCH}),
+            ("file_document_agent", "Document & PDF Analysis Agent", {AgentCapability.DOCUMENT_PROCESSING}),
+            ("web_browsing_agent", "Autonomous Web Navigation Agent", {AgentCapability.WEB_BROWSING}),
+            ("developer_agent", "Full-Stack Software Development Agent", {AgentCapability.CODE_DEVELOPMENT}),
+            ("database_agent", "Relational & Vector Database Agent", {AgentCapability.DATABASE_OPERATIONS}),
+            ("data_excel_agent", "Spreadsheet & Numerical Data Agent", {AgentCapability.DATA_EXCEL_ANALYSIS}),
+            ("testing_qa_agent", "Quality Assurance & Unit Test Agent", {AgentCapability.TESTING_QA}),
+            ("devops_agent", "CI/CD & Infrastructure Deployment Agent", {AgentCapability.DEVOPS_DEPLOYMENT}),
+            ("communications_agent", "External Comms & WhatsApp Agent", {AgentCapability.COMMUNICATIONS}),
+            ("image_agent", "Visual Media & Diffusion Agent", {AgentCapability.IMAGE_GENERATION}),
+            ("video_media_agent", "Video Processing & Streaming Agent", {AgentCapability.VIDEO_MEDIA}),
+            ("finance_agent", "Financial Tracking & Auditing Agent", {AgentCapability.FINANCIAL_ANALYSIS}),
+            ("security_agent", "Penetration Testing & Security Audit Agent", {AgentCapability.SECURITY_AUDIT}),
+            ("task_verification_agent", "Independent Verification & Evidence Agent", {AgentCapability.TASK_VERIFICATION}),
+        ]
+
+        for aid, aname, caps in future_agents:
+            self.register_agent(AgentDescriptor(
+                agent_id=aid,
+                name=aname,
+                version="0.1.0-stub",
+                status=AgentStatus.UNAVAILABLE,
+                capabilities=caps,
+                tools=[],
+                availability=False,
+                adapter=None,
+            ))
+
+    def register_agent(self, descriptor: AgentDescriptor) -> None:
+        with self._lock:
+            self._agents[descriptor.agent_id] = descriptor
+            logger.info(f"[AGENT_REGISTRY] Registered agent '{descriptor.agent_id}' (status={descriptor.status.value})")
+
+    def get_agent(self, agent_id: str) -> Optional[AgentDescriptor]:
+        with self._lock:
+            return self._agents.get(agent_id.lower()) or self._agents.get(agent_id)
+
+    def list_agents(self) -> List[AgentDescriptor]:
+        with self._lock:
+            return list(self._agents.values())
+
+    def list_available_agents(self) -> List[AgentDescriptor]:
+        with self._lock:
+            return [a for a in self._agents.values() if a.availability and a.status == AgentStatus.ONLINE]
+
+    def update_agent_status(self, agent_id: str, status: AgentStatus, health: Optional[Dict] = None) -> bool:
+        with self._lock:
+            agent = self._agents.get(agent_id.lower()) or self._agents.get(agent_id)
+            if not agent:
+                return False
+            agent.status = status
+            agent.availability = (status in (AgentStatus.ONLINE, AgentStatus.BUSY))
+            if health:
+                agent.health.update(health)
+            return True
+
+    def dispatch_to_agent(self, agent_id: str, packet: AgentAssignmentPacket) -> Dict[str, Any]:
+        """
+        Dispatches an assignment packet to a specialist agent through its adapter.
+        Includes Prompt Creator transformation boundary and complete failure containment.
+        """
+        with self._lock:
+            agent = self._agents.get(agent_id.lower()) or self._agents.get(agent_id)
+            if not agent:
+                return {
+                    "success": False,
+                    "task_id": packet.task_id,
+                    "error": f"Agent '{agent_id}' not found in registry.",
+                    "status": "FAILED",
+                }
+            if not agent.availability or agent.status != AgentStatus.ONLINE:
+                return {
+                    "success": False,
+                    "task_id": packet.task_id,
+                    "error": f"Agent '{agent_id}' is currently {agent.status.value} (unavailable).",
+                    "status": "BLOCKED_BY_CAPABILITY",
+                }
+            if not agent.adapter:
+                return {
+                    "success": False,
+                    "task_id": packet.task_id,
+                    "error": f"Agent '{agent_id}' has no execution adapter implemented.",
+                    "status": "UNIMPLEMENTED",
+                }
+
+        # Transform packet via Prompt Creator extension boundary
+        bridge = get_prompt_creator_bridge()
+        transformed_packet = bridge.transform_task_packet(packet, agent_id)
+
+        # Track workload
+        with self._lock:
+            agent.current_tasks += 1
+            if agent.current_tasks >= agent.max_concurrency:
+                agent.status = AgentStatus.BUSY
+
+        try:
+            start_t = time.perf_counter()
+            result = agent.adapter(transformed_packet)
+            elapsed_ms = (time.perf_counter() - start_t) * 1000.0
+            with self._lock:
+                agent.health["latency_ms"] = round(elapsed_ms, 2)
+            return result
+        except Exception as exc:
+            logger.error(f"[AGENT_REGISTRY] Worker '{agent_id}' crashed during task '{packet.task_id}': {exc}", exc_info=True)
+            return {
+                "success": False,
+                "task_id": packet.task_id,
+                "status": "FAILED",
+                "error": f"Worker crashed: {exc}",
+                "actions_taken": [],
+                "evidence": [],
+            }
+        finally:
+            with self._lock:
+                agent.current_tasks = max(0, agent.current_tasks - 1)
+                if agent.status == AgentStatus.BUSY and agent.current_tasks < agent.max_concurrency:
+                    agent.status = AgentStatus.ONLINE
+
+    def get_health_summary(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                aid: {
+                    "status": a.status.value if isinstance(a.status, AgentStatus) else str(a.status),
+                    "version": a.version,
+                    "available": a.availability,
+                    "current_tasks": a.current_tasks,
+                    "health": a.health,
+                }
+                for aid, a in self._agents.items()
+            }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 7. Agent Selection Engine
+# ─────────────────────────────────────────────────────────────────────
+
+class AgentSelectionEngine:
+    """
+    Selects the optimal specialist worker agent for a given task node or capability.
+    Considers capabilities, tools, availability, workload, and risk level.
+    """
+    def __init__(self, registry: Optional[AgentRegistry] = None):
+        self._registry = registry or AgentRegistry.get_instance()
+
+    def select_agent_for_task(
+        self,
+        goal: str,
+        required_capabilities: Optional[List[AgentCapability]] = None,
+        required_tools: Optional[List[str]] = None,
+        risk_level: str = "LOW",
+    ) -> Tuple[Optional[AgentDescriptor], Optional[str]]:
+        """
+        Evaluates task requirements and selects the best matching agent.
+        Returns (descriptor, None) on success, or (None, rejection_reason).
+        """
+        all_agents = self._registry.list_agents()
+        req_caps = set(required_capabilities or [])
+        req_tools = set(required_tools or [])
+
+        # Infer OS requirements from goal if not specified
+        goal_lower = goal.lower()
+        if not req_caps and not req_tools:
+            os_keywords = ["folder", "file", "directory", "process", "port", "disk", "node", "python", "service", "cmd", "powershell", "system"]
+            if any(k in goal_lower for k in os_keywords):
+                req_caps.add(AgentCapability.SYSTEM_MANAGEMENT)
+            elif any(k in goal_lower for k in ["research", "find articles", "study", "paper"]):
+                req_caps.add(AgentCapability.RESEARCH)
+            elif any(k in goal_lower for k in ["code", "develop", "implement function", "refactor"]):
+                req_caps.add(AgentCapability.CODE_DEVELOPMENT)
+
+        candidates: List[Tuple[AgentDescriptor, float]] = []
+
+        for agent in all_agents:
+            score = 0.0
+            # Check capability match
+            matching_caps = agent.capabilities.intersection(req_caps)
+            if req_caps and not matching_caps:
+                continue
+            score += len(matching_caps) * 10.0
+
+            # Check tool match
+            matching_tools = set(agent.tools).intersection(req_tools)
+            score += len(matching_tools) * 5.0
+
+            # Check risk level capability
+            if risk_level not in agent.risk_classes and risk_level != "LOW":
+                continue
+
+            # Check availability
+            if not agent.availability or agent.status != AgentStatus.ONLINE:
+                score -= 100.0  # severely penalized
+
+            # Workload penalty
+            score -= (agent.current_tasks * 2.0)
+
+            candidates.append((agent, score))
+
+        if not candidates:
+            return None, "No registered agent matches the required capabilities or risk profile."
+
+        # Sort candidates descending by score
+        candidates.sort(key=lambda x: x[1], reverse=True)
+        best_agent, best_score = candidates[0]
+
+        if best_score < 0:
+            return None, f"Specialist '{best_agent.name}' is registered but currently {best_agent.status.value}."
+
+        return best_agent, None
+
+
+def get_agent_registry() -> AgentRegistry:
+    return AgentRegistry.get_instance()
+
+
+def get_agent_selection_engine() -> AgentSelectionEngine:
+    return AgentSelectionEngine(get_agent_registry())

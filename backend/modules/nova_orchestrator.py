@@ -24,7 +24,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Optional, Callable, List, Dict, Any, Generator, Set
+from typing import Optional, Callable, List, Dict, Any, Generator, Set, Tuple
 from pathlib import Path
 
 logger = logging.getLogger("nova.orchestrator")
@@ -292,6 +292,7 @@ class ResourceLockManager:
         self._file_locks: Dict[str, threading.Lock] = {}
         self._file_lock_mutex = threading.Lock()
         self._task_held_locks: Dict[str, List[tuple]] = {}
+        self._lock_owners: Dict[str, Dict[str, Any]] = {}
 
     def get_lock(self, name: str) -> threading.Lock:
         if name in self._locks:
@@ -308,14 +309,32 @@ class ResourceLockManager:
                 self._locks[name] = threading.Lock()
             return self._locks[name]
 
-    def acquire_locks(self, task_or_locks, lock_names: Optional[List[str]] = None, blocking: bool = False):
+    def is_locked(self, name: str) -> bool:
+        """Returns True if the specified lock is currently held."""
+        lock = self.get_lock(name)
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+            return False
+        return True
+
+    def get_lock_holders(self) -> Dict[str, Dict[str, Any]]:
+        """Returns a snapshot of active lock ownership."""
+        with self._file_lock_mutex:
+            return dict(self._lock_owners)
+
+    def acquire_locks(self, task_or_locks, lock_names: Optional[List[str]] = None, blocking: bool = False, agent_id: Optional[str] = None, task_id: Optional[str] = None):
         """
         Acquires multiple locks in consistent alphabetical order to prevent deadlock.
         Supports:
           acquire_locks(["KEYBOARD_FOCUS"]) -> returns list of acquired tuples
           acquire_locks("task_1", ["KEYBOARD_FOCUS"]) -> returns True/False
+          acquire_locks(["res_1"], task_id="task_1", agent_id="agent_1") -> returns True/False
         """
-        if isinstance(task_or_locks, str) and lock_names is not None:
+        if task_id and isinstance(task_or_locks, list):
+            names = task_or_locks
+            is_task_scoped = True
+        elif isinstance(task_or_locks, str) and lock_names is not None:
             task_id = task_or_locks
             names = lock_names
             is_task_scoped = True
@@ -337,22 +356,34 @@ class ResourceLockManager:
                 ok = lock.acquire(blocking=blocking)
                 if not ok:
                     # Rollback partially acquired locks
-                    for _, lk in reversed(acquired):
+                    for l_name, lk in reversed(acquired):
                         try:
                             lk.release()
+                            with self._file_lock_mutex:
+                                self._lock_owners.pop(l_name, None)
                         except RuntimeError:
                             pass
                     return False if is_task_scoped else []
                 acquired.append((name, lock))
+                with self._file_lock_mutex:
+                    self._lock_owners[name] = {
+                        "resource": name,
+                        "owner": task_id,
+                        "task_id": task_id,
+                        "agent_id": agent_id or "orchestrator",
+                        "acquired_at": time.time(),
+                    }
 
             if is_task_scoped and task_id:
                 self._task_held_locks[task_id] = acquired
                 return True
             return acquired
         except Exception:
-            for _, lock in reversed(acquired):
+            for l_name, lock in reversed(acquired):
                 try:
                     lock.release()
+                    with self._file_lock_mutex:
+                        self._lock_owners.pop(l_name, None)
                 except RuntimeError:
                     pass
             raise
@@ -365,11 +396,47 @@ class ResourceLockManager:
         else:
             acquired = []
 
-        for _, lock in reversed(acquired):
+        for name, lock in reversed(acquired):
+            try:
+                lock.release()
+                with self._file_lock_mutex:
+                    self._lock_owners.pop(name, None)
+            except RuntimeError:
+                pass
+
+    def release_all_for_task(self, task_id: str) -> None:
+        """Releases all locks held by a specific task."""
+        self.release_locks(task_id)
+
+    def release_all_for_agent(self, agent_id: str) -> None:
+        """Releases all locks held by a specific worker agent."""
+        with self._file_lock_mutex:
+            matching = [res for res, info in self._lock_owners.items() if info.get("agent_id") == agent_id]
+        for name in matching:
+            lock = self.get_lock(name)
             try:
                 lock.release()
             except RuntimeError:
                 pass
+            with self._file_lock_mutex:
+                self._lock_owners.pop(name, None)
+
+    def release_all(self) -> None:
+        """Releases every active lock (used during master shutdown)."""
+        tasks = list(self._task_held_locks.keys())
+        for tid in tasks:
+            self.release_locks(tid)
+        with self._file_lock_mutex:
+            for name in list(self._lock_owners.keys()):
+                lock = self.get_lock(name)
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+            self._lock_owners.clear()
+
+    acquire = acquire_locks
+    release = release_locks
 
 
 
@@ -411,6 +478,15 @@ class TaskNode:
     speak_on_start:    Optional[str]  = None
     speak_on_success:  Optional[str]  = None
     speak_on_fail:     Optional[str]  = None
+    agent_id:          Optional[str]  = None
+    inputs:            Dict[str, Any] = field(default_factory=dict)
+    outputs:           Dict[str, Any] = field(default_factory=dict)
+    expected_state:    Optional[Dict[str, Any]] = None
+    risk:              str            = "LOW"
+    timeout:           float          = 300.0
+    retry_policy:      Dict[str, Any] = field(default_factory=dict)
+    resource_requirements: List[str]  = field(default_factory=list)
+    evidence:          List[Dict[str, Any]] = field(default_factory=list)
     created_at:        float          = field(default_factory=time.time)
     started_at:        Optional[float]= None
     completed_at:      Optional[float]= None
@@ -438,6 +514,8 @@ class TaskNode:
             self.verification = verification
         elif isinstance(result.get("verification"), dict):
             self.verification = result.get("verification")
+        if isinstance(result.get("evidence"), list):
+            self.evidence.extend(result["evidence"])
         self.completed_at = time.time()
 
     def mark_failed(self, error: str, error_class: Optional[str] = None, result: Optional[dict] = None):
@@ -489,6 +567,15 @@ class TaskNode:
             "priority": self.priority,
             "critical": self.critical,
             "requiredLocks": self.required_locks,
+            "agent_id": self.agent_id,
+            "inputs": self.inputs,
+            "outputs": self.outputs,
+            "expected_state": self.expected_state,
+            "risk": self.risk,
+            "timeout": self.timeout,
+            "retry_policy": self.retry_policy,
+            "resource_requirements": self.resource_requirements,
+            "evidence": self.evidence,
             "createdAt": self.created_at,
             "startedAt": self.started_at,
             "completedAt": self.completed_at,
@@ -525,6 +612,15 @@ class TaskNode:
             speak_on_start=data.get("speak_on_start"),
             speak_on_success=data.get("speak_on_success"),
             speak_on_fail=data.get("speak_on_fail"),
+            agent_id=data.get("agent_id", data.get("agent")),
+            inputs=data.get("inputs", {}),
+            outputs=data.get("outputs", {}),
+            expected_state=data.get("expected_state"),
+            risk=data.get("risk", "LOW"),
+            timeout=data.get("timeout", 300.0),
+            retry_policy=data.get("retry_policy", {}),
+            resource_requirements=data.get("resource_requirements", []),
+            evidence=data.get("evidence", []),
             created_at=data.get("createdAt", data.get("created_at", time.time())),
             started_at=data.get("startedAt", data.get("started_at")),
             completed_at=data.get("completedAt", data.get("completed_at")),
@@ -790,7 +886,7 @@ class TaskGraph:
         ready = []
         for tid in self.order:
             node = self.nodes.get(tid)
-            if not node or node.status != TaskStatus.PENDING:
+            if not node or node.status not in (TaskStatus.PENDING, TaskStatus.READY):
                 continue
 
             # ── 1. Evaluate Explicit Node Conditions ──
@@ -860,6 +956,8 @@ class TaskGraph:
         # ── 3. Priority Sorting (Critical/High tasks executed first) ──
         ready.sort(key=lambda n: n.priority, reverse=True)
         return ready
+
+    get_ready_nodes = get_ready_tasks
 
     def detect_deadlock(self) -> Optional[str]:
         """
@@ -2056,6 +2154,68 @@ class ToolDispatcher:
         params = self._resolve_params(dict(node.params), context)
         node.params.update(params)
         logger.info(f"[ORCHESTRATOR] dispatching tool='{tool}' params={params}")
+
+        # ── Specialist Agent Dispatch (Phase 4 Master Orchestrator Architecture) ──
+        target_agent = getattr(node, "agent_id", None)
+        if target_agent and target_agent not in ("action_engine", "none", ""):
+            try:
+                from modules.agent_registry import get_agent_registry, AgentAssignmentPacket
+                reg = get_agent_registry()
+                agent_desc = reg.get_agent(target_agent)
+                if not agent_desc:
+                    return {
+                        "success": False, "tool": tool,
+                        "error": f"Specialist agent '{target_agent}' is not registered.",
+                        "error_code": "AGENT_NOT_FOUND", "status": "FAILED",
+                    }
+                if not agent_desc.availability or agent_desc.status.value != "ONLINE":
+                    return {
+                        "success": False, "tool": tool,
+                        "error": f"Specialist '{agent_desc.name}' is registered but currently {agent_desc.status.value}.",
+                        "error_code": "AGENT_UNAVAILABLE", "status": "BLOCKED_BY_CAPABILITY",
+                    }
+                packet = AgentAssignmentPacket(
+                    task_id=node.task_id,
+                    goal_id=str(context.get("task_id", getattr(node, "goal", "") or node.task_id)),
+                    goal=getattr(node, "goal", "") or node.description or node.task_id,
+                    subgoal=node.description or getattr(node, "goal", "") or node.task_id,
+                    context={**context, **node.params, "target": node.target, "tool": node.tool},
+                    current_state={"target": node.target},
+                    required_resources=node.required_locks,
+                    expected_result=node.expected_result or node.description,
+                    verification_requirements=getattr(node, "verification", {}) or {},
+                    risk_level=getattr(node, "risk", "LOW"),
+                    timeout=getattr(node, "timeout", 300.0),
+                )
+                agent_res = reg.dispatch_to_agent(target_agent, packet)
+                if agent_res.get("evidence"):
+                    if hasattr(node, "evidence"):
+                        ev = agent_res.get("evidence", [])
+                        if isinstance(ev, list):
+                            node.evidence.extend(ev)
+                        elif isinstance(ev, dict):
+                            node.evidence.extend([f"{k}:{v}" for k, v in ev.items()])
+                if agent_res.get("success"):
+                    if node.tool in ("create_folder", "create_directory"):
+                        p = node.params.get("path") or node.target
+                        if p:
+                            context["current_folder"] = str(p)
+                            context["last_folder"] = str(p)
+                    elif node.tool in ("write_file", "create_file"):
+                        p = node.params.get("path") or node.target
+                        if p:
+                            context["current_file"] = str(p)
+                            context["last_file"] = str(p)
+                    elif node.tool in ("run_command", "cmd", "powershell"):
+                        context["last_output"] = str(agent_res.get("final_result") or "")
+                return agent_res
+            except Exception as a_err:
+                logger.error(f"[ORCHESTRATOR] Worker agent '{target_agent}' crashed: {a_err}", exc_info=True)
+                return {
+                    "success": False, "tool": tool,
+                    "error": f"Worker agent '{target_agent}' crashed: {a_err}",
+                    "error_code": "AGENT_CRASH", "status": "FAILED",
+                }
 
         try:
             engine = self._get_engine()
@@ -3468,6 +3628,304 @@ class NovaOrchestrator:
             failed_descs = [n.description for n in graph.nodes.values() if n.status == TaskStatus.FAILED]
             return f"Boss, {s}/{summary['total']} steps ho gaye. Problem: {'; '.join(failed_descs[:2])}."
         return "Boss, task complete nahi ho paya. Dobara try karein?"
+
+    # ═══════════════════════════════════════════════════════════════════
+    # Phase 4 — Master Control API (Part 61 & Foundation)
+    # ═══════════════════════════════════════════════════════════════════
+
+    def create_goal(
+        self,
+        user_input: str,
+        priority: int = 1,
+        constraints: Optional[List[str]] = None,
+        timeout: float = 600.0,
+    ) -> Any:
+        """Constructs an authoritative GoalModel from user input."""
+        from modules.nova_goal_planner import extract_goal_model, GoalModel
+        model = extract_goal_model(user_input)
+        model.user_input = user_input
+        model.priority = priority
+        if constraints:
+            model.constraints.extend(constraints)
+        if not hasattr(self, "_active_goals"):
+            self._active_goals = {}
+        self._active_goals[model.goal_id] = model
+        return model
+
+    def understand_goal(self, goal: Any) -> Any:
+        """Refines and inspects environment context to ground goal intent."""
+        from modules.nova_goal_planner import GoalModel
+        if isinstance(goal, str):
+            if hasattr(self, "_active_goals") and goal in self._active_goals:
+                goal = self._active_goals[goal]
+            else:
+                goal = self.create_goal(goal)
+        if hasattr(goal, "status"):
+            goal.status = "UNDERSTANDING"
+        # Inspect available agents to enrich required capabilities
+        try:
+            from modules.agent_registry import get_agent_registry, AgentCapability
+            reg = get_agent_registry()
+            goal_lower = getattr(goal, "goal", str(goal)).lower()
+            if any(k in goal_lower for k in ["folder", "file", "directory", "process", "port", "disk", "node", "python"]):
+                if hasattr(goal, "required_capabilities") and "SYSTEM_MANAGEMENT" not in goal.required_capabilities:
+                    goal.required_capabilities.append("SYSTEM_MANAGEMENT")
+            if any(k in goal_lower for k in ["research", "study", "paper"]):
+                if hasattr(goal, "required_capabilities") and "RESEARCH" not in goal.required_capabilities:
+                    goal.required_capabilities.append("RESEARCH")
+            if any(k in goal_lower for k in ["code", "develop", "program"]):
+                if hasattr(goal, "required_capabilities") and "CODE_DEVELOPMENT" not in goal.required_capabilities:
+                    goal.required_capabilities.append("CODE_DEVELOPMENT")
+        except Exception:
+            pass
+        return goal
+
+    def create_plan(self, goal: Any) -> TaskGraph:
+        """Decomposes a goal into a dependency-aware TaskGraph."""
+        from modules.nova_goal_planner import NovaGoalPlanner, GoalModel
+        goal_text = goal.goal if hasattr(goal, "goal") else str(goal)
+        planner = NovaGoalPlanner()
+        graph = planner.plan(goal_text)
+        self._register_graph(graph)
+        return graph
+
+    def validate_plan(self, graph: TaskGraph) -> Tuple[bool, List[str]]:
+        """
+        Validates the execution plan before running:
+        checks missing dependencies, circular deadlocks, unavailable agents, and safety risks.
+        """
+        issues: List[str] = []
+        cycle = graph.detect_deadlock()
+        if cycle:
+            issues.append(f"Circular dependency detected involving task '{cycle}'.")
+
+        try:
+            from modules.agent_registry import get_agent_registry
+            reg = get_agent_registry()
+            for node in graph.nodes.values():
+                if node.agent_id and node.agent_id not in ("action_engine", "none", ""):
+                    desc = reg.get_agent(node.agent_id)
+                    if not desc:
+                        issues.append(f"Task '{node.task_id}' assigned to unregistered agent '{node.agent_id}'.")
+                    elif not desc.availability or desc.status.value != "ONLINE":
+                        issues.append(f"Task '{node.task_id}' requires '{desc.name}' which is currently {desc.status.value}.")
+        except Exception as e:
+            logger.debug(f"[ORCHESTRATOR] Plan validation note: {e}")
+
+        # Check for missing prerequisite task IDs
+        all_ids = set(graph.nodes.keys())
+        for node in graph.nodes.values():
+            for dep in node.dependencies:
+                if dep not in all_ids:
+                    issues.append(f"Task '{node.task_id}' depends on non-existent task '{dep}'.")
+
+        return (len(issues) == 0, issues)
+
+    def create_task_graph(self, goal: Any, tasks: Optional[List[Dict[str, Any]]] = None) -> TaskGraph:
+        """Creates a TaskGraph manually or from task dictionaries."""
+        goal_text = goal.goal if hasattr(goal, "goal") else str(goal)
+        graph = TaskGraph(goal_text)
+        if tasks:
+            for t_dict in tasks:
+                node = TaskNode.from_dict(t_dict)
+                graph.add(node)
+        self._register_graph(graph)
+        return graph
+
+    def assign_task(self, node: TaskNode, goal_id: str = "") -> Any:
+        """Creates a structured AgentAssignmentPacket for a worker."""
+        from modules.agent_registry import AgentAssignmentPacket
+        return AgentAssignmentPacket(
+            task_id=node.task_id,
+            goal_id=goal_id or getattr(node, "goal", node.task_id),
+            goal=node.goal,
+            subgoal=node.description,
+            context={"target": node.target, "tool": node.tool},
+            current_state={"status": node.status},
+            required_resources=node.required_locks,
+            expected_result=node.expected_result,
+            verification_requirements=getattr(node, "verification", {}) or {},
+            risk_level=getattr(node, "risk", "LOW"),
+            timeout=getattr(node, "timeout", 300.0),
+        )
+
+    def pause_task(self, task_id: str) -> bool:
+        """Pauses active task execution."""
+        self.pause()
+        return True
+
+    def resume_task(self, task_id: str) -> bool:
+        """Resumes paused task execution."""
+        self.resume_paused()
+        return True
+
+    def cancel_task(self, task_id: str) -> bool:
+        """Cooperatively cancels task execution and releases held locks."""
+        self.cancel()
+        self._lock_manager.release_all_for_task(task_id)
+        return True
+
+    def replan_task(self, node: TaskNode, failure: Optional[FailureReport] = None) -> TaskGraph:
+        """Dynamically revises plan following an unexpected node failure."""
+        graph = self._active_graph or TaskGraph(node.goal)
+        if failure:
+            reason = getattr(failure, "error_details", None) or getattr(failure, "message", "Node failure triggered replanning")
+            diff = self._recovery.requestReplan(node, graph, reason=str(reason))
+            if diff and hasattr(diff, "added_nodes"):
+                for n in diff.added_nodes:
+                    graph.add(n)
+        return graph
+
+    def get_task_status(self, task_id: str) -> Dict[str, Any]:
+        """Returns structured status and progress for a task graph."""
+        graph = self.get_graph(task_id)
+        if graph:
+            res = graph.summary()
+            res["found"] = True
+            res["task_id"] = getattr(graph, "task_id", task_id)
+            return res
+        return {"task_id": task_id, "found": False}
+
+    def get_agent_status(self, agent_id: str) -> Dict[str, Any]:
+        """Queries status and health of a specialist agent from registry."""
+        try:
+            from modules.agent_registry import get_agent_registry
+            reg = get_agent_registry()
+            agent = reg.get_agent(agent_id)
+            if agent:
+                res = agent.to_dict()
+                res["found"] = True
+                return res
+        except Exception:
+            pass
+        return {"agent_id": agent_id, "found": False}
+
+    def get_world_state(self) -> Dict[str, Any]:
+        """Fetches current verified physical world state."""
+        try:
+            from modules.contracts import get_reality_engine
+            return get_reality_engine().take_snapshot().to_dict()
+        except Exception:
+            try:
+                from modules.os_system_snapshot import get_snapshot_engine
+                return get_snapshot_engine().take_snapshot().to_dict()
+            except Exception as e:
+                return {"error": str(e), "timestamp": time.time()}
+
+    def get_resource_state(self) -> Dict[str, Any]:
+        """Returns currently held resource locks across the system."""
+        return {
+            "locks": self._lock_manager.get_lock_holders(),
+            "timestamp": time.time(),
+        }
+
+    def verify_task(self, node: TaskNode) -> Dict[str, Any]:
+        """
+        Dual Verification:
+        Level 1: Subtask evidence validation (reported by specialist).
+        Level 2: Master physical validation (RealityEngine/OSSnapshot check).
+        """
+        # Level 1: Subtask evidence
+        subtask_passed = (node.status == TaskStatus.SUCCESS)
+        subtask_evidence = list(getattr(node, "evidence", []))
+
+        # Level 2: Physical reality check
+        reality_passed = True
+        physical_evidence = []
+        if node.target:
+            try:
+                from modules.contracts import get_reality_engine
+                re = get_reality_engine()
+                # Check path / process / window depending on tool
+                if node.tool in ("create_folder", "create_directory", "write_file", "create_file"):
+                    v = re.verify_directory(node.target) if "folder" in node.tool or "dir" in node.tool else re.verify_file(node.target)
+                    reality_passed = v.get("passed", True) if isinstance(v, dict) else getattr(v, "passed", True)
+                    ev = v.get("evidence", []) if isinstance(v, dict) else getattr(v, "evidence", [])
+                    physical_evidence.extend(ev)
+                elif node.tool in ("launch_app", "open_app"):
+                    v = re.verify_process(node.target)
+                    reality_passed = v.get("passed", True) if isinstance(v, dict) else getattr(v, "passed", True)
+                    ev = v.get("evidence", []) if isinstance(v, dict) else getattr(v, "evidence", [])
+                    physical_evidence.extend(ev)
+            except Exception as e:
+                logger.debug(f"[ORCHESTRATOR] Physical verification note: {e}")
+
+        dual_passed = subtask_passed and reality_passed
+        return {
+            "passed": dual_passed,
+            "subtask_passed": subtask_passed,
+            "reality_passed": reality_passed,
+            "dual_verified": dual_passed,
+            "evidence": subtask_evidence + physical_evidence,
+            "task_id": node.task_id,
+        }
+
+    def finalize_goal(self, goal: Any, graph: TaskGraph) -> Dict[str, Any]:
+        """
+        Final Task Session verification.
+        SUCCEEDED only if all required tasks complete, dependencies complete,
+        verification passes, and no critical unresolved error.
+        """
+        all_success = graph.all_done() and not graph.any_failed_critical()
+        final_v = self._verify_goal(graph)
+        passed = all_success and final_v.get("passed", True)
+
+        status = TaskStatus.SUCCESS if passed else (
+            TaskStatus.PARTIAL_SUCCESS if graph.summary()["success"] > 0 else TaskStatus.FAILED
+        )
+
+        return {
+            "status": status,
+            "passed": passed,
+            "goal": graph.goal,
+            "summary": graph.summary(),
+            "final_verification": final_v,
+            "evidence": final_v.get("evidence", []),
+            "completed_tasks": graph.context.get("completed_tasks", []),
+        }
+
+    def shutdown(self) -> Dict[str, Any]:
+        """
+        Coordinates complete X shutdown for Nova Master:
+        stops new assignments, cancels active graphs, signals workers,
+        releases all resource locks, and verifies clean state.
+        """
+        logger.info("[ORCHESTRATOR] Nova Master complete shutdown initiated.")
+        self.cancel()
+        self._lock_manager.release_all()
+        # Notify registered agents if applicable
+        try:
+            from modules.agent_registry import get_agent_registry, AgentStatus
+            reg = get_agent_registry()
+            for agent in reg.list_agents():
+                reg.update_agent_status(agent.agent_id, AgentStatus.OFFLINE)
+        except Exception:
+            pass
+
+        return {
+            "shutdown": True,
+            "active_graphs_cancelled": len(self._active_graphs),
+            "locks_released": True,
+            "status": "STOPPED",
+        }
+
+    # ── CamelCase Aliases for Part 61 Specification Compliance ──
+    createGoal = create_goal
+    understandGoal = understand_goal
+    createPlan = create_plan
+    validatePlan = validate_plan
+    createTaskGraph = create_task_graph
+    assignTask = assign_task
+    pauseTask = pause_task
+    resumeTask = resume_task
+    cancelTask = cancel_task
+    replanTask = replan_task
+    getTaskStatus = get_task_status
+    getAgentStatus = get_agent_status
+    getWorldState = get_world_state
+    getResourceState = get_resource_state
+    verifyTask = verify_task
+    finalizeGoal = finalize_goal
 
 
 _orchestrator: Optional[NovaOrchestrator] = None
