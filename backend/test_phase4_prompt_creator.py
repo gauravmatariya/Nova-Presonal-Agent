@@ -334,6 +334,7 @@ def test_11_future_web_task_preparation():
     PART 63: Web Agent Task Preparation.
     User: 'YouTube kholo aur Jethalal search karo.'
     Prompt Creator generates Chrome-specific packet with single-tab restriction.
+    Now that web_browsing_agent is ONLINE (Specialist Agent #5), packet is APPROVED.
     """
     agent = PromptCreatorAgent()
     packet = agent.create_task_packet(
@@ -345,20 +346,20 @@ def test_11_future_web_task_preparation():
         target_agent_id="web_browsing_agent",
     )
 
-    # Status: web_browsing_agent is UNAVAILABLE in registry, so unsupported capability gate triggers
-    assert packet.status == PacketStatus.UNSUPPORTED_CAPABILITY.value
+    # Status: web_browsing_agent is now ONLINE, so packet is APPROVED
+    assert packet.status == PacketStatus.APPROVED.value
+    assert "single-tab" in str(packet.execution_instructions).lower()
 
-    # However, if we evaluate the personalizer directly:
-    pers = agent._registry
-    web_plan = agent.create_task_packet(
+    # Verify that an unavailable agent still triggers UNSUPPORTED_CAPABILITY
+    unavail_packet = agent.create_task_packet(
         input_data={
-            "task_id": "web_02",
-            "goal": "YouTube kholo aur Jethalal search karo",
-            "context": {"target_url": "https://www.youtube.com", "query": "Jethalal"},
+            "task_id": "dev_01",
+            "goal": "Build full stack app",
+            "context": {},
         },
-        target_agent_id="os_system_agent",  # Route personalizer test
+        target_agent_id="developer_agent",
     )
-    assert web_plan.status == PacketStatus.APPROVED.value
+    assert unavail_packet.status == PacketStatus.UNSUPPORTED_CAPABILITY.value
 
 
 def test_12_future_multi_agent_packets_and_dependencies():

@@ -532,22 +532,22 @@ class AgentPersonalizer:
             steps = [
                 {
                     "step_id": 1,
-                    "objective": "Ensure Chrome browser is active",
-                    "action": "Connect to active Chrome window or launch browser",
+                    "objective": "Ensure Chrome browser is active with single-tab continuity",
+                    "action": "Connect to active Chrome window or launch browser; retain target tab context",
                     "tool": "browser_manager",
-                    "expected_outcome": "Browser session ready",
+                    "expected_outcome": "Browser session ready and active tab target locked",
                 },
                 {
                     "step_id": 2,
                     "objective": "Navigate to target in current tab",
-                    "action": f"Navigate to '{target_url}' (do not open new tab unless recovery requires it)",
+                    "action": f"Navigate to '{target_url}' (strictly preserve single-tab continuity; do not open new tab)",
                     "tool": "web_navigation",
-                    "expected_outcome": "Target page loaded",
+                    "expected_outcome": "Target page loaded in active tab",
                 },
                 {
                     "step_id": 3,
-                    "objective": "Execute search / DOM interaction",
-                    "action": f"Execute action: {target_query}",
+                    "objective": "Execute search / DOM interaction inside active site",
+                    "action": f"Execute action: {target_query} (use site search box; do not use address bar or open new tabs)",
                     "tool": "dom_interaction",
                     "expected_outcome": "Search results or expected element visible on screen",
                 },
@@ -558,7 +558,7 @@ class AgentPersonalizer:
                 "expected_result": f"Target content for '{target_query}' visible in active DOM",
                 "evidence_required": ["page_url", "screenshot_or_dom_snippet", "tab_title"],
                 "verification_method": "DOM element inspection and URL validation",
-                "completion_criteria": ["Target URL reached", "Content rendered successfully"],
+                "completion_criteria": ["Target URL reached", "Content rendered successfully", "Single-tab continuity preserved"],
             }
 
             failure = {
@@ -566,7 +566,7 @@ class AgentPersonalizer:
                 "recovery_boundaries": {
                     "max_retries": 2,
                     "allowed_actions": ["refresh_page", "scroll_into_view", "re-query_selector"],
-                    "prohibited_actions": ["bypass_security_checks", "store_raw_cookies"],
+                    "prohibited_actions": ["bypass_security_checks", "store_raw_cookies", "open_random_new_tabs", "address_bar_search_when_site_active"],
                 },
                 "stop_conditions": ["captcha_detected", "browser_crash", "unreachable_domain"],
                 "escalation": "Notify Nova Master that web navigation encountered blocking state",
@@ -686,7 +686,70 @@ class AgentPersonalizer:
                 "completion_criteria": ["Sources verified", "Report generated"],
             }
 
-        # ── 5. Generic / Default Specialist ───────────────────────────
+        # ── 5. File & Document Agent ───────────────────────────────────
+        elif "file" in agent_id or "document" in agent_id:
+            target_path = context.get("path", context.get("target_path", ""))
+            operation = context.get("operation", context.get("tool", "auto"))
+
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Resolve canonical path and check safe scope",
+                    "action": f"Resolve target path '{target_path or goal}' and verify boundary permissions",
+                    "tool": "safe_path_resolver",
+                    "expected_outcome": "Path verified safe, canonical, and accessible",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Inspect document format and check 3-way conflict",
+                    "action": "Detect format (magic bytes) and compare BASE vs DISK CURRENT if editing",
+                    "tool": "conflict_engine",
+                    "expected_outcome": "Format detected, pre-modification backup staged, zero conflict",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Execute specialist document/filesystem operation",
+                    "action": f"Execute {operation}: {subgoal or goal}",
+                    "tool": "document_engine",
+                    "expected_outcome": "Operation executed atomically on disk",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Verify artifact physical integrity",
+                    "action": "Re-read and validate output file/artifact integrity, hash, and content",
+                    "tool": "artifact_verifier",
+                    "expected_outcome": "Physical artifact confirmed present, readable, and non-empty",
+                },
+            ]
+
+            verification = {
+                "action": "Physical document and filesystem verification",
+                "expected_result": f"Target document/artifact verified physically present, valid format, non-empty",
+                "evidence_required": ["file_exists", "size_bytes_gt_zero", "format_valid", "sha256_hash"],
+                "verification_method": "Deterministic re-read and structure validation (pypdf/docx/stat)",
+                "completion_criteria": ["Artifact physically verified on disk", "Audit entry recorded in nova_file_document.db"],
+            }
+
+            failure = {
+                "error_classification": ["FILE_NOT_FOUND", "CONFLICT_DETECTED", "INVALID_FORMAT", "PERMISSION_DENIED", "ZIPSLIP_ATTEMPT"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["retry_atomic_write", "restore_backup", "diff_merge", "alternate_output_path"],
+                    "prohibited_actions": ["blind_overwrite_on_conflict", "delete_outside_scope"],
+                },
+                "stop_conditions": ["unresolved_conflict", "protected_system_path", "permission_denied"],
+                "escalation": "Report conflict or file permission error to Nova Master with diff",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["file_path", "format", "size_bytes", "sha256_hash", "verification_status"],
+                "completion_criteria": ["Artifact verified on disk", "Zero data loss"],
+            }
+
+        # ── 6. Generic / Default Specialist ───────────────────────────
         else:
             steps = [
                 {

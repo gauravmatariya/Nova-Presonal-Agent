@@ -304,6 +304,62 @@ def _prompt_creator_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
 
 
 # ─────────────────────────────────────────────────────────────────────
+# 5d. File & Document Agent Adapter
+# ─────────────────────────────────────────────────────────────────────
+
+def _file_document_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to FileDocumentAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.file_document import file_document_adapter
+        return file_document_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] File & Document Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "progress": 0.0,
+            "confidence": 0.0,
+            "final_result": None,
+            "actions_taken": [],
+            "evidence": {},
+            "verification_status": "FAILED",
+            "error": str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5e. Web Browsing Agent Adapter
+# ─────────────────────────────────────────────────────────────────────
+
+def _web_browsing_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to WebBrowsingAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.web_browsing import web_browsing_adapter
+        return web_browsing_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Web Browsing Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "progress": 0.0,
+            "confidence": 0.0,
+            "final_result": None,
+            "actions_taken": [],
+            "evidence": {},
+            "verification_status": "FAILED",
+            "error": str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
 # ─────────────────────────────────────────────────────────────────────
 
@@ -394,10 +450,42 @@ class AgentRegistry:
             max_concurrency = 5,
         ))
 
-        # 2c. Pre-register 13 Future Specialists (Marked UNAVAILABLE)
+        # 2c. Register File & Document Agent (ONLINE — Phase 4 Specialist #4)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "file_document_agent",
+            name        = "Nova File & Document Specialist Agent",
+            version     = "1.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {AgentCapability.DOCUMENT_PROCESSING, AgentCapability.FILE_SYSTEM, AgentCapability.TASK_VERIFICATION},
+            tools       = ["safe_path_resolver", "format_detector", "pdf_engine", "word_engine", "conflict_engine", "archive_manager", "file_organizer"],
+            database_reference = "nova_file_document.db",
+            memory_reference   = "document_knowledge",
+            risk_classes       = {"SAFE", "READ_ONLY", "LOW"},
+            supported_task_types = ["document_task", "file_task", "pdf_task", "archive_task", "organization_task"],
+            availability = True,
+            adapter      = _file_document_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2d. Register Web Browsing Agent (ONLINE — Phase 4 Specialist #5)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "web_browsing_agent",
+            name        = "Nova Web & Browsing Specialist Agent",
+            version     = "1.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {AgentCapability.WEB_BROWSING, AgentCapability.TASK_VERIFICATION},
+            tools       = ["web_navigation", "dom_search", "element_interaction", "scroll_engine", "media_control", "tab_manager"],
+            database_reference = "nova_web_agent.db",
+            memory_reference   = "web_knowledge",
+            risk_classes       = {"SAFE", "READ_ONLY", "LOW"},
+            supported_task_types = ["web_task", "browser_task", "search_task", "navigation_task", "tab_task"],
+            availability = True,
+            adapter      = _web_browsing_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2e. Pre-register 11 Future Specialists (Marked UNAVAILABLE)
         future_agents = [
-            ("file_document_agent", "Document & PDF Analysis Agent", {AgentCapability.DOCUMENT_PROCESSING}),
-            ("web_browsing_agent", "Autonomous Web Navigation Agent", {AgentCapability.WEB_BROWSING}),
             ("developer_agent", "Full-Stack Software Development Agent", {AgentCapability.CODE_DEVELOPMENT}),
             ("database_agent", "Relational & Vector Database Agent", {AgentCapability.DATABASE_OPERATIONS}),
             ("data_excel_agent", "Spreadsheet & Numerical Data Agent", {AgentCapability.DATA_EXCEL_ANALYSIS}),

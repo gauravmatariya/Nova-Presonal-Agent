@@ -2,6 +2,254 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_dc69bfac",
+      "goal": "Resume Test Goal",
+      "status": "ACTIVE",
+      "created_at": 1788615828.8276813,
+      "updated_at": 1788615828.8276813,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CHECKPOINT_1_FOLDER_CREATED",
+          "created_at": 1788615828.8119838
+        }
+      ]
+    },
+    {
+      "task_id": "task_2be066bf",
+      "goal": "Test Long Task Cancellation",
+      "status": "FAILED",
+      "created_at": 1788615828.6436613,
+      "updated_at": 1788615828.7769156,
+      "completed_at": 1788615828.7769156,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ff71ab55",
+      "goal": "Desktop par AutoTestProject folder banao, usko VS Code me kholo, main.py banao, print('Hello Nova') likho, save karo aur run karo",
+      "status": "SUCCESS",
+      "created_at": 1788615826.647445,
+      "updated_at": 1788615828.4948878,
+      "completed_at": 1788615828.4948878,
+      "checkpoints": [
+        {
+          "name": "checkpoint_folder_created",
+          "created_at": 1788615826.9184098
+        },
+        {
+          "name": "checkpoint_project_opened",
+          "created_at": 1788615828.2366905
+        },
+        {
+          "name": "checkpoint_file_written",
+          "created_at": 1788615828.3155212
+        },
+        {
+          "name": "checkpoint_code_run",
+          "created_at": 1788615828.45388
+        }
+      ]
+    },
+    {
+      "task_id": "task_ccbe77a0",
+      "goal": "Deploy personal website",
+      "status": "ACTIVE",
+      "created_at": 1788615805.385793,
+      "updated_at": 1788615805.385793,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "checkpoint_paused",
+          "created_at": 1788615805.374063
+        }
+      ]
+    },
+    {
+      "task_id": "task_0d738f71",
+      "goal": "Test agent crash containment",
+      "status": "FAILED",
+      "created_at": 1788615805.2851207,
+      "updated_at": 1788615805.349227,
+      "completed_at": 1788615805.349227,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_4d5892ac",
+      "goal": "Run independent parallel tasks",
+      "status": "SUCCESS",
+      "created_at": 1788615805.2328055,
+      "updated_at": 1788615805.2634501,
+      "completed_at": 1788615805.2634501,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_75e260bd",
+      "goal": "Check system node or python",
+      "status": "SUCCESS",
+      "created_at": 1788615805.148961,
+      "updated_at": 1788615805.2039154,
+      "completed_at": 1788615805.2039154,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_704dc5fe",
+      "goal": "Create a test folder",
+      "status": "SUCCESS",
+      "created_at": 1788615805.0981147,
+      "updated_at": 1788615805.127219,
+      "completed_at": 1788615805.127219,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_8b3163c0",
+      "goal": "Deploy personal website",
+      "status": "ACTIVE",
+      "created_at": 1788615749.8401446,
+      "updated_at": 1788615749.8401446,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "checkpoint_paused",
+          "created_at": 1788615749.8319566
+        }
+      ]
+    },
+    {
+      "task_id": "task_369b9f9c",
+      "goal": "Test agent crash containment",
+      "status": "FAILED",
+      "created_at": 1788615749.7484488,
+      "updated_at": 1788615749.7967637,
+      "completed_at": 1788615749.7967637,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_986dbd65",
+      "goal": "Run independent parallel tasks",
+      "status": "SUCCESS",
+      "created_at": 1788615749.7028902,
+      "updated_at": 1788615749.7281516,
+      "completed_at": 1788615749.7281516,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_90a26c29",
+      "goal": "Check system node or python",
+      "status": "SUCCESS",
+      "created_at": 1788615749.6094701,
+      "updated_at": 1788615749.6643019,
+      "completed_at": 1788615749.6643019,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_fb1ca827",
+      "goal": "Create a test folder",
+      "status": "SUCCESS",
+      "created_at": 1788615749.3742695,
+      "updated_at": 1788615749.5773122,
+      "completed_at": 1788615749.5773122,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_f433743a",
+      "goal": "Resume Test Goal",
+      "status": "ACTIVE",
+      "created_at": 1788615062.3749862,
+      "updated_at": 1788615062.3749862,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CHECKPOINT_1_FOLDER_CREATED",
+          "created_at": 1788615062.358147
+        }
+      ]
+    },
+    {
+      "task_id": "task_fe46d3a4",
+      "goal": "Test Long Task Cancellation",
+      "status": "FAILED",
+      "created_at": 1788615062.1569788,
+      "updated_at": 1788615062.2973444,
+      "completed_at": 1788615062.2973444,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_d44d9362",
+      "goal": "Desktop par AutoTestProject folder banao, usko VS Code me kholo, main.py banao, print('Hello Nova') likho, save karo aur run karo",
+      "status": "SUCCESS",
+      "created_at": 1788615059.4626465,
+      "updated_at": 1788615062.01099,
+      "completed_at": 1788615062.01099,
+      "checkpoints": [
+        {
+          "name": "checkpoint_folder_created",
+          "created_at": 1788615059.7908504
+        },
+        {
+          "name": "checkpoint_project_opened",
+          "created_at": 1788615061.664022
+        },
+        {
+          "name": "checkpoint_file_written",
+          "created_at": 1788615061.7333627
+        },
+        {
+          "name": "checkpoint_code_run",
+          "created_at": 1788615061.8874695
+        }
+      ]
+    },
+    {
+      "task_id": "task_e241d701",
+      "goal": "Deploy personal website",
+      "status": "ACTIVE",
+      "created_at": 1788614993.3075733,
+      "updated_at": 1788614993.3075733,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "checkpoint_paused",
+          "created_at": 1788614993.2954862
+        }
+      ]
+    },
+    {
+      "task_id": "task_57bac7ba",
+      "goal": "Test agent crash containment",
+      "status": "FAILED",
+      "created_at": 1788614993.2053316,
+      "updated_at": 1788614993.2701163,
+      "completed_at": 1788614993.2701163,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_504d9ab0",
+      "goal": "Run independent parallel tasks",
+      "status": "SUCCESS",
+      "created_at": 1788614993.1568854,
+      "updated_at": 1788614993.1839783,
+      "completed_at": 1788614993.1839783,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_3401390e",
+      "goal": "Check system node or python",
+      "status": "SUCCESS",
+      "created_at": 1788614993.070736,
+      "updated_at": 1788614993.1298358,
+      "completed_at": 1788614993.1298358,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_62635dad",
+      "goal": "Create a test folder",
+      "status": "SUCCESS",
+      "created_at": 1788614992.7756617,
+      "updated_at": 1788614993.0459256,
+      "completed_at": 1788614993.0459256,
+      "checkpoints": []
+    },
+    {
       "task_id": "task_b37add40",
       "goal": "Deploy personal website",
       "status": "ACTIVE",
@@ -329,200 +577,6 @@
       "created_at": 1788604274.342253,
       "updated_at": 1788604274.3775697,
       "completed_at": 1788604274.3775697,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_48118a28",
-      "goal": "Check system node or python",
-      "status": "SUCCESS",
-      "created_at": 1788604274.2514021,
-      "updated_at": 1788604274.3168702,
-      "completed_at": 1788604274.3168702,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_7e4aeaed",
-      "goal": "Create a test folder",
-      "status": "SUCCESS",
-      "created_at": 1788604270.7213438,
-      "updated_at": 1788604274.221524,
-      "completed_at": 1788604274.221524,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_48a948a2",
-      "goal": "Run independent parallel tasks",
-      "status": "SUCCESS",
-      "created_at": 1788604262.5257833,
-      "updated_at": 1788604266.2407181,
-      "completed_at": 1788604266.2407181,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_14436bfb",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788604240.486847,
-      "updated_at": 1788604240.5008047,
-      "completed_at": 1788604240.5008047,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_a32eeab4",
-      "goal": "Par",
-      "status": "SUCCESS",
-      "created_at": 1788604221.6489422,
-      "updated_at": 1788604225.4407766,
-      "completed_at": 1788604225.4407766,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_cf1ae71d",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788604216.4367468,
-      "updated_at": 1788604216.4647467,
-      "completed_at": 1788604216.4647467,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_4e747b0b",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788604211.5390615,
-      "updated_at": 1788604211.5673907,
-      "completed_at": 1788604211.5673907,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_ea6157d5",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788604195.4166372,
-      "updated_at": 1788604195.4378176,
-      "completed_at": 1788604195.4378176,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_44f99bcb",
-      "goal": "Parallel",
-      "status": "SUCCESS",
-      "created_at": 1788604181.523412,
-      "updated_at": 1788604185.4984388,
-      "completed_at": 1788604185.4984388,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_413a5e99",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788604177.0145142,
-      "updated_at": 1788604177.0362196,
-      "completed_at": 1788604177.0362196,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_6afed2ba",
-      "goal": "Create a test folder",
-      "status": "SUCCESS",
-      "created_at": 1788604169.273146,
-      "updated_at": 1788604172.9534633,
-      "completed_at": 1788604172.9534633,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_7f0f47fa",
-      "goal": "Deploy personal website",
-      "status": "ACTIVE",
-      "created_at": 1788604163.5030787,
-      "updated_at": 1788604163.5030787,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_paused",
-          "created_at": 1788604163.4788194
-        }
-      ]
-    },
-    {
-      "task_id": "task_4e760022",
-      "goal": "Test agent crash containment",
-      "status": "FAILED",
-      "created_at": 1788604063.2907333,
-      "updated_at": 1788604063.3485932,
-      "completed_at": 1788604063.3485932,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_18bee7cf",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788604063.2542481,
-      "updated_at": 1788604063.264173,
-      "completed_at": 1788604063.264173,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_1c80c206",
-      "goal": "Check system node or python",
-      "status": "SUCCESS",
-      "created_at": 1788604061.5232344,
-      "updated_at": 1788604063.2126248,
-      "completed_at": 1788604063.2126248,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_208a3159",
-      "goal": "Create a test folder",
-      "status": "FAILED",
-      "created_at": 1788604038.7014732,
-      "updated_at": 1788604061.4205978,
-      "completed_at": 1788604061.4205978,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_415bbb5f",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788603994.7866106,
-      "updated_at": 1788603994.7992418,
-      "completed_at": 1788603994.7992418,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_a0969167",
-      "goal": "Create a test folder",
-      "status": "FAILED",
-      "created_at": 1788603989.4967272,
-      "updated_at": 1788603994.6761436,
-      "completed_at": 1788603994.6761436,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_b9f68d86",
-      "goal": "Parallel",
-      "status": "SUCCESS",
-      "created_at": 1788603984.3377779,
-      "updated_at": 1788603984.5105822,
-      "completed_at": 1788603984.5105822,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_3090bea3",
-      "goal": "Run independent parallel tasks",
-      "status": "FAILED",
-      "created_at": 1788603980.78188,
-      "updated_at": 1788603980.8027952,
-      "completed_at": 1788603980.8027952,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_0a22c19d",
-      "goal": "Test agent crash containment",
-      "status": "FAILED",
-      "created_at": 1788603923.4709702,
-      "updated_at": 1788603923.5248132,
-      "completed_at": 1788603923.5248132,
       "checkpoints": []
     }
   ]

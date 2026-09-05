@@ -19,12 +19,12 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":5173" ^| findstr "LISTENING
 echo [2/3] Starting NOVA Backend (Port 8000)...
 start "NOVA Backend Server" cmd /k "cd /d "%BACKEND_DIR%" && (if exist venv\Scripts\python.exe (venv\Scripts\python.exe main.py) else (python main.py))"
 
-timeout /t 2 /nobreak >nul
+ping 127.0.0.1 -n 3 >nul
 
 echo [3/3] Starting NOVA Frontend (Port 5173)...
 start "NOVA Frontend UI" cmd /k "cd /d "%FRONTEND_DIR%" && npm run dev"
 
-timeout /t 3 /nobreak >nul
+ping 127.0.0.1 -n 4 >nul
 
 echo.
 echo ===================================================
