@@ -567,7 +567,7 @@ def _fallback_plan(goal: str, context: Optional[Dict[str, Any]] = None) -> OSPla
     path = context.get("path") or context.get("target")
 
     steps = []
-    if tool in ("create_folder", "create_directory") or ("create" in goal.lower() and ("folder" in goal.lower() or "dir" in goal.lower())):
+    if tool in ("create_folder", "create_directory") or (not tool and "create" in goal.lower() and ("folder" in goal.lower() or "directory" in goal.lower())):
         target_path = path or context.get("folder")
         if not target_path:
             import re

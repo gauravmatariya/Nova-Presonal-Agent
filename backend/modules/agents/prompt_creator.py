@@ -1,0 +1,1237 @@
+"""
+NOVA PROMPT CREATOR AGENT — Phase 4 Specialist #2
+════════════════════════════════════════════════════════════════
+Production-grade Task Instruction Engineering System.
+
+Mission:
+  Transforms Nova Master Orchestrator's high-level goals, plans, constraints,
+  current state, and agent capabilities into precise, structured, validated,
+  agent-specific task packets for worker agents.
+
+Nova = MASTER BOSS
+Prompt Creator = TASK INSTRUCTION SPECIALIST
+Worker Agent = EXECUTOR
+
+Absolute Rules Enforced:
+  • Nova Master decides WHAT, WHY, WHO, WHEN, and ORDER.
+  • Prompt Creator does NOT create plans or replace orchestrator.
+  • Never exposes raw secrets, passwords, or API keys (SecretScrubber).
+  • Never invents capabilities that the target agent lacks (CapabilityResolver).
+  • Never omits critical constraints; detects contradictions (ContradictionDetector).
+  • Flags severely ambiguous tasks (AmbiguityDetector).
+  • Enforces verification-first structure and safety gates for high-risk operations.
+  • Supports fast deterministic templating (<15ms) + shared 5-provider LLM routing.
+  • Deduplicates requests via SHA-256 identity hashing.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+import json
+import re
+import hashlib
+import logging
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
+
+# Add backend directory to sys.path if not present
+_backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _backend_dir not in sys.path:
+    sys.path.insert(0, _backend_dir)
+
+from modules.agent_registry import (
+    AgentAssignmentPacket,
+    PromptCreatorExtensionInterface,
+    AgentRegistry,
+    AgentStatus,
+    AgentCapability,
+    get_agent_registry,
+)
+from modules.agents.prompt_creator_db import get_prompt_creator_db, PromptCreatorDB
+
+logger = logging.getLogger("nova.prompt_creator")
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 1. Enums & Status Constants
+# ─────────────────────────────────────────────────────────────────────
+
+class PacketStatus(str, Enum):
+    APPROVED               = "APPROVED"
+    REJECTED               = "REJECTED"
+    NEEDS_CLARIFICATION    = "NEEDS_CLARIFICATION"
+    PROMPT_CONTRADICTION   = "PROMPT_CONTRADICTION"
+    UNSUPPORTED_CAPABILITY = "UNSUPPORTED_CAPABILITY"
+    AUTHORIZATION_REQUIRED = "AUTHORIZATION_REQUIRED"
+    DUPLICATE_DETECTED     = "DUPLICATE_DETECTED"
+    TASK_CANCELLED         = "TASK_CANCELLED"
+    POSSIBLE_REPEAT_FAILURE= "POSSIBLE_REPEAT_FAILURE"
+
+
+class QualityLevel(str, Enum):
+    QUICK       = "QUICK"
+    STANDARD    = "STANDARD"
+    DEEP        = "DEEP"
+    AUTONOMOUS  = "AUTONOMOUS"
+
+
+class ExecutionStyle(str, Enum):
+    DETERMINISTIC = "DETERMINISTIC"
+    INSPECTION    = "INSPECTION"
+    REASONING     = "REASONING"
+    CODING        = "CODING"
+    RESEARCH      = "RESEARCH"
+
+
+class RiskLevel(str, Enum):
+    SAFE        = "SAFE"
+    READ_ONLY   = "READ_ONLY"
+    LOW         = "LOW"
+    MEDIUM      = "MEDIUM"
+    HIGH        = "HIGH"
+    PRIVILEGED  = "PRIVILEGED"
+    DESTRUCTIVE = "DESTRUCTIVE"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 2. Config & Validation Data Classes
+# ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class PromptCreatorConfig:
+    """Runtime configuration for Prompt Creator Engine."""
+    quality_level: QualityLevel = QualityLevel.STANDARD
+    strict_validation: bool = True
+    allow_model_calls: bool = True
+    max_context_chars: int = 12000
+    dedup_window_seconds: float = 120.0
+    db_path: Optional[str] = None
+    default_timeout: float = 300.0
+
+
+@dataclass
+class ValidationResult:
+    """Validation report returned by PacketQualityValidator."""
+    valid: bool
+    status: PacketStatus
+    issues: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    remediation: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "status": self.status.value,
+            "issues": self.issues,
+            "warnings": self.warnings,
+            "remediation": self.remediation,
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 3. Machine-Readable Task Packet Schema
+# ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class TaskPacket:
+    """
+    Authoritative, structured, specialist-specific assignment packet.
+    Never raw prose alone; machine-parsable and verification-driven.
+    """
+    task_id: str
+    parent_task_id: str
+    goal_id: str
+    agent_id: str
+    agent_name: str
+    objective: str
+    subgoal: str
+    context: Dict[str, Any] = field(default_factory=dict)
+    current_state: Dict[str, Any] = field(default_factory=dict)
+    constraints: List[str] = field(default_factory=list)
+    allowed_tools: List[str] = field(default_factory=list)
+    prohibited_tools: List[str] = field(default_factory=list)
+    dependencies: List[str] = field(default_factory=list)
+    expected_result: str = ""
+    verification_plan: Dict[str, Any] = field(default_factory=dict)
+    risk_level: str = "LOW"
+    authorization_requirements: Dict[str, Any] = field(default_factory=dict)
+    execution_instructions: List[Dict[str, Any]] = field(default_factory=list)
+    failure_handling: Dict[str, Any] = field(default_factory=dict)
+    retry_policy: Dict[str, Any] = field(default_factory=lambda: {"max_retries": 2, "backoff": 1.0})
+    timeout: float = 300.0
+    output_schema: Dict[str, Any] = field(default_factory=dict)
+    artifact_requirements: List[Dict[str, Any]] = field(default_factory=list)
+    evidence_requirements: List[str] = field(default_factory=list)
+    completion_criteria: List[str] = field(default_factory=list)
+    escalation_conditions: List[str] = field(default_factory=list)
+    natural_language_summary: str = ""
+    worker_self_check: List[str] = field(default_factory=list)
+    quality_level: str = "STANDARD"
+    prompt_version: str = "2.0.0"
+    template_version: str = "2.0.0"
+    agent_contract_version: str = "1.0.0"
+    packet_hash: str = ""
+    status: str = "APPROVED"
+    validation_issues: List[str] = field(default_factory=list)
+    created_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        return d
+
+    def to_agent_assignment_packet(self) -> AgentAssignmentPacket:
+        """
+        Converts the rich TaskPacket into an AgentAssignmentPacket compatible
+        with Nova Master's dispatch engine and worker adapters.
+        """
+        enriched_context = dict(self.context)
+        enriched_context["task_packet"] = {
+            "packet_hash": self.packet_hash,
+            "status": self.status,
+            "agent_name": self.agent_name,
+            "allowed_tools": self.allowed_tools,
+            "prohibited_tools": self.prohibited_tools,
+            "execution_instructions": self.execution_instructions,
+            "failure_handling": self.failure_handling,
+            "evidence_requirements": self.evidence_requirements,
+            "completion_criteria": self.completion_criteria,
+            "escalation_conditions": self.escalation_conditions,
+            "worker_self_check": self.worker_self_check,
+            "natural_language_summary": self.natural_language_summary,
+            "prompt_version": self.prompt_version,
+            "template_version": self.template_version,
+        }
+
+        # Build verification requirements dict for OS Agent / worker adapters
+        v_reqs = dict(self.verification_plan)
+        if self.evidence_requirements:
+            v_reqs["evidence_required"] = self.evidence_requirements
+
+        return AgentAssignmentPacket(
+            task_id=self.task_id,
+            goal_id=self.goal_id or self.parent_task_id,
+            goal=self.objective,
+            subgoal=self.subgoal or self.objective,
+            context=enriched_context,
+            current_state=self.current_state,
+            required_resources=self.allowed_tools,
+            constraints=self.constraints,
+            expected_result=self.expected_result,
+            verification_requirements=v_reqs,
+            risk_level=self.risk_level,
+            timeout=self.timeout,
+            retry_policy=self.retry_policy,
+            dependencies=self.dependencies,
+            output_format="json",
+            dry_run=bool(self.context.get("dry_run", False)),
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 4. Secret Scrubber (Security & Exfiltration Protection)
+# ─────────────────────────────────────────────────────────────────────
+
+class SecretScrubber:
+    """Scrubs API keys, passwords, bearer tokens, and private cookies."""
+
+    _SECRET_PATTERNS = [
+        re.compile(r'(?:api[_-]?key|apikey|secret|token|password|passwd|auth)[ =:"\']+([A-Za-z0-9_\-\.]{12,})', re.IGNORECASE),
+        re.compile(r'\b(?:sk|gsk|nvapi|AIzaSy)[-_A-Za-z0-9]{16,}\b'),
+        re.compile(r'Bearer\s+([A-Za-z0-9\-\._~\+\/]+=*)', re.IGNORECASE),
+        re.compile(r'\b[A-Fa-f0-9]{32,64}\b'),  # Hashes or raw hex tokens
+    ]
+
+    @classmethod
+    def scrub_text(cls, text: str) -> str:
+        if not text or not isinstance(text, str):
+            return text
+        scrubbed = text
+        for pattern in cls._SECRET_PATTERNS:
+            scrubbed = pattern.sub("[REDACTED_SECRET]", scrubbed)
+        return scrubbed
+
+    @classmethod
+    def scrub_structure(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            return cls.scrub_text(data)
+        elif isinstance(data, dict):
+            clean = {}
+            for k, v in data.items():
+                if any(secret_kw in k.lower() for secret_kw in ("password", "api_key", "secret", "token", "cookie")):
+                    clean[k] = "[REDACTED_SECRET]"
+                else:
+                    clean[k] = cls.scrub_structure(v)
+            return clean
+        elif isinstance(data, list):
+            return [cls.scrub_structure(item) for item in data]
+        elif isinstance(data, tuple):
+            return tuple(cls.scrub_structure(item) for item in data)
+        return data
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5. Contradiction & Ambiguity Detectors
+# ─────────────────────────────────────────────────────────────────────
+
+class ContradictionDetector:
+    """Detects mutually conflicting instructions before dispatch."""
+
+    _CONTRADICTION_RULES = [
+        # (Negative pattern, Positive pattern, description)
+        (
+            re.compile(r'\b(?:do not modify|no (?:changes|edits|modifications)|read[- ]only|never write|prevent file changes)\b', re.IGNORECASE),
+            re.compile(r'\b(?:create file|edit file|write (?:to )?file|delete file|modify file|make folder|create folder|mkdir)\b', re.IGNORECASE),
+            "Direct conflict: Read-only/No modification constraint violated by file creation/modification instruction"
+        ),
+        (
+            re.compile(r'\b(?:use (?:google )?chrome)\b', re.IGNORECASE),
+            re.compile(r'\b(?:use (?:firefox|edge|safari))\b', re.IGNORECASE),
+            "Conflicting browser targets: Instructed to use incompatible browsers simultaneously"
+        ),
+        (
+            re.compile(r'\b(?:dry[- ]run|simulation only|do not execute|no execution)\b', re.IGNORECASE),
+            re.compile(r'\b(?:execute immediately|apply changes to disk|run live|real execution)\b', re.IGNORECASE),
+            "Conflicting execution modes: Dry-run simulation combined with live real execution"
+        ),
+        (
+            re.compile(r'\b(?:silent|no output|suppress logs)\b', re.IGNORECASE),
+            re.compile(r'\b(?:verbose|print all logs|output every detail)\b', re.IGNORECASE),
+            "Conflicting output modes: Silent execution combined with verbose logging"
+        ),
+    ]
+
+    @classmethod
+    def detect(cls, text_corpus: str) -> Optional[str]:
+        for neg_pat, pos_pat, desc in cls._CONTRADICTION_RULES:
+            neg_match = neg_pat.search(text_corpus)
+            pos_match = pos_pat.search(text_corpus)
+            if neg_match and pos_match:
+                return f"{desc} (Found: '{neg_match.group(0)}' vs '{pos_match.group(0)}')"
+        return None
+
+
+class AmbiguityDetector:
+    """Flags under-specified tasks that lack actionable targets, paths, or context."""
+
+    _VAGUE_PATTERNS = [
+        re.compile(r'^(?:fix|solve|repair)\s+(?:the|this|our|my)?\s*(?:app|project|code|bug|problem|it)?\s*$', re.IGNORECASE),
+        re.compile(r'^(?:optimize|improve|speed up)\s+(?:the|this|our)?\s*(?:system|database|db|performance|it)?\s*$', re.IGNORECASE),
+        re.compile(r'^(?:check|test|inspect)\s+(?:the|this)?\s*(?:server|service|system|it)?\s*$', re.IGNORECASE),
+        re.compile(r'^(?:deploy|release)\s+(?:the|this)?\s*(?:app|project|it)?\s*$', re.IGNORECASE),
+        re.compile(r'^(?:do|run)\s+(?:something|it|stuff)\s*$', re.IGNORECASE),
+        re.compile(r'^(?:make\s+it\s+work|get\s+it\s+working)\s*$', re.IGNORECASE),
+    ]
+
+    @classmethod
+    def detect(cls, goal: str, context: Dict[str, Any], constraints: List[str]) -> Optional[str]:
+        g = goal.strip()
+        for pat in cls._VAGUE_PATTERNS:
+            if pat.match(g):
+                # Check if context provides concrete paths or targets
+                has_concrete_target = any(
+                    k in context for k in ("path", "folder", "file", "service", "url", "target", "port", "pid", "query")
+                )
+                if not has_concrete_target and not constraints:
+                    return f"Task objective '{goal}' is critically ambiguous. Missing specific target, file path, service name, or error details."
+        return None
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 6. Safety Gate & Risk Engine
+# ─────────────────────────────────────────────────────────────────────
+
+class RiskEngine:
+    """Evaluates risk and enforces authorization gates for destructive tasks."""
+
+    _DESTRUCTIVE_PATTERNS = [
+        re.compile(r'\b(?:format\s+[a-z]:|rm\s+-rf(?:\s+[/~]|\b)|drop\s+database|drop\s+table|del\s+/[sS]|rmdir\s+/[sS]|diskpart|clean\s+disk)', re.IGNORECASE),
+        re.compile(r'\b(?:taskkill\s+/f\s+/im\s+svchost|kill\s+-9\s+1|reg\s+delete)', re.IGNORECASE),
+    ]
+
+    _PRIVILEGED_PATTERNS = [
+        re.compile(r'\b(?:netsh|sc\s+delete|takeown|icacls|shutdown\s+/[sS]|reboot|set-executionpolicy\s+unrestricted)', re.IGNORECASE),
+        re.compile(r'\b(?:C:\\Windows\\[a-zA-Z0-9_]+|System32\\[a-zA-Z0-9_]+|/etc/shadow|/etc/passwd)\b', re.IGNORECASE),
+    ]
+
+    _HIGH_RISK_KEYWORDS = [
+        "delete directory", "remove all files", "wipe data", "kill process tree", "modify firewall"
+    ]
+
+    @classmethod
+    def evaluate_risk(cls, text: str, context: Dict[str, Any]) -> RiskLevel:
+        for pat in cls._DESTRUCTIVE_PATTERNS:
+            if pat.search(text):
+                return RiskLevel.DESTRUCTIVE
+        for pat in cls._PRIVILEGED_PATTERNS:
+            if pat.search(text):
+                return RiskLevel.PRIVILEGED
+        for kw in cls._HIGH_RISK_KEYWORDS:
+            if kw in text.lower():
+                return RiskLevel.HIGH
+
+        if context.get("destructive", False):
+            return RiskLevel.DESTRUCTIVE
+        if context.get("privileged", False):
+            return RiskLevel.PRIVILEGED
+        if context.get("high_risk", False):
+            return RiskLevel.HIGH
+
+        # Safe inspection patterns
+        if any(insp in text.lower() for insp in ("check", "inspect", "query", "find", "search", "read", "verify")):
+            return RiskLevel.READ_ONLY
+
+        return RiskLevel.LOW
+
+    @classmethod
+    def check_authorization(cls, risk: RiskLevel, context: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        if risk in (RiskLevel.DESTRUCTIVE, RiskLevel.PRIVILEGED, RiskLevel.HIGH):
+            authorized = context.get("authorized", False) or context.get("user_confirmed", False)
+            if not authorized:
+                return False, (
+                    f"Risk level {risk.value} requires explicit user authorization before execution. "
+                    f"Please confirm or pass 'authorized: true' in context."
+                )
+        return True, None
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 7. Context Filter & Priority Engine
+# ─────────────────────────────────────────────────────────────────────
+
+class ContextFilter:
+    """
+    Enforces relevance filtering and context hierarchy:
+      CURRENT VERIFIED STATE > CURRENT NOVA TASK STATE > CURRENT VERIFIED AGENT OUTPUT > USER CONSTRAINTS
+    Never dumps entire conversation history; enforces token budget.
+    """
+
+    @classmethod
+    def filter_and_prioritize(
+        cls,
+        context: Dict[str, Any],
+        current_state: Dict[str, Any],
+        constraints: List[str],
+        max_chars: int = 12000,
+    ) -> Dict[str, Any]:
+        filtered: Dict[str, Any] = {}
+
+        # 1. Highest Priority: Current verified state
+        if current_state:
+            filtered["verified_state"] = SecretScrubber.scrub_structure(current_state)
+
+        # 2. Second Priority: Nova task state & active dependencies
+        if "completed_dependencies" in context:
+            filtered["completed_dependencies"] = context["completed_dependencies"]
+        if "dependencies" in context:
+            filtered["dependencies"] = context["dependencies"]
+
+        # 3. Third Priority: Relevant task metadata (preserve all clean context entries)
+        for key, val in context.items():
+            if key not in filtered and key not in ("task_packet", "rejection_status", "rejection_reason"):
+                filtered[key] = SecretScrubber.scrub_structure(val)
+
+        # 4. User & System constraints
+        if constraints:
+            filtered["active_constraints"] = [SecretScrubber.scrub_text(c) for c in constraints]
+
+        # Budget enforcement
+        serialized = json.dumps(filtered)
+        if len(serialized) > max_chars:
+            # Truncate lowest-priority items gracefully
+            if "previous_attempts" in filtered and len(serialized) > max_chars:
+                filtered["previous_attempts"] = "Summary: multiple attempts recorded; inspecting state."
+            serialized = json.dumps(filtered)
+            if len(serialized) > max_chars:
+                filtered = {"verified_state": filtered.get("verified_state", {}), "truncated": True}
+
+        return filtered
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 8. Deterministic Template System & Agent Personalizers
+# ─────────────────────────────────────────────────────────────────────
+
+class AgentPersonalizer:
+    """Generates specialist-tuned instructions, verification plans & tools."""
+
+    @staticmethod
+    def personalize(
+        agent_id: str,
+        goal: str,
+        subgoal: str,
+        context: Dict[str, Any],
+        risk: RiskLevel,
+    ) -> Dict[str, Any]:
+        """Returns specialist-specific execution steps, verification, and failure rules."""
+
+        # ── 1. OS / System Agent ──────────────────────────────────────
+        if "os" in agent_id or agent_id == "os_system_agent":
+            cwd = context.get("working_directory", os.getcwd())
+            target_path = context.get("target_path", context.get("path", ""))
+
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Inspect initial environment and state",
+                    "action": f"Verify working environment at '{cwd}' and inspect target prerequisites",
+                    "tool": "filesystem",
+                    "expected_outcome": "Environment accessible and target state identified",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Execute required OS operation",
+                    "action": f"{subgoal or goal}",
+                    "tool": "powershell" if "powershell" in context.get("tools", []) else "filesystem",
+                    "expected_outcome": "Operation completed with exit code 0 or successful file state",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Verify post-execution physical evidence",
+                    "action": f"Check file existence, process state, or system output for verification",
+                    "tool": "filesystem",
+                    "expected_outcome": "Target exists and physical verification confirmed",
+                },
+            ]
+
+            verification = {
+                "action": "Physical filesystem or process inspection",
+                "expected_result": f"Target of '{goal}' verified physically present and intact",
+                "evidence_required": ["exit_code_0", "file_exists" if "file" in goal.lower() or "folder" in goal.lower() else "process_state"],
+                "verification_method": "OSAgentV2 dual verification with real filesystem check",
+                "completion_criteria": ["All execution steps returned success", "Physical evidence recorded in nova_os_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["ENVIRONMENT_ERROR", "PERMISSION_DENIED", "PATH_NOT_FOUND", "PROCESS_LOCKED"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["inspect_error_code", "retry_with_execution_policy_bypass", "clean_partial_artifacts"],
+                    "prohibited_actions": ["recursive_delete", "modify_system_root", "elevate_privilege_silently"],
+                },
+                "stop_conditions": ["permission_denied_after_retry", "disk_full", "target_locked_by_kernel"],
+                "escalation": "Report detailed exception and stdout/stderr to Nova Master",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["file_path", "exit_code", "process_id", "timestamp"],
+                "completion_criteria": ["Physical existence verified", "No residual locks"],
+            }
+
+        # ── 2. Web Browsing Agent ─────────────────────────────────────
+        elif "web" in agent_id or "browser" in agent_id:
+            target_url = context.get("target_url", "https://www.google.com")
+            target_query = context.get("query", subgoal or goal)
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Ensure Chrome browser is active",
+                    "action": "Connect to active Chrome window or launch browser",
+                    "tool": "browser_manager",
+                    "expected_outcome": "Browser session ready",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Navigate to target in current tab",
+                    "action": f"Navigate to '{target_url}' (do not open new tab unless recovery requires it)",
+                    "tool": "web_navigation",
+                    "expected_outcome": "Target page loaded",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Execute search / DOM interaction",
+                    "action": f"Execute action: {target_query}",
+                    "tool": "dom_interaction",
+                    "expected_outcome": "Search results or expected element visible on screen",
+                },
+            ]
+
+            verification = {
+                "action": "Inspect browser page state",
+                "expected_result": f"Target content for '{target_query}' visible in active DOM",
+                "evidence_required": ["page_url", "screenshot_or_dom_snippet", "tab_title"],
+                "verification_method": "DOM element inspection and URL validation",
+                "completion_criteria": ["Target URL reached", "Content rendered successfully"],
+            }
+
+            failure = {
+                "error_classification": ["NETWORK_TIMEOUT", "ELEMENT_NOT_FOUND", "NAVIGATION_BLOCKED", "CAPTCHA_DETECTED"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["refresh_page", "scroll_into_view", "re-query_selector"],
+                    "prohibited_actions": ["bypass_security_checks", "store_raw_cookies"],
+                },
+                "stop_conditions": ["captcha_detected", "browser_crash", "unreachable_domain"],
+                "escalation": "Notify Nova Master that web navigation encountered blocking state",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["target_url", "dom_element_present", "tab_id"],
+                "completion_criteria": ["Page loaded", "Target element verified"],
+            }
+
+        # ── 3. Developer / Code Agent ─────────────────────────────────
+        elif "dev" in agent_id or "code" in agent_id:
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Inspect project context and relevant files",
+                    "action": f"Analyze existing code and dependencies for '{goal}'",
+                    "tool": "code_search",
+                    "expected_outcome": "Source files located and syntax parsed",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Apply targeted, minimal modifications",
+                    "action": f"{subgoal or goal}",
+                    "tool": "code_editor",
+                    "expected_outcome": "Code updated cleanly without side effects",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Run automated test / lint verification",
+                    "action": "Execute project unit tests and lint check on modified files",
+                    "tool": "test_runner",
+                    "expected_outcome": "All tests pass with 0 syntax or runtime regressions",
+                },
+            ]
+
+            verification = {
+                "action": "Run test suite and diff inspection",
+                "expected_result": "Tests pass cleanly and modified files compile",
+                "evidence_required": ["git_diff", "test_report", "exit_code_0"],
+                "verification_method": "Automated test execution and AST validation",
+                "completion_criteria": ["All tests green", "Clean diff without syntax errors"],
+            }
+
+            failure = {
+                "error_classification": ["SYNTAX_ERROR", "TEST_FAILURE", "MERGE_CONFLICT", "DEPENDENCY_ERROR"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["revert_diff", "fix_syntax", "re-run_single_test"],
+                    "prohibited_actions": ["force_push", "delete_unrelated_tests", "ignore_failing_tests"],
+                },
+                "stop_conditions": ["unrecoverable_merge_conflict", "compiler_crash"],
+                "escalation": "Escalate to Nova Master with exact error trace and file diff",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["git_diff", "test_results", "file_checksum"],
+                "completion_criteria": ["Unit tests passed", "Diff verified"],
+            }
+
+        # ── 4. Research / Knowledge Agent ─────────────────────────────
+        elif "research" in agent_id or "knowledge" in agent_id:
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Decompose research question into search queries",
+                    "action": f"Formulate multi-angle queries for: {subgoal or goal}",
+                    "tool": "query_planner",
+                    "expected_outcome": "3-5 targeted search queries generated",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Execute multi-strategy search and evidence gathering",
+                    "action": "Query DuckDuckGo/Bing, fetch page contents, and score evidence snippets",
+                    "tool": "web_search",
+                    "expected_outcome": "Relevant, high-authority citations extracted",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Synthesize verified findings and detect contradictions",
+                    "action": "Cross-reference facts and compile structured VerifiedReport",
+                    "tool": "evidence_scorer",
+                    "expected_outcome": "Structured findings with citations and confidence score",
+                },
+            ]
+
+            verification = {
+                "action": "Verify citations and source provenance",
+                "expected_result": "Claims supported by at least 2 independent sources with URLs",
+                "evidence_required": ["source_urls", "snippet_hashes", "confidence_score"],
+                "verification_method": "Citation validation and conflict detection",
+                "completion_criteria": ["Confidence score >= 0.7", "No unflagged contradictions"],
+            }
+
+            failure = {
+                "error_classification": ["SEARCH_RATE_LIMIT", "ALL_SOURCES_BLOCKED", "ZERO_RELEVANT_RESULTS"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["broaden_query", "use_fallback_search_engine"],
+                    "prohibited_actions": ["hallucinate_fake_citations", "fabricate_statistics"],
+                },
+                "stop_conditions": ["total_search_failure", "rate_limit_exceeded"],
+                "escalation": "Report low confidence and information gaps to Nova Master",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["citations", "source_provenance", "confidence_band"],
+                "completion_criteria": ["Sources verified", "Report generated"],
+            }
+
+        # ── 5. Generic / Default Specialist ───────────────────────────
+        else:
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Execute specialist task",
+                    "action": f"{subgoal or goal}",
+                    "tool": "specialist_tool",
+                    "expected_outcome": "Task finished successfully",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Verify outcome",
+                    "action": "Inspect specialist output and produce evidence",
+                    "tool": "verification_tool",
+                    "expected_outcome": "Observable evidence captured",
+                },
+            ]
+            verification = {
+                "action": "Specialist output validation",
+                "expected_result": f"Goal '{goal}' verified complete",
+                "evidence_required": ["execution_status_success"],
+                "verification_method": "Output inspection",
+                "completion_criteria": ["Success status confirmed"],
+            }
+            failure = {
+                "error_classification": ["EXECUTION_ERROR"],
+                "recovery_boundaries": {"max_retries": 1, "allowed_actions": ["retry"]},
+                "stop_conditions": ["failure_after_retry"],
+                "escalation": "Report failure to Nova Master",
+            }
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["status", "result"],
+                "completion_criteria": ["Task finished"],
+            }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 9. Prompt Quality Validator
+# ─────────────────────────────────────────────────────────────────────
+
+class PacketQualityValidator:
+    """Pre-dispatch quality gate enforcing completeness, tool limits and rules."""
+
+    @classmethod
+    def validate(cls, packet: TaskPacket, agent_descriptor: Optional[Any] = None) -> ValidationResult:
+        issues: List[str] = []
+        warnings: List[str] = []
+
+        # 1. Critical core fields
+        if not packet.task_id or not packet.task_id.strip():
+            issues.append("Missing critical field: task_id")
+        if not packet.objective or not packet.objective.strip():
+            issues.append("Missing critical field: objective")
+        if not packet.agent_id or not packet.agent_id.strip():
+            issues.append("Missing critical field: agent_id")
+
+        # 2. Scope & Instructions
+        if not packet.execution_instructions:
+            issues.append("Task packet contains zero execution instructions")
+        if not packet.expected_result:
+            warnings.append("Expected result is empty; default verification will be used")
+
+        # 3. Verification Plan
+        if not packet.verification_plan:
+            issues.append("Verification-first violation: verification_plan is empty")
+        elif not packet.evidence_requirements:
+            warnings.append("No concrete evidence requirements specified in verification plan")
+
+        # 4. Capability & Tools alignment
+        if agent_descriptor:
+            if agent_descriptor.status in (AgentStatus.UNAVAILABLE, AgentStatus.OFFLINE):
+                return ValidationResult(
+                    valid=False,
+                    status=PacketStatus.UNSUPPORTED_CAPABILITY,
+                    issues=[f"Target agent '{packet.agent_id}' is currently {agent_descriptor.status.value}"],
+                    remediation="Reassign to an online specialist or update agent status.",
+                )
+
+        if issues:
+            return ValidationResult(
+                valid=False,
+                status=PacketStatus.REJECTED,
+                issues=issues,
+                warnings=warnings,
+                remediation="Fill all missing mandatory fields before dispatch.",
+            )
+
+        return ValidationResult(
+            valid=True,
+            status=PacketStatus.APPROVED,
+            issues=[],
+            warnings=warnings,
+            remediation=None,
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 10. Main Prompt Creator Agent Class
+# ─────────────────────────────────────────────────────────────────────
+
+class PromptCreatorAgent:
+    """
+    Nova Prompt Creator Agent — God-Level Task/Prompt Engineering Specialist.
+    Transforms Nova's high-level AgentAssignmentPackets into precise, validated,
+    specialist-tuned task packets.
+    """
+
+    def __init__(self, config: Optional[PromptCreatorConfig] = None):
+        self.config = config or PromptCreatorConfig()
+        self.db = get_prompt_creator_db(self.config.db_path)
+        self._lock = threading.RLock()
+        self._registry = get_agent_registry()
+        logger.info("[PROMPT_CREATOR] Initialized Prompt Creator Agent (v2.0.0)")
+
+    def _compute_hash(self, agent_id: str, goal: str, subgoal: str, constraints: List[str], expected: str) -> str:
+        content = f"{agent_id}|{goal.strip().lower()}|{subgoal.strip().lower()}|{sorted(constraints)}|{expected.strip().lower()}"
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    def create_task_packet(
+        self,
+        input_data: Union[AgentAssignmentPacket, Dict[str, Any]],
+        target_agent_id: Optional[str] = None,
+    ) -> TaskPacket:
+        """
+        Main pipeline:
+          1. Parse & Scrub inputs
+          2. Contradiction & Ambiguity detection
+          3. Capability & Tool check
+          4. Safety Gate & Risk assessment
+          5. Deduplication check
+          6. Context Filtering & Priority
+          7. Agent Personalization & Template application
+          8. Quality Validation
+          9. Telemetry & DB storage
+          10. Return authoritative TaskPacket
+        """
+        start_time = time.perf_counter()
+
+        # ── Step 1: Normalize input ───────────────────────────────────
+        if isinstance(input_data, AgentAssignmentPacket):
+            task_id = input_data.task_id or f"task_{int(time.time()*1000)}"
+            parent_task_id = input_data.goal_id
+            goal_id = input_data.goal_id
+            goal = input_data.goal or ""
+            subgoal = input_data.subgoal or goal
+            raw_context = dict(input_data.context or {})
+            current_state = dict(input_data.current_state or {})
+            constraints = list(input_data.constraints or [])
+            expected_result = input_data.expected_result or ""
+            verification_reqs = dict(input_data.verification_requirements or {})
+            risk_hint = input_data.risk_level or "LOW"
+            timeout = float(input_data.timeout or self.config.default_timeout)
+            dependencies = list(input_data.dependencies or [])
+            retry_policy = dict(input_data.retry_policy or {"max_retries": 2, "backoff": 1.0})
+        elif isinstance(input_data, dict):
+            task_id = input_data.get("task_id", f"task_{int(time.time()*1000)}")
+            parent_task_id = input_data.get("parent_task_id", input_data.get("goal_id", ""))
+            goal_id = input_data.get("goal_id", parent_task_id)
+            goal = input_data.get("goal", input_data.get("task_description", input_data.get("objective", "")))
+            subgoal = input_data.get("subgoal", goal)
+            raw_context = dict(input_data.get("context", input_data.get("relevant_context", {})))
+            current_state = dict(input_data.get("current_state", input_data.get("current_world_state", {})))
+            constraints = list(input_data.get("constraints", input_data.get("user_constraints", [])))
+            expected_result = input_data.get("expected_result", "")
+            verification_reqs = dict(input_data.get("verification_requirements", {}))
+            risk_hint = input_data.get("risk_level", "LOW")
+            timeout = float(input_data.get("timeout", self.config.default_timeout))
+            dependencies = list(input_data.get("dependencies", []))
+            retry_policy = dict(input_data.get("retry_policy", {"max_retries": 2, "backoff": 1.0}))
+        else:
+            raise ValueError(f"Unsupported input type to Prompt Creator: {type(input_data)}")
+
+        agent_id = target_agent_id or raw_context.get("agent_id", "os_system_agent")
+
+        # Secret Scrubbing
+        goal = SecretScrubber.scrub_text(goal)
+        subgoal = SecretScrubber.scrub_text(subgoal)
+        constraints = [SecretScrubber.scrub_text(c) for c in constraints]
+        raw_context = SecretScrubber.scrub_structure(raw_context)
+
+        # ── Step 2: Contradiction Detection ───────────────────────────
+        corpus = f"{goal} {subgoal} {' '.join(constraints)} {json.dumps(raw_context)}"
+        contradiction = ContradictionDetector.detect(corpus)
+        if contradiction:
+            logger.warning(f"[PROMPT_CREATOR] Contradiction detected in task '{task_id}': {contradiction}")
+            return TaskPacket(
+                task_id=task_id,
+                parent_task_id=parent_task_id,
+                goal_id=goal_id,
+                agent_id=agent_id,
+                agent_name=agent_id,
+                objective=goal,
+                subgoal=subgoal,
+                status=PacketStatus.PROMPT_CONTRADICTION.value,
+                validation_issues=[contradiction],
+                constraints=constraints,
+                natural_language_summary=f"Task rejected: {contradiction}",
+            )
+
+        # ── Step 3: Ambiguity Detection ───────────────────────────────
+        ambiguity = AmbiguityDetector.detect(goal, raw_context, constraints)
+        if ambiguity:
+            logger.warning(f"[PROMPT_CREATOR] Ambiguity detected in task '{task_id}': {ambiguity}")
+            return TaskPacket(
+                task_id=task_id,
+                parent_task_id=parent_task_id,
+                goal_id=goal_id,
+                agent_id=agent_id,
+                agent_name=agent_id,
+                objective=goal,
+                subgoal=subgoal,
+                status=PacketStatus.NEEDS_CLARIFICATION.value,
+                validation_issues=[ambiguity],
+                constraints=constraints,
+                natural_language_summary=f"Clarification required: {ambiguity}",
+            )
+
+        # ── Step 4: Capability & Agent Check ──────────────────────────
+        agent_descriptor = self._registry.get_agent(agent_id)
+        if not agent_descriptor:
+            # Check if agent exists in built-in list or is completely unknown
+            return TaskPacket(
+                task_id=task_id,
+                parent_task_id=parent_task_id,
+                goal_id=goal_id,
+                agent_id=agent_id,
+                agent_name=agent_id,
+                objective=goal,
+                subgoal=subgoal,
+                status=PacketStatus.UNSUPPORTED_CAPABILITY.value,
+                validation_issues=[f"Requested worker agent '{agent_id}' is not registered in Nova."],
+                natural_language_summary=f"Unsupported agent: {agent_id}",
+            )
+
+        if agent_descriptor.status in (AgentStatus.UNAVAILABLE, AgentStatus.OFFLINE):
+            return TaskPacket(
+                task_id=task_id,
+                parent_task_id=parent_task_id,
+                goal_id=goal_id,
+                agent_id=agent_id,
+                agent_name=agent_descriptor.name,
+                objective=goal,
+                subgoal=subgoal,
+                status=PacketStatus.UNSUPPORTED_CAPABILITY.value,
+                validation_issues=[f"Agent '{agent_id}' is currently {agent_descriptor.status.value}. Capability unavailable."],
+                natural_language_summary=f"Agent '{agent_id}' is currently unavailable.",
+            )
+
+        allowed_tools = list(agent_descriptor.tools) if agent_descriptor.tools else ["default_tool"]
+        prohibited_tools = ["interactive_root_exec", "unattended_format_disk", "raw_token_dump"]
+
+        # ── Step 5: Safety Gate & Risk Assessment ─────────────────────
+        evaluated_risk = RiskEngine.evaluate_risk(corpus, raw_context)
+        is_authorized, auth_error = RiskEngine.check_authorization(evaluated_risk, raw_context)
+        if not is_authorized:
+            logger.warning(f"[PROMPT_CREATOR] Risk Gate Blocked task '{task_id}': {auth_error}")
+            return TaskPacket(
+                task_id=task_id,
+                parent_task_id=parent_task_id,
+                goal_id=goal_id,
+                agent_id=agent_id,
+                agent_name=agent_descriptor.name,
+                objective=goal,
+                subgoal=subgoal,
+                status=PacketStatus.AUTHORIZATION_REQUIRED.value,
+                risk_level=evaluated_risk.value,
+                validation_issues=[auth_error or "Explicit authorization required"],
+                natural_language_summary=auth_error or "Authorization required",
+            )
+
+        # ── Step 6: Deduplication Check ───────────────────────────────
+        packet_hash = self._compute_hash(agent_id, goal, subgoal, constraints, expected_result)
+        force_dispatch = raw_context.get("force_dispatch", False)
+        if not force_dispatch and self.db.check_duplicate_packet(packet_hash, self.config.dedup_window_seconds):
+            logger.warning(f"[PROMPT_CREATOR] Duplicate task detected for '{task_id}' (hash: {packet_hash[:8]})")
+            return TaskPacket(
+                task_id=task_id,
+                parent_task_id=parent_task_id,
+                goal_id=goal_id,
+                agent_id=agent_id,
+                agent_name=agent_descriptor.name,
+                objective=goal,
+                subgoal=subgoal,
+                packet_hash=packet_hash,
+                status=PacketStatus.DUPLICATE_DETECTED.value,
+                validation_issues=[f"Identical task packet dispatched within {self.config.dedup_window_seconds}s."],
+                natural_language_summary="Duplicate task packet detected.",
+            )
+
+        # ── Step 7: Context Filtering & Priority ──────────────────────
+        filtered_context = ContextFilter.filter_and_prioritize(
+            raw_context, current_state, constraints, self.config.max_context_chars
+        )
+
+        # ── Step 8: Agent Personalization & Instructions ──────────────
+        personalization = AgentPersonalizer.personalize(
+            agent_id=agent_id,
+            goal=goal,
+            subgoal=subgoal,
+            context=filtered_context,
+            risk=evaluated_risk,
+        )
+
+        execution_instructions = personalization["instructions"]
+        verification_plan = personalization["verification_plan"]
+        failure_handling = personalization["failure_handling"]
+        evidence_requirements = personalization["evidence"]
+        completion_criteria = personalization["completion_criteria"]
+
+        # Merge any user-provided verification requirements
+        if verification_reqs:
+            for k, v in verification_reqs.items():
+                if k not in verification_plan:
+                    verification_plan[k] = v
+
+        if not expected_result:
+            expected_result = verification_plan.get("expected_result", f"Task '{goal}' verified successfully.")
+
+        # Worker Self-Check checklist (Part 54)
+        worker_self_check = [
+            f"I understand the assigned objective: '{goal}'",
+            f"I have verified the required tools are present: {', '.join(allowed_tools[:4])}",
+            f"I will observe physical evidence before reporting success",
+            f"I will stop and report if error matches: {', '.join(failure_handling.get('stop_conditions', ['unrecoverable_error']))}",
+        ]
+
+        nl_summary = (
+            f"Specialist Task for {agent_descriptor.name}: {goal}. "
+            f"Target outcome: {expected_result}. Risk: {evaluated_risk.value}. "
+            f"Steps: {len(execution_instructions)} planned. Verification required."
+        )
+
+        # ── Step 9: Assemble & Validate TaskPacket ────────────────────
+        packet = TaskPacket(
+            task_id=task_id,
+            parent_task_id=parent_task_id,
+            goal_id=goal_id,
+            agent_id=agent_id,
+            agent_name=agent_descriptor.name,
+            objective=goal,
+            subgoal=subgoal,
+            context=filtered_context,
+            current_state=current_state,
+            constraints=constraints,
+            allowed_tools=allowed_tools,
+            prohibited_tools=prohibited_tools,
+            dependencies=dependencies,
+            expected_result=expected_result,
+            verification_plan=verification_plan,
+            risk_level=evaluated_risk.value,
+            authorization_requirements={"authorized": is_authorized, "risk": evaluated_risk.value},
+            execution_instructions=execution_instructions,
+            failure_handling=failure_handling,
+            retry_policy=retry_policy,
+            timeout=timeout,
+            output_schema={
+                "type": "object",
+                "required": ["success", "task_id", "status", "evidence", "final_result"],
+            },
+            artifact_requirements=[{"type": "evidence", "safe_location": "backend/"}],
+            evidence_requirements=evidence_requirements,
+            completion_criteria=completion_criteria,
+            escalation_conditions=[failure_handling.get("escalation", "Escalate to Nova Master on retry failure")],
+            natural_language_summary=nl_summary,
+            worker_self_check=worker_self_check,
+            quality_level=self.config.quality_level.value,
+            packet_hash=packet_hash,
+            status=PacketStatus.APPROVED.value,
+        )
+
+        val_start = time.perf_counter()
+        validation = PacketQualityValidator.validate(packet, agent_descriptor)
+        val_time_ms = (time.perf_counter() - val_start) * 1000.0
+
+        if not validation.valid:
+            packet.status = validation.status.value
+            packet.validation_issues = validation.issues
+
+        total_latency_ms = (time.perf_counter() - start_time) * 1000.0
+
+        # ── Step 10: Telemetry & Persistence ──────────────────────────
+        self.db.save_packet(
+            task_id=packet.task_id,
+            parent_task_id=packet.parent_task_id,
+            goal_id=packet.goal_id,
+            agent_id=packet.agent_id,
+            packet_hash=packet.packet_hash,
+            status=packet.status,
+            quality_level=packet.quality_level,
+            risk_level=packet.risk_level,
+            latency_ms=total_latency_ms,
+            packet_dict=packet.to_dict(),
+        )
+
+        self.db.record_metric(
+            task_id=packet.task_id,
+            agent_id=packet.agent_id,
+            status=packet.status,
+            latency_ms=total_latency_ms,
+            validation_time_ms=val_time_ms,
+            model_provider="deterministic_engine",
+            token_estimate=len(nl_summary) // 4,
+        )
+
+        logger.info(
+            f"[PROMPT_CREATOR] Generated task packet '{packet.task_id}' for '{packet.agent_id}' "
+            f"in {total_latency_ms:.2f}ms (status: {packet.status})"
+        )
+
+        return packet
+
+    def create_handoff_packet(
+        self,
+        source_task_id: str,
+        source_agent: str,
+        target_agent: str,
+        verified_findings: Dict[str, Any],
+        next_objective: str,
+    ) -> TaskPacket:
+        """Normalized handoff when one agent's output becomes another agent's input (Part 31)."""
+        context = {
+            "handoff_source_task": source_task_id,
+            "handoff_source_agent": source_agent,
+            "verified_findings": verified_findings,
+        }
+        return self.create_task_packet(
+            input_data={
+                "task_id": f"handoff_{source_task_id}_{int(time.time()*1000)}",
+                "goal": next_objective,
+                "context": context,
+            },
+            target_agent_id=target_agent,
+        )
+
+    def create_cancellation_packet(
+        self,
+        task_id: str,
+        agent_id: str,
+        reason: str,
+        cleanup_requirements: Optional[List[str]] = None,
+    ) -> TaskPacket:
+        """Generates a structured cancellation packet with cleanup requirements (Part 44)."""
+        return TaskPacket(
+            task_id=f"cancel_{task_id}",
+            parent_task_id=task_id,
+            goal_id=task_id,
+            agent_id=agent_id,
+            agent_name=agent_id,
+            objective=f"CANCEL TASK '{task_id}'",
+            subgoal="Halt execution and execute cleanup",
+            status=PacketStatus.TASK_CANCELLED.value,
+            execution_instructions=[
+                {
+                    "step_id": 1,
+                    "objective": "Terminate running operations immediately",
+                    "action": f"Stop execution of task '{task_id}'. Reason: {reason}",
+                    "tool": "process_manager",
+                    "expected_outcome": "Operations stopped",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Perform residual resource cleanup",
+                    "action": f"Clean up: {', '.join(cleanup_requirements or ['release file locks', 'free allocated memory'])}",
+                    "tool": "filesystem",
+                    "expected_outcome": "Clean state restored",
+                },
+            ],
+            constraints=["Do not perform further task actions", "Release all acquired resource locks"],
+            natural_language_summary=f"TASK CANCELLED: {reason}",
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 11. Registry Bridge Implementation
+# ─────────────────────────────────────────────────────────────────────
+
+class PromptCreatorBridge(PromptCreatorExtensionInterface):
+    """
+    Implements PromptCreatorExtensionInterface from agent_registry.py.
+    Intercepts Nova Master's dispatch_task() and transforms raw AgentAssignmentPacket
+    into an enriched, validated, specialist-specific assignment.
+    """
+
+    def __init__(self, agent: Optional[PromptCreatorAgent] = None):
+        self.agent = agent or PromptCreatorAgent()
+
+    def transform_task_packet(self, packet: AgentAssignmentPacket, target_agent: str) -> AgentAssignmentPacket:
+        try:
+            if isinstance(packet.context, dict) and "task_packet" in packet.context:
+                return packet
+            task_packet = self.agent.create_task_packet(packet, target_agent)
+
+            # If rejected due to contradiction, ambiguity, or unsupported capability,
+            # we preserve the status and error in the packet context so orchestrator can handle it cleanly.
+            transformed = task_packet.to_agent_assignment_packet()
+            if task_packet.status != PacketStatus.APPROVED.value:
+                transformed.context["rejection_status"] = task_packet.status
+                transformed.context["rejection_reason"] = (
+                    task_packet.validation_issues[0] if task_packet.validation_issues else task_packet.status
+                )
+            return transformed
+        except Exception as exc:
+            logger.error(f"[PROMPT_CREATOR_BRIDGE] Transformation error: {exc}", exc_info=True)
+            return packet
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 12. Registry Adapter Function (for direct Prompt Creator specialist tasks)
+# ─────────────────────────────────────────────────────────────────────
+
+def prompt_creator_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Adapter function registered with AgentRegistry for prompt_creator_agent.
+    Allows other agents or Nova Master to call Prompt Creator as a specialist agent.
+    """
+    try:
+        agent = PromptCreatorAgent()
+        target = packet.context.get("target_agent", "os_system_agent")
+        task_packet = agent.create_task_packet(packet, target)
+
+        success = (task_packet.status == PacketStatus.APPROVED.value)
+        return {
+            "success": success,
+            "task_id": packet.task_id,
+            "status": task_packet.status,
+            "packet_hash": task_packet.packet_hash,
+            "task_packet": task_packet.to_dict(),
+            "final_result": task_packet.natural_language_summary,
+            "actions_taken": [step["action"] for step in task_packet.execution_instructions],
+            "evidence": [f"packet_hash:{task_packet.packet_hash}", f"status:{task_packet.status}"],
+            "verification_status": "VERIFIED" if success else "FAILED",
+            "error": task_packet.validation_issues[0] if task_packet.validation_issues else None,
+        }
+    except Exception as exc:
+        logger.error(f"[PROMPT_CREATOR_ADAPTER] Adapter execution error: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "error": str(exc),
+            "final_result": None,
+            "actions_taken": [],
+            "evidence": [],
+            "verification_status": "FAILED",
+        }

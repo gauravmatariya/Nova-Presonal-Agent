@@ -119,15 +119,25 @@ class DefaultPromptCreatorBridge(PromptCreatorExtensionInterface):
 
 
 _prompt_creator_bridge: PromptCreatorExtensionInterface = DefaultPromptCreatorBridge()
+_bridge_initialized: bool = False
 
 
 def set_prompt_creator_bridge(bridge: PromptCreatorExtensionInterface) -> None:
-    global _prompt_creator_bridge
+    global _prompt_creator_bridge, _bridge_initialized
     _prompt_creator_bridge = bridge
+    _bridge_initialized = True
     logger.info(f"[AGENT_REGISTRY] Prompt Creator bridge updated: {type(bridge).__name__}")
 
 
 def get_prompt_creator_bridge() -> PromptCreatorExtensionInterface:
+    global _prompt_creator_bridge, _bridge_initialized
+    if not _bridge_initialized and isinstance(_prompt_creator_bridge, DefaultPromptCreatorBridge):
+        try:
+            from modules.agents.prompt_creator import PromptCreatorBridge
+            _prompt_creator_bridge = PromptCreatorBridge()
+            _bridge_initialized = True
+        except Exception:
+            pass
     return _prompt_creator_bridge
 
 
@@ -238,6 +248,61 @@ def _os_agent_v2_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
         }
 
 
+
+# ─────────────────────────────────────────────────────────────────────
+# 5b. Research Agent Adapter
+# ─────────────────────────────────────────────────────────────────────
+
+def _research_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to NovaResearchAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.research import research_agent_adapter
+        return research_agent_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Research Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success":   False,
+            "task_id":   packet.task_id,
+            "status":    "FAILED",
+            "progress":  0.0,
+            "confidence": 0.0,
+            "final_result": "",
+            "nova_report": f"Research agent failed to load: {exc}",
+            "error":     str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5c. Prompt Creator Agent Adapter
+# ─────────────────────────────────────────────────────────────────────
+
+def _prompt_creator_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to PromptCreatorAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.prompt_creator import prompt_creator_adapter
+        return prompt_creator_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Prompt Creator adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "progress": 0.0,
+            "confidence": 0.0,
+            "final_result": None,
+            "actions_taken": [],
+            "evidence": [],
+            "verification_status": "FAILED",
+            "error": str(exc),
+        }
+
+
 # ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
 # ─────────────────────────────────────────────────────────────────────
@@ -296,10 +361,41 @@ class AgentRegistry:
             max_concurrency=4,
         ))
 
-        # 2. Pre-register 15 Future Specialists (Marked UNAVAILABLE)
+        # 2a. Register Research Agent (ONLINE — Phase 4 Specialist #3)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "research_agent",
+            name        = "Deep Web & Literature Research Agent",
+            version     = "1.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {AgentCapability.RESEARCH},
+            tools       = ["web_search", "page_extractor", "evidence_scorer", "conflict_detector", "llm_synthesizer"],
+            memory_reference  = "research_knowledge",
+            risk_classes      = {"SAFE", "READ_ONLY"},
+            supported_task_types = ["research_task", "knowledge_task", "web_search_task", "fact_check_task"],
+            availability = True,
+            adapter      = _research_agent_adapter,
+            max_concurrency = 3,
+        ))
+
+        # 2b. Register Prompt Creator Agent (ONLINE — Phase 4 Specialist #2)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "prompt_creator_agent",
+            name        = "Nova Prompt Creator Specialist Agent",
+            version     = "2.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {AgentCapability.PROMPT_CREATION},
+            tools       = ["context_filter", "capability_resolver", "risk_engine", "verification_generator", "template_engine"],
+            database_reference = "nova_prompt_creator.db",
+            memory_reference   = "prompt_knowledge",
+            risk_classes       = {"SAFE", "READ_ONLY"},
+            supported_task_types = ["prompt_task", "task_packet_task", "instruction_task"],
+            availability = True,
+            adapter      = _prompt_creator_adapter,
+            max_concurrency = 5,
+        ))
+
+        # 2c. Pre-register 13 Future Specialists (Marked UNAVAILABLE)
         future_agents = [
-            ("prompt_creator_agent", "Prompt Creator Specialist", {AgentCapability.PROMPT_CREATION}),
-            ("research_agent", "Deep Web & Literature Research Agent", {AgentCapability.RESEARCH}),
             ("file_document_agent", "Document & PDF Analysis Agent", {AgentCapability.DOCUMENT_PROCESSING}),
             ("web_browsing_agent", "Autonomous Web Navigation Agent", {AgentCapability.WEB_BROWSING}),
             ("developer_agent", "Full-Stack Software Development Agent", {AgentCapability.CODE_DEVELOPMENT}),

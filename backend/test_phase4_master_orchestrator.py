@@ -62,7 +62,7 @@ def cleanup_resources():
 # ─────────────────────────────────────────────────────────────────────
 
 def test_01_agent_registry_initialization():
-    """Verify AgentRegistry initializes with OS Agent online and 15 future agents marked UNAVAILABLE."""
+    """Verify AgentRegistry initializes with OS Agent + Research Agent online, and 14 future agents UNAVAILABLE."""
     reg = get_agent_registry()
     agents = reg.list_agents()
     assert len(agents) >= 16, f"Expected at least 16 registered agents, found {len(agents)}"
@@ -75,8 +75,26 @@ def test_01_agent_registry_initialization():
     assert AgentCapability.SYSTEM_MANAGEMENT in os_agent.capabilities
     assert AgentCapability.FILE_SYSTEM in os_agent.capabilities
 
-    # Future agents must be UNAVAILABLE (never faked)
-    for aid in ["research_agent", "developer_agent", "testing_qa_agent", "prompt_creator_agent"]:
+    # Research Agent (Phase 4 Specialist #3) must now be ONLINE
+    research_agent = reg.get_agent("research_agent")
+    assert research_agent is not None
+    assert research_agent.status == AgentStatus.ONLINE, "Research agent must be ONLINE after Phase 4 implementation"
+    assert research_agent.availability is True
+    assert AgentCapability.RESEARCH in research_agent.capabilities
+    assert research_agent.adapter is not None, "Research agent must have a real adapter"
+    assert research_agent.version == "1.0.0", "Research agent must have production version"
+
+    # Prompt Creator Agent (Phase 4 Specialist #2) must now be ONLINE
+    prompt_agent = reg.get_agent("prompt_creator_agent")
+    assert prompt_agent is not None
+    assert prompt_agent.status == AgentStatus.ONLINE, "Prompt Creator agent must be ONLINE"
+    assert prompt_agent.availability is True
+    assert AgentCapability.PROMPT_CREATION in prompt_agent.capabilities
+    assert prompt_agent.adapter is not None, "Prompt Creator agent must have a real adapter"
+    assert prompt_agent.version == "2.0.0", "Prompt Creator agent must have production version"
+
+    # Remaining future agents must still be UNAVAILABLE (never faked)
+    for aid in ["developer_agent", "testing_qa_agent", "database_agent"]:
         agent = reg.get_agent(aid)
         assert agent is not None, f"Future agent descriptor {aid} missing from registry"
         assert agent.status == AgentStatus.UNAVAILABLE, f"Future agent {aid} must be UNAVAILABLE"
@@ -87,14 +105,14 @@ def test_02_unavailable_agent_rejection():
     """TEST 3: If an unavailable agent is assigned, Nova MUST NOT pretend it exists."""
     reg = get_agent_registry()
     packet = AgentAssignmentPacket(
-        task_id="task_research_01",
-        goal_id="goal_res_01",
-        goal="Research the best method and tell me how to implement it",
-        subgoal="Literature search",
-        expected_result="Research report",
+        task_id="task_dev_01",
+        goal_id="goal_dev_01",
+        goal="Build a REST API with FastAPI",
+        subgoal="Generate boilerplate code",
+        expected_result="Working FastAPI project",
     )
-    # Direct dispatch to unavailable research agent
-    result = reg.dispatch_to_agent("research_agent", packet)
+    # Direct dispatch to still-unavailable developer_agent
+    result = reg.dispatch_to_agent("developer_agent", packet)
     assert result["success"] is False
     assert result["status"] == "BLOCKED_BY_CAPABILITY"
     assert "unavailable" in result["error"].lower()
