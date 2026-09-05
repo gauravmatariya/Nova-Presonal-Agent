@@ -20,9 +20,109 @@ if (!gotTheLock) {
 } else {
   let mainWindow = null;
   let tray = null;
+  let isShuttingDown = false;
+
+  const requestFullShutdown = (reason = 'USER_EXIT') => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    global.isQuitting = true;
+    console.log(`[Nova Shutdown] Authoritative full shutdown initiated. Reason: ${reason}`);
+
+    // 1. Notify all renderer windows to immediately stop live voice, microphone capture, and pending operations
+    try {
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) {
+          win.webContents.send('stop-live-voice');
+          win.webContents.send('pause-voice');
+          win.webContents.send('app-quitting');
+        }
+      });
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error notifying renderers:', e.message);
+    }
+
+    // 2. Unregister all global shortcuts
+    try {
+      globalShortcut.unregisterAll();
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error unregistering shortcuts:', e.message);
+    }
+
+    // 3. Destroy Tray icon immediately to prevent ghost tray icon
+    try {
+      if (tray && !tray.isDestroyed()) {
+        tray.destroy();
+        tray = null;
+      }
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error destroying tray:', e.message);
+    }
+
+    // 4. Terminate Python backend sidecar process tree cleanly (nova_core.exe / python.exe)
+    try {
+      stopPythonBackend();
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error stopping python backend:', e.message);
+    }
+
+    // 5. Destroy Hologram auxiliary window and all other browser windows
+    try {
+      if (app.__novaHologram) {
+        const hw = app.__novaHologram.getWindow();
+        if (hw && !hw.isDestroyed()) {
+          hw.removeAllListeners('close');
+          hw.destroy();
+        }
+      }
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error destroying hologram window:', e.message);
+    }
+
+    try {
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) {
+          win.removeAllListeners('close');
+          win.destroy();
+        }
+      });
+      mainWindow = null;
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error destroying main/other windows:', e.message);
+    }
+
+    // 6. Release single instance lock explicitly so immediate restarts never report "already running"
+    try {
+      app.releaseSingleInstanceLock();
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error releasing single instance lock:', e.message);
+    }
+
+    // 7. Complete Electron termination
+    try {
+      app.quit();
+    } catch (_) {}
+
+    // 8. Controlled bounded fallback: guarantee process tree exits within 300ms
+    setTimeout(() => {
+      try {
+        app.exit(0);
+      } catch (_) {
+        process.exit(0);
+      }
+    }, 300);
+  };
+
+  app.__requestFullShutdown = requestFullShutdown;
 
   app.on('second-instance', (event, commandLine, workingDirectory) => {
     console.log('[Nova] Second instance activation received with args:', commandLine);
+    const hasCloseArg = commandLine.some(arg => /--close|-q|--exit/i.test(arg));
+    if (hasCloseArg) {
+      console.log('[Nova] Second instance requested close/exit via CLI.');
+      requestFullShutdown('CLI_SECOND_INSTANCE_CLOSE');
+      return;
+    }
+
     if (mainWindow && !mainWindow.isDestroyed()) {
       const hasChatArg = commandLine.some(arg => arg === '--open-chat' || arg === '-c');
       const hasLiveArg = commandLine.some(arg => arg === '--start-live' || arg === '-l');
@@ -386,8 +486,7 @@ if (!gotTheLock) {
         {
           label: 'Exit Nova',
           click: () => { 
-            global.isQuitting = true;
-            app.quit(); 
+            requestFullShutdown('TRAY_EXIT');
           } 
         }
       ]);
@@ -430,33 +529,20 @@ if (!gotTheLock) {
   });
 
   // Cleanup on exit
-  app.on('before-quit', () => {
-    global.isQuitting = true;
-    console.log('[Nova] Preparing to quit — terminating child services...');
-    if (app.__novaHologram) {
-      const hw = app.__novaHologram.getWindow();
-      if (hw && !hw.isDestroyed()) {
-        try { hw.destroy(); } catch (_) {}
-      }
+  app.on('before-quit', (e) => {
+    if (!isShuttingDown) {
+      requestFullShutdown('ELECTRON_BEFORE_QUIT');
     }
-    stopPythonBackend();
   });
 
   app.on('window-all-closed', () => {
-    // In background mode on Windows, keep running in system tray unless user explicitly quit
-    if (global.isQuitting || process.platform === 'darwin') {
-      app.quit();
-    }
+    requestFullShutdown('WINDOW_ALL_CLOSED');
   });
 
   app.on('will-quit', () => {
-    console.log('[Nova] Cleaning up services...');
-    globalShortcut.unregisterAll();
-    if (tray && !tray.isDestroyed()) {
-      try { tray.destroy(); } catch (_) {}
-      tray = null;
+    if (!isShuttingDown) {
+      requestFullShutdown('ELECTRON_WILL_QUIT');
     }
-    stopPythonBackend();
   });
 }
 

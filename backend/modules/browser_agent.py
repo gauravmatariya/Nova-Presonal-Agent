@@ -203,6 +203,7 @@ class BrowserAgent:
         self._context = None
         self._launcher = ChromeLauncher()
         self._connected = False
+        self._cdp_disabled_until = 0.0
 
     def _ensure_connected(self) -> bool:
         """Connect to active Chrome via CDP. Auto-launches if not running."""
@@ -214,14 +215,27 @@ class BrowserAgent:
             except Exception:
                 self._connected = False
 
+        if time.time() < self._cdp_disabled_until:
+            return False
+
         # Check if CDP is available
         if not self._launcher.is_cdp_available():
+            # If Chrome is already running without remote debugging, avoid blocking CDP launch
+            try:
+                import psutil
+                if any(p.info.get("name", "").lower() == "chrome.exe" for p in psutil.process_iter(["name"])):
+                    self._cdp_disabled_until = time.time() + 15.0
+                    return False
+            except Exception:
+                pass
+
             logger.info("Chrome CDP not found — launching Chrome with CDP...")
             nova_broadcast("BROWSER_ACTION", {
                 "message": "Starting Chrome with Nova integration...",
             })
             if not self._launcher.launch_chrome_with_cdp():
                 logger.error("Could not launch Chrome with CDP")
+                self._cdp_disabled_until = time.time() + 15.0
                 return False
 
         # Connect via Playwright
@@ -237,6 +251,7 @@ class BrowserAgent:
         except Exception as e:
             logger.error(f"Playwright CDP connection failed: {e}")
             self._connected = False
+            self._cdp_disabled_until = time.time() + 15.0
             return False
 
     def _get_active_context(self):

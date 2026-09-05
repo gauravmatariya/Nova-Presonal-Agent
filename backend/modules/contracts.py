@@ -58,6 +58,8 @@ class ErrorCode(str, Enum):
     FILE_NOT_FOUND             = "FILE_NOT_FOUND"
     DIRECTORY_NOT_FOUND        = "DIRECTORY_NOT_FOUND"
     APP_NOT_FOUND              = "APP_NOT_FOUND"
+    LAUNCH_FAILED              = "LAUNCH_FAILED"
+    APP_LAUNCH_FAILED          = "APP_LAUNCH_FAILED"
     EXECUTABLE_NOT_FOUND       = "EXECUTABLE_NOT_FOUND"
     PROCESS_NOT_FOUND          = "PROCESS_NOT_FOUND"
     WINDOW_NOT_FOUND           = "WINDOW_NOT_FOUND"
@@ -1669,8 +1671,9 @@ class VerificationEngine:
             )
 
         # 5. Browser Operations
-        elif act in ("open_url", "open_tab", "navigate_tab", "search_web"):
-            target_url = target or params.get("url", "")
+        elif act in ("open_url", "open_tab", "navigate_tab", "search_web", "open_tabs"):
+            urls = params.get("urls", [])
+            target_url = target or (urls[-1] if urls else params.get("url", ""))
             v_res = VerificationEngine.verify_browser(target_url, timeout_sec=timeout_sec, cancel_event=cancel_event)
             if v_res.passed:
                 return v_res
@@ -1713,11 +1716,6 @@ class VerificationEngine:
                 )
 
             return v_res
-
-        elif act == "open_tabs":
-            urls = params.get("urls", [])
-            last_url = urls[-1] if urls else target
-            return VerificationEngine.verify_browser(last_url, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
         # 6. Input Simulation
         elif act in ("type_text", "key_press", "key_combo", "hotkey", "mouse_click", "mouse_double_click", "mouse_right_click"):

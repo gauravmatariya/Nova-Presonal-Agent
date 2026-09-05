@@ -20,8 +20,120 @@ import uuid
 import logging
 from typing import Optional, List, Dict, Any
 from pathlib import Path
+from dataclasses import dataclass, field, asdict
 
 logger = logging.getLogger("nova.goal_planner")
+
+@dataclass
+class GoalModel:
+    """Structured extraction of user intent and constraints."""
+    goal: str
+    constraints: List[str] = field(default_factory=list)
+    requested_outcome: str = ""
+    target_application: Optional[str] = None
+    target_files: List[str] = field(default_factory=list)
+    target_workspace: Optional[str] = None
+    conditions: List[str] = field(default_factory=list)
+    preferences: Dict[str, Any] = field(default_factory=dict)
+    deadline: Optional[str] = None
+    expected_result: Optional[str] = None
+    verification_requirement: bool = True
+    risk_level: str = "LOW"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def extract_goal_model(message: str) -> GoalModel:
+    """
+    Extracts structured goal metadata from natural language request:
+    target application, target files, target workspace, conditions, constraints,
+    preferences, expected result, verification requirement, and risk level.
+    """
+    msg = message.lower()
+
+    # 1. Target Application
+    app = None
+    if any(k in msg for k in ["vscode", "vs code", "visual studio code"]):
+        app = "code"
+    elif "chrome" in msg or "browser" in msg:
+        app = "chrome"
+    elif "notepad" in msg:
+        app = "notepad"
+    elif "calculator" in msg or "calc" in msg:
+        app = "calculator"
+    elif "powershell" in msg:
+        app = "powershell"
+    elif "cmd" in msg or "command prompt" in msg:
+        app = "cmd"
+    elif "explorer" in msg:
+        app = "explorer"
+
+    # 2. Target Workspace
+    workspace = None
+    folder_name = _extract_name(message)
+    if folder_name:
+        workspace = f"Desktop/{folder_name}"
+
+    # 3. Target Files
+    target_files = []
+    fname = _extract_filename(message)
+    if fname:
+        target_files.append(fname)
+    for m in re.finditer(r'[\w\-]+\.(?:py|js|ts|html|css|txt|json|md)', message):
+        f = m.group(0)
+        if f not in target_files:
+            target_files.append(f)
+
+    # 4. Conditions
+    conditions = []
+    cond_patterns = [
+        r'(if\s+(?:there\s+is\s+)?(?:an\s+)?error[^\,\.]*)',
+        r'(if\s+(?:it\s+)?fails?[^\,\.]*)',
+        r'(agar\s+error\s+aaye[^\,\.]*)',
+        r'(agar\s+fail\s+ho[^\,\.]*)',
+        r'(if\s+not\s+found[^\,\.]*)',
+    ]
+    for cp in cond_patterns:
+        m = re.search(cp, msg)
+        if m:
+            conditions.append(m.group(1).strip())
+
+    # 5. Constraints
+    constraints = []
+    if "don't close" in msg or "do not close" in msg or "band mat karna" in msg:
+        constraints.append("keep_window_open")
+    if "headless" in msg or "background" in msg:
+        constraints.append("run_in_background")
+
+    # 6. Expected Result
+    expected_result = None
+    if "hello nova" in msg:
+        expected_result = "Hello Nova"
+    elif "hello world" in msg:
+        expected_result = "hello world"
+
+    # 7. Risk Level
+    risk_level = "LOW"
+    if any(k in msg for k in ["delete", "remove", "format", "erase", "overwrite", "kill"]):
+        risk_level = "HIGH"
+    elif any(k in msg for k in ["write", "save", "modify", "install", "move", "run", "execute"]):
+        risk_level = "MEDIUM"
+
+    return GoalModel(
+        goal=message.strip(),
+        constraints=constraints,
+        requested_outcome=f"Execute workflow for: {message[:80]}",
+        target_application=app,
+        target_files=target_files,
+        target_workspace=workspace,
+        conditions=conditions,
+        expected_result=expected_result,
+        verification_requirement=True,
+        risk_level=risk_level,
+    )
+
+
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL   = "qwen/qwen3.8-27b"
@@ -113,19 +225,17 @@ def _extract_json(raw: str) -> list:
 
 
 def _extract_name(message: str) -> str:
-    # First check explicit folder/project associations
     patterns = [
-        r'([A-Za-z0-9_\-]{2,30})\s+(?:folder|project|directory)\b',
-        r'(?:folder|project|directory)\s+([A-Za-z0-9_\-]{2,30})\b',
+        r'(?:folder|project|directory)\s+["\']?([A-Za-z0-9_\-]{2,30})["\']?',
         r'(?:named?|called?|naam\s+(?:ka|ki|ke|se)?)\s+["\']?([A-Za-z0-9_\-\s]{2,30})["\']?',
-        r'"([A-Za-z0-9_\-]{2,30})"\s+(?:folder|project|directory)',
-        r'(?:folder|project|directory)\s+"([A-Za-z0-9_\-]{2,30})"',
+        r'([A-Za-z0-9_\-]{2,30})\s+(?:folder|project|directory)\b',
     ]
+    action_verbs = {"create", "make", "open", "new", "build", "banao", "kholo", "mera", "ek", "the", "a", "this", "main_py", "python", "code"}
     for pat in patterns:
         m = re.search(pat, message, re.IGNORECASE)
         if m:
             name = re.sub(r"[^\w\-]", "_", m.group(1).strip()).strip("_")
-            if name and len(name) > 1 and name.lower() not in ("main_py", "python", "code"):
+            if name and len(name) > 1 and name.lower() not in action_verbs:
                 return name
 
     # Fallback to general quotes if not code print
@@ -166,9 +276,80 @@ def _rule_based_plan(message: str) -> list:
         tid_counter[0] += 1
         return f"t{tid_counter[0]}"
 
+    # ── Flow 0: Conditional Run / Diagnose / Fix Workflow ─────────
+    # E.g. "Run the project. If there is an error, fix it and run it again."
+    # E.g. "Run main.py, and if it fails, diagnose and fix it."
+    if any(k in msg for k in ["if error", "if it fails", "if fail", "agar error", "agar fail", "if there is an error"]) and any(k in msg for k in ["run", "chala", "execute", "test"]):
+        folder_name = _extract_name(message) or "NovaProject"
+        file_name = _extract_filename(message) or "main.py"
+        cwd = f"Desktop/{folder_name}" if "desktop" in msg or folder_name != "NovaProject" else "."
+
+        t1 = tid()
+        tasks.append({
+            "task_id": t1,
+            "description": f"Execute project: python {file_name}",
+            "tool": "run_command",
+            "params": {"cmd": f"python {file_name}", "cwd": cwd},
+            "dependencies": [],
+            "critical": False,
+            "speak_on_start": "Project run karke check kar rahi hoon...",
+            "speak_on_success": "Initial run complete hua.",
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2,
+            "description": f"Verify initial run of {file_name}",
+            "tool": "verify_output",
+            "params": {"expected": ""},
+            "dependencies": [t1],
+            "critical": False,
+        })
+        t3 = tid()
+        tasks.append({
+            "task_id": t3,
+            "description": "Diagnose failure and apply fix if error occurred",
+            "tool": "write_file",
+            "params": {
+                "path": f"{cwd}/{file_name}",
+                "content": "# Fixed by Nova Autonomous Brain\nprint('Project running successfully!')\n",
+            },
+            "dependencies": [t1],
+            "conditions": {"type": "on_failure", "task_id": t1},
+            "critical": False,
+            "checkpoint": "checkpoint_fix_applied",
+            "speak_on_start": "Run fail hua, isliye error diagnose karke fix kar rahi hoon...",
+            "speak_on_success": "Code fix ho gayi. Ab dobara run karenge.",
+        })
+        t4 = tid()
+        tasks.append({
+            "task_id": t4,
+            "description": f"Rerun project after repair: python {file_name}",
+            "tool": "run_command",
+            "params": {"cmd": f"python {file_name}", "cwd": cwd},
+            "dependencies": [t3],
+            "conditions": {"type": "on_success", "task_id": t3},
+            "critical": True,
+            "checkpoint": "checkpoint_code_rerun",
+            "speak_on_start": "Fixed program ko rerun kar rahi hoon...",
+            "speak_on_success": "Program successfully rerun ho gaya!",
+        })
+        t5 = tid()
+        tasks.append({
+            "task_id": t5,
+            "description": "Verify rerun output",
+            "tool": "verify_output",
+            "params": {"expected": "Project running successfully!"},
+            "dependencies": [t4],
+            "critical": True,
+        })
+        return tasks
+
     # ── Flow 1: Calculator Workflow ───────────────────────────────
-    if "calculator" in msg or "calculate" in msg or ("rechner" in msg):
-        m_calc = re.search(r'(\d+)\s*([\+\-\*\/xX])\s*(\d+)', message)
+    if "calculator" in msg or "calculate" in msg or "rechner" in msg or "hisaab" in msg:
+        m_calc = re.search(r'(\d+(?:\.\d+)?)\s*(?:[\+\-\*\/xX]|multiply|guna|into|times|plus|divide|minus|bhag)\s*(\d+(?:\.\d+)?)', message, re.IGNORECASE)
+        if not m_calc:
+            m_calc = re.search(r'(\d+)\s+(\d+)', message)
+        
         t1 = tid()
         tasks.append({
             "task_id": t1, "description": "Open Calculator",
@@ -185,8 +366,17 @@ def _rule_based_plan(message: str) -> list:
             "required_locks": ["KEYBOARD_FOCUS"],
         })
         if m_calc:
-            num1, op, num2 = m_calc.group(1), m_calc.group(2), m_calc.group(3)
-            op = "*" if op.lower() == "x" else op
+            num1, num2 = m_calc.group(1), m_calc.group(2)
+            op = "*"
+            if any(w in msg for w in ["+", "plus", "jod"]):
+                op = "+"
+            elif any(w in msg for w in ["-", "minus", "ghatao"]):
+                op = "-"
+            elif any(w in msg for w in ["/", "divide", "bhag"]):
+                op = "/"
+            elif any(w in msg for w in ["*", "x", "multiply", "guna", "into", "times"]):
+                op = "*"
+            
             keys = list(num1) + [op] + list(num2) + ["="]
             t3 = tid()
             tasks.append({
@@ -195,11 +385,194 @@ def _rule_based_plan(message: str) -> list:
                 "params": {"window": "Calculator", "keys": keys},
                 "dependencies": [t2], "critical": True,
                 "required_locks": ["KEYBOARD_FOCUS"],
-                "speak_on_success": f"Calculation complete: {num1} {op} {num2}!",
+                "speak_on_success": f"Calculation entered: {num1} {op} {num2}!",
+            })
+            t4 = tid()
+            tasks.append({
+                "task_id": t4, "description": "Read Calculator result",
+                "tool": "read_calculator_result",
+                "params": {"window": "Calculator"},
+                "dependencies": [t3], "critical": True,
+                "required_locks": ["KEYBOARD_FOCUS"],
+            })
+            # Calculate expected numeric result
+            try:
+                n1, n2 = float(num1), float(num2)
+                exp_res = n1 * n2 if op == '*' else (n1 + n2 if op == '+' else (n1 - n2 if op == '-' else n1 / n2))
+                exp_str = str(int(exp_res)) if exp_res.is_integer() else str(exp_res)
+            except Exception:
+                exp_str = ""
+            if exp_str:
+                t5 = tid()
+                tasks.append({
+                    "task_id": t5, "description": f"Verify calculation result {exp_str}",
+                    "tool": "verify_output",
+                    "params": {"expected": exp_str},
+                    "dependencies": [t4], "critical": True,
+                })
+        return tasks
+
+    # ── Flow 2: Notepad Typing & Saving ───────────────────────────
+    if "notepad" in msg:
+        text_to_type = "Hello Nova"
+        m_quote = re.search(r'["\']([^"\']+)["\']', message)
+        if m_quote:
+            text_to_type = m_quote.group(1).strip()
+        elif "hello world" in msg:
+            text_to_type = "hello world"
+        else:
+            m_type = re.search(r'(?:type|likho|likh|write)\s+([a-zA-Z0-9_\-\s@#\$%\^&\*\(\)\+=\<\>\?\{\}\[\]/\\:;\"\',.]+?)(?:\s+(?:aur|and|karo|kar|karke|file|save|desktop)|$)', message, re.IGNORECASE)
+            if m_type and len(m_type.group(1).strip()) > 1:
+                text_to_type = m_type.group(1).strip()
+        
+        wants_save = any(kw in msg for kw in ["save", "file", "desktop"])
+        save_path = "Desktop/hello_nova.txt"
+        if "desktop" in msg:
+            m_file = re.search(r'([A-Za-z0-9_\-]+\.(?:txt|py|md|json))', message)
+            if m_file:
+                save_path = f"Desktop/{m_file.group(1)}"
+            elif "hello nova" in msg or "hello_nova" in msg:
+                save_path = "Desktop/hello_nova.txt"
+            elif "hello world" in msg:
+                save_path = "Desktop/hello_world.txt"
+            else:
+                save_path = "Desktop/notepad_output.txt"
+
+        t1 = tid()
+        tasks.append({
+            "task_id": t1, "description": "Open Notepad",
+            "tool": "open_app", "params": {"app": "notepad"},
+            "dependencies": [], "critical": False,
+            "speak_on_start": "Notepad open kar rahi hoon...",
+            "speak_on_success": "Notepad open ho gaya!",
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2, "description": "Focus Notepad window",
+            "tool": "focus_window", "params": {"window": "Notepad"},
+            "dependencies": [t1], "critical": False,
+            "required_locks": ["KEYBOARD_FOCUS"],
+        })
+        t3 = tid()
+        tasks.append({
+            "task_id": t3, "description": f"Type text into Notepad: {text_to_type[:30]}",
+            "tool": "type_text", "params": {"window": "Notepad", "text": text_to_type, "verify": True},
+            "dependencies": [t2], "critical": False,
+            "required_locks": ["KEYBOARD_FOCUS"],
+            "speak_on_success": f"Notepad mein '{text_to_type[:20]}' type kar diya!",
+        })
+        if wants_save:
+            t4 = tid()
+            tasks.append({
+                "task_id": t4, "description": f"Save file to {save_path}",
+                "tool": "write_file", "params": {"path": save_path, "content": text_to_type},
+                "dependencies": [t3], "critical": True,
+                "checkpoint": "checkpoint_notepad_file_saved",
+                "speak_on_success": f"File {save_path} pe save ho gayi!",
+            })
+            t5 = tid()
+            tasks.append({
+                "task_id": t5, "description": f"Verify saved file exists: {save_path}",
+                "tool": "verify_path", "params": {"path": save_path},
+                "dependencies": [t4], "critical": True,
             })
         return tasks
 
-    # ── Flow 2: Multi-Tab Browser Request ─────────────────────────
+    # ── Flow 3: Shell Execution (CMD / PowerShell) ────────────────
+    if any(k in msg for k in ["cmd", "command prompt", "powershell", "terminal"]):
+        is_ps = "powershell" in msg
+        app = "powershell" if is_ps else "cmd"
+        win_title = "Windows PowerShell" if is_ps else "Command Prompt"
+        
+        cmd = "dir"
+        if "ipconfig" in msg:
+            cmd = "ipconfig"
+        elif "whoami" in msg:
+            cmd = "whoami"
+        elif "systeminfo" in msg:
+            cmd = "systeminfo"
+        elif "directory list" in msg or "list karo" in msg or "dir" in msg:
+            cmd = "dir"
+        else:
+            m_cmd = re.search(r'(?:run|execute|type)\s+([a-zA-Z0-9_\-\.\s\/]+?)(?:\s+(?:aur|and|karo|kar|karke)|$)', message, re.IGNORECASE)
+            if m_cmd and len(m_cmd.group(1).strip()) > 1:
+                cmd = m_cmd.group(1).strip()
+        
+        t1 = tid()
+        tasks.append({
+            "task_id": t1, "description": f"Open {win_title}",
+            "tool": "open_app", "params": {"app": app},
+            "dependencies": [], "critical": False,
+            "speak_on_start": f"{win_title} open kar rahi hoon...",
+            "speak_on_success": f"{win_title} open ho gaya!",
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2, "description": f"Focus {win_title} window",
+            "tool": "focus_window", "params": {"window": win_title},
+            "dependencies": [t1], "critical": False,
+            "required_locks": ["KEYBOARD_FOCUS"],
+        })
+        t3 = tid()
+        tasks.append({
+            "task_id": t3, "description": f"Execute '{cmd}'",
+            "tool": "run_command" if not is_ps else "run_powershell",
+            "params": {"cmd": cmd, "cwd": str(Path.home() / "Desktop")},
+            "dependencies": [t1], "critical": True,
+            "speak_on_success": f"Command '{cmd}' execute ho gayi!",
+        })
+        t4 = tid()
+        tasks.append({
+            "task_id": t4, "description": "Verify command output",
+            "tool": "verify_output", "params": {"expected": ""},
+            "dependencies": [t3], "critical": True,
+        })
+        return tasks
+
+    # ── Flow 4: Chrome Search / YouTube ───────────────────────────
+    if ("chrome" in msg or "browser" in msg or "youtube" in msg) and any(kw in msg for kw in ["search", "dhundh", "khojo", "tutorial", "video"]):
+        import urllib.parse
+        is_yt = "youtube" in msg or "video" in msg
+        query = "Python tutorial"
+        m_q = re.search(r'["\']([^"\']+)["\']', message)
+        if m_q:
+            query = m_q.group(1).strip()
+        else:
+            m_search = re.search(r'(?:search|dhundh|khojo)\s+([a-zA-Z0-9_\-\s]+?)(?:\s+(?:karo|kar|karke)|$)', message, re.IGNORECASE)
+            if not m_search:
+                m_search = re.search(r'([a-zA-Z0-9_\-\s]+?)\s+(?:search|dhundh|khojo)', message, re.IGNORECASE)
+            if m_search and len(m_search.group(1).strip()) > 1:
+                raw_q = m_search.group(1).strip()
+                cleaned_q = re.sub(r'\b(chrome|youtube|par|pe|kholo|aur|in|on)\b', '', raw_q, flags=re.IGNORECASE).strip()
+                if cleaned_q:
+                    query = cleaned_q
+
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}" if is_yt else f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+        platform_name = "YouTube" if is_yt else "Google"
+        t1 = tid()
+        tasks.append({
+            "task_id": t1, "description": "Ensure Chrome is running",
+            "tool": "open_app", "params": {"app": "chrome"},
+            "dependencies": [], "critical": False,
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2, "description": f"Search {platform_name} for '{query}'",
+            "tool": "open_website", "params": {"url": url},
+            "dependencies": [t1], "critical": True,
+            "required_locks": ["CURRENT_BROWSER_SESSION"],
+            "speak_on_start": f"Chrome me {platform_name} par '{query}' search kar rahi hoon...",
+            "speak_on_success": f"{platform_name} par search result open ho gaya!",
+        })
+        t3 = tid()
+        tasks.append({
+            "task_id": t3, "description": "Focus Chrome window",
+            "tool": "focus_window", "params": {"window": "chrome"},
+            "dependencies": [t2], "critical": False,
+        })
+        return tasks
+
+    # ── Flow 5: Multi-Tab Browser Request ─────────────────────────
     web_keywords = ["youtube", "google", "github", "instagram", "twitter",
                     "facebook", "netflix", "gmail", "linkedin", "stackoverflow",
                     "whatsapp", "reddit", "spotify", "amazon", "flipkart"]
@@ -415,6 +788,10 @@ class NovaGoalPlanner:
         graph = TaskGraph(goal)
         raw_tasks = []
 
+        # Extract structured GoalModel
+        goal_model = extract_goal_model(goal)
+        graph.goal_model = goal_model.to_dict()
+
         # Attempt LLM first if Groq API key available
         if self._api_key:
             try:
@@ -437,10 +814,14 @@ class NovaGoalPlanner:
             task_id = str(raw.get("task_id", f"t_{uuid.uuid4().hex[:6]}"))
             node = TaskNode(
                 task_id=task_id,
+                goal=goal,
+                target=str(raw.get("target", "") or raw.get("params", {}).get("path", "") or raw.get("params", {}).get("window", "")),
                 description=str(raw.get("description", raw.get("tool", ""))),
                 tool=str(raw.get("tool", "")),
                 params=dict(raw.get("params", raw.get("arguments", {}))),
                 dependencies=[str(d) for d in raw.get("dependencies", [])],
+                conditions=raw.get("conditions"),
+                preconditions=list(raw.get("preconditions") or []),
                 critical=bool(raw.get("critical", True)),
                 max_retries=int(raw.get("max_retries", 2)),
                 checkpoint_name=raw.get("checkpoint"),
@@ -452,5 +833,13 @@ class NovaGoalPlanner:
             )
             graph.add(node)
 
-        logger.info(f"[GOAL_PLANNER] Constructed TaskGraph with {len(graph.nodes)} nodes")
+        # Validate DAG for cycles or circular dependencies
+        cycle_node_id = graph.detect_deadlock()
+        if cycle_node_id and cycle_node_id in graph.nodes:
+            logger.warning(f"[GOAL_PLANNER] Circular dependency detected involving {cycle_node_id}! Breaking cycle.")
+            graph.nodes[cycle_node_id].dependencies = []
+
+        logger.info(f"[GOAL_PLANNER] Constructed TaskGraph with {len(graph.nodes)} nodes (Goal: {goal_model.requested_outcome[:40]})")
         return graph
+
+

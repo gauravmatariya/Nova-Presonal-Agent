@@ -447,15 +447,39 @@ _STEP_CONNECTORS = re.compile(
 def _is_multi_step(msg: str) -> bool:
     """
     Returns True when the message contains a compound multi-step request
-    spanning at least two different action domains.
+    spanning at least two different action domains or compound computer workflows.
     Single-action requests return False so they continue to use the fast path.
     """
     msg_lower = msg.lower()
 
-    # Special case: Calculator with math operation
-    if ("calculator" in msg_lower or "calculate" in msg_lower) and any(
-        sym in msg_lower for sym in ["*", "+", "-", "/", "x", "multiply", "guna", "divide", "plus", "minus", "="]
+    # Special case 1: Calculator with math operation
+    if ("calculator" in msg_lower or "calculate" in msg_lower or "hisaab" in msg_lower) and any(
+        sym in msg_lower for sym in ["*", "+", "-", "/", "x", "multiply", "guna", "into", "times", "divide", "plus", "minus", "=", "answer", "batao"]
     ):
+        return True
+
+    # Special case 2: Notepad with typing and/or saving
+    if "notepad" in msg_lower and any(
+        sym in msg_lower for sym in ["type", "likh", "likho", "write", "save", "desktop", "aur", "and"]
+    ):
+        return True
+
+    # Special case 3: CMD / PowerShell with command execution or listing
+    if any(term in msg_lower for term in ["cmd", "command prompt", "powershell", "terminal"]) and any(
+        sym in msg_lower for sym in ["run", "list", "dir", "ipconfig", "execute", "chala", "chalao", "type", "command", "aur"]
+    ):
+        return True
+
+    # Special case 4: Chrome with search, YouTube, or tab workflow
+    if any(term in msg_lower for term in ["chrome", "browser"]) and any(
+        sym in msg_lower for sym in ["search", "youtube", "google", "dhundh", "khojo", "tab", "tabs", "aur"]
+    ) and any(kw in msg_lower for kw in ["search", "youtube", "google", "dhundh", "khojo", "tabs", "aur", "and"]):
+        return True
+
+    # Special case 5: VS Code multi-step workflow
+    if any(term in msg_lower for term in ["vscode", "vs code", "code"]) and any(
+        sym in msg_lower for sym in ["project", "file", "agent.py", "function", "save", "run", "edit", "aur", "then", "karo"]
+    ) and any(kw in msg_lower for kw in ["save", "run", "add", "function", "edit", "aur"]):
         return True
 
     # Signal 1: explicit step connectors

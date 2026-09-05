@@ -55,6 +55,7 @@ ALLOWED_ACTIONS = {
     "open_app", "launch_app", "close_app",
     "focus_window", "minimize_window", "maximize_window", "restore_window",
     "type_text", "key_press", "key_combo", "hotkey",
+    "read_calculator_result", "read_calc",
     "mouse_click", "mouse_move", "mouse_scroll", "mouse_double_click", "mouse_right_click",
     "get_clipboard", "set_clipboard", "paste",
     "open_url", "open_tab", "open_tabs", "search_web", "navigate_tab",
@@ -427,6 +428,8 @@ class ActionEngine:
             "key_press":         self._key_press,
             "key_combo":         self._key_combo,
             "hotkey":            self._key_combo,
+            "read_calculator_result": self._read_calculator_result,
+            "read_calc":         self._read_calculator_result,
             # Mouse
             "mouse_click":       self._mouse_click,
             "mouse_double_click": self._mouse_double_click,
@@ -570,7 +573,7 @@ class ActionEngine:
     # ── Keyboard Automation ───────────────────────────────────────
 
     def _type_text(self, target: str, params: Dict) -> Dict:
-        target_win = params.get("target_window")
+        target_win = params.get("target_window") or params.get("window")
         text = params.get("text", target)
         speed = params.get("speed", "normal")
         try:
@@ -586,8 +589,20 @@ class ActionEngine:
         except Exception as e:
             return {"success": False, "action": "type_text", "target": target[:50], "message": str(e)}
 
+    def _read_calculator_result(self, target: str, params: Dict) -> Dict:
+        win_name = target or params.get("target_window") or params.get("window", "Calculator")
+        try:
+            from modules.automation import ReliableTyper
+            typer = ReliableTyper()
+            res = typer.read_calculator_result(win_name)
+            res["action"] = "read_calculator_result"
+            res["target"] = win_name
+            return res
+        except Exception as e:
+            return {"success": False, "action": "read_calculator_result", "target": win_name, "message": str(e)}
+
     def _key_press(self, target: str, params: Dict) -> Dict:
-        target_win = params.get("target_window")
+        target_win = params.get("target_window") or params.get("window")
         count = int(params.get("count", 1))
         try:
             from modules.automation import ReliableTyper
@@ -603,7 +618,7 @@ class ActionEngine:
             return {"success": False, "action": "key_press", "target": target, "message": str(e)}
 
     def _key_combo(self, target: str, params: Dict) -> Dict:
-        target_win = params.get("target_window")
+        target_win = params.get("target_window") or params.get("window")
         keys = [k.strip().lower() for k in target.split("+")]
         try:
             from modules.automation import ReliableTyper

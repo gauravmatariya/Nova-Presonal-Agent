@@ -25,7 +25,8 @@
 import React, {
   useState, useEffect, useRef, useCallback,
 } from 'react';
-import NovaCompanion from './components/NovaCompanion.jsx';
+import NovaHUD from './components/NovaHUD.jsx';
+import ErrorBoundary from './ErrorBoundary.jsx';
 import HologramView from './components/HologramView.jsx';
 import { askBrainStream, abortBrainRequest } from './services/brain.js';
 import { getNovaTTS } from './services/voice.js';
@@ -304,7 +305,11 @@ function ChatBubble({ role, text, emotion }) {
 
 // ── Main App ────────────────────────────────────────────────────────
 function NovaMainApp() {
-  const novaRef      = useRef(null);  // NovaVRM imperative API
+  const novaRef      = useRef({
+    setEmotion: () => {},
+    stopAudio: () => {},
+    isReady: () => false,
+  });
   const chatEndRef   = useRef(null);  // auto-scroll
   const ttsRef       = useRef(null);  // NovaTTS instance
   const engineRef    = useRef(null);  // wakeWord engine singleton
@@ -321,7 +326,7 @@ function NovaMainApp() {
   const [inputText,     setInputText]     = useState('');
   const [backendOnline, setBackendOnline] = useState(false);
   const [isMicAvail,    setIsMicAvail]    = useState(false);
-  const [vrmLoaded,     setVrmLoaded]     = useState(false);
+  const [vrmLoaded,     setVrmLoaded]     = useState(true);
   const [loadPct,       setLoadPct]       = useState(0);
   const [isLiveMode,    setIsLiveMode]    = useState(false);
   // Partial streaming text shown before full response is ready
@@ -1286,100 +1291,16 @@ function NovaMainApp() {
         </div>
       )}
 
-      {/* ── LAYER 0 (z-0): 3D VRM Canvas + loading overlay ── */}
-      <div 
-        style={{ position: 'absolute', inset: 0, zIndex: 0, pointerEvents: 'auto' }}
-        onMouseEnter={() => setIsHoveringNova(true)}
-        onMouseLeave={() => setIsHoveringNova(false)}
-      >
-        <NovaCompanion
-          ref={novaRef}
-          onLoaded={handleVrmLoaded}
-          onLoadProgress={setLoadPct}
-          isFloatingMode={isFloatingMode}
-          onError={(e) => console.error('[App] VRM Error:', e)}
+      {/* ── LAYER 0 (z-0): Nova Cinematic 3D HUD UI (Phase 1) ── */}
+      <ErrorBoundary>
+        <NovaHUD
+          state={status}
+          audioVolume={typeof window !== 'undefined' && typeof window.__novaMouth === 'number' ? window.__novaMouth : 0}
+          isListening={status === 'listening' || status === 'waking'}
+          isSpeaking={status === 'speaking'}
+          isLive={isLive}
         />
-        
-        {/* Hologram Hover Controls — shown when hovering the floating avatar */}
-        {isFloatingMode && isHoveringNova && (
-          <div style={{
-            position: 'absolute',
-            bottom: 20,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '6px 12px',
-            background: 'rgba(4,12,30,0.92)',
-            backdropFilter: 'blur(20px)',
-            border: '1px solid rgba(0,229,255,0.3)',
-            borderRadius: 20,
-            zIndex: 200,
-            pointerEvents: 'auto',
-            WebkitAppRegion: 'drag',
-            boxShadow: '0 4px 20px rgba(0,0,0,0.6)',
-          }}>
-            {/* Drag label */}
-            <span style={{
-              fontFamily: 'Orbitron, sans-serif',
-              fontSize: '0.55rem',
-              color: 'rgba(0,229,255,0.7)',
-              letterSpacing: '0.1em',
-              WebkitAppRegion: 'no-drag',
-              pointerEvents: 'none',
-            }}>⠿ DRAG</span>
-
-            <div style={{ width: 1, height: 14, background: 'rgba(0,229,255,0.2)' }} />
-
-            {/* Live Mode toggle */}
-            <button
-              id="nova-hologram-mic"
-              onClick={toggleLiveMode}
-              style={{
-                background: isLive ? 'rgba(16,255,170,0.15)' : 'transparent',
-                border: isLive ? '1px solid rgba(16,255,170,0.4)' : 'none',
-                cursor: 'pointer',
-                WebkitAppRegion: 'no-drag',
-                padding: '4px 8px',
-                borderRadius: 8,
-                color: isLive ? '#10ffaa' : 'rgba(0,229,255,0.8)',
-                fontSize: '0.7rem',
-              }}
-              title={isLive ? 'Stop Live Mode' : 'Start Live Mode'}
-            >
-              {isLive ? '⏹ STOP' : '🎙'}
-            </button>
-
-            <div style={{ width: 1, height: 14, background: 'rgba(0,229,255,0.2)' }} />
-
-            {/* Close hologram — hides visual only, Nova keeps running */}
-            <button
-              id="nova-hologram-close"
-              onClick={() => {
-                setIsFloatingMode(false);
-                if (window.novaDesktop?.setIgnoreMouseEvents) {
-                  window.novaDesktop.setIgnoreMouseEvents(false);
-                }
-              }}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                WebkitAppRegion: 'no-drag',
-                padding: '4px 6px',
-                borderRadius: 6,
-                color: 'rgba(255,80,80,0.8)',
-                fontSize: '0.7rem',
-                transition: 'color 0.2s',
-              }}
-              title="Hide hologram (Nova keeps running)"
-              onMouseEnter={e => e.currentTarget.style.color = '#ff3366'}
-              onMouseLeave={e => e.currentTarget.style.color = 'rgba(255,80,80,0.8)'}
-            >✕</button>
-          </div>
-        )}
-      </div>
+      </ErrorBoundary>
 
       {/* ── LAYER 1 (z-10): Ambient gradients ── */}
       {!isFloatingMode && <AmbientBg status={status} />}

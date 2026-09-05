@@ -92,17 +92,22 @@ const createMainWindow = () => {
   mainWindow.on('resized', saveBounds);
   mainWindow.on('moved', saveBounds);
 
-  // Close vs Hide Lifecycle:
-  // Normal window CLOSE intercepts the event and hides the window to the system tray,
-  // keeping background runtime, wake word, and ongoing tasks running.
-  // Full application termination occurs ONLY when global.isQuitting is true.
+  // Close Lifecycle:
+  // Window Close [X] triggers authoritative full shutdown (Terminates all Nova processes)
   mainWindow.on('close', (event) => {
     if (!global.isQuitting) {
       event.preventDefault();
-      console.log('[Nova] Window close intercepted — hiding to system tray / background runtime');
-      mainWindow.setOpacity(0);
-      mainWindow.setIgnoreMouseEvents(true, { forward: true });
-      mainWindow.webContents.send('window-hidden');
+      console.log('[Nova] Window [X] closed — executing authoritative full shutdown');
+      mainWindow.removeAllListeners('close');
+      const { app } = require('electron');
+      setImmediate(() => {
+        if (app.__requestFullShutdown) {
+          app.__requestFullShutdown('WINDOW_CLOSE_BTN');
+        } else {
+          global.isQuitting = true;
+          app.quit();
+        }
+      });
     }
   });
 

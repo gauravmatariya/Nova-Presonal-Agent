@@ -49,9 +49,11 @@ class TaskStatus:
     REPLANNING      = "REPLANNING"
     BLOCKED             = "BLOCKED"
     BLOCKED_BY_CONFLICT = "BLOCKED_BY_CONFLICT"
+    BLOCKED_BY_DEADLOCK = "BLOCKED_BY_DEADLOCK"
     NEEDS_USER          = "NEEDS_USER"
     CANCELLED           = "CANCELLED"
     INTERRUPTED         = "INTERRUPTED"
+    PAUSED              = "PAUSED"
     COMPLETED           = "COMPLETED"
     SKIPPED             = "SKIPPED"
 
@@ -118,6 +120,8 @@ class ErrorClass:
 
     PLAN_INVALID               = "PLAN_INVALID"
     DEPENDENCY_BLOCKED         = "DEPENDENCY_BLOCKED"
+    DEADLOCK_DETECTED          = "DEADLOCK_DETECTED"
+    PRECONDITION_FAILED        = "PRECONDITION_FAILED"
     CONTEXT_LOST               = "CONTEXT_LOST"
     RESOURCE_BUSY              = "RESOURCE_BUSY"
     UNKNOWN_FAILURE            = "UNKNOWN_FAILURE"
@@ -145,6 +149,9 @@ class OrchestratorEvent:
     TASK_READY            = "TASK_READY"
     TASK_STARTED          = "TASK_STARTED"
     TASK_RESULT           = "TASK_RESULT"
+    TASK_PAUSED           = "TASK_PAUSED"
+    TASK_RESUMED          = "TASK_RESUMED"
+    DEADLOCK_DETECTED     = "DEADLOCK_DETECTED"
     VERIFICATION_STARTED  = "VERIFICATION_STARTED"
     VERIFICATION_RESULT   = "VERIFICATION_RESULT"
     TASK_SUCCESS          = "TASK_SUCCESS"
@@ -155,8 +162,10 @@ class OrchestratorEvent:
     PLAN_DIFF             = "PLAN_DIFF"
     CHECKPOINT            = "CHECKPOINT"
     GOAL_VERIFICATION     = "GOAL_VERIFICATION"
+    GOAL_VERIFIED         = "GOAL_VERIFIED"
     GOAL_COMPLETED        = "GOAL_COMPLETED"
     DEBUG                 = "DEBUG"
+
 
 
 @dataclass
@@ -247,6 +256,7 @@ class ResourceLockManager:
         }
         self._file_locks: Dict[str, threading.Lock] = {}
         self._file_lock_mutex = threading.Lock()
+        self._task_held_locks: Dict[str, List[tuple]] = {}
 
     def get_lock(self, name: str) -> threading.Lock:
         if name in self._locks:
@@ -263,15 +273,46 @@ class ResourceLockManager:
                 self._locks[name] = threading.Lock()
             return self._locks[name]
 
-    def acquire_locks(self, lock_names: List[str]):
-        """Acquires multiple locks in consistent alphabetical order to prevent deadlock."""
-        sorted_names = sorted(list(set(lock_names)))
+    def acquire_locks(self, task_or_locks, lock_names: Optional[List[str]] = None, blocking: bool = False):
+        """
+        Acquires multiple locks in consistent alphabetical order to prevent deadlock.
+        Supports:
+          acquire_locks(["KEYBOARD_FOCUS"]) -> returns list of acquired tuples
+          acquire_locks("task_1", ["KEYBOARD_FOCUS"]) -> returns True/False
+        """
+        if isinstance(task_or_locks, str) and lock_names is not None:
+            task_id = task_or_locks
+            names = lock_names
+            is_task_scoped = True
+        elif isinstance(task_or_locks, list):
+            task_id = None
+            names = task_or_locks
+            is_task_scoped = False
+            blocking = True
+        else:
+            task_id = str(task_or_locks)
+            names = lock_names or []
+            is_task_scoped = True
+
+        sorted_names = sorted(list(set(names)))
         acquired = []
         try:
             for name in sorted_names:
                 lock = self.get_lock(name)
-                lock.acquire()
+                ok = lock.acquire(blocking=blocking)
+                if not ok:
+                    # Rollback partially acquired locks
+                    for _, lk in reversed(acquired):
+                        try:
+                            lk.release()
+                        except RuntimeError:
+                            pass
+                    return False if is_task_scoped else []
                 acquired.append((name, lock))
+
+            if is_task_scoped and task_id:
+                self._task_held_locks[task_id] = acquired
+                return True
             return acquired
         except Exception:
             for _, lock in reversed(acquired):
@@ -281,12 +322,20 @@ class ResourceLockManager:
                     pass
             raise
 
-    def release_locks(self, acquired: List[tuple]):
+    def release_locks(self, task_or_acquired):
+        if isinstance(task_or_acquired, str):
+            acquired = self._task_held_locks.pop(task_or_acquired, [])
+        elif isinstance(task_or_acquired, list):
+            acquired = task_or_acquired
+        else:
+            acquired = []
+
         for _, lock in reversed(acquired):
             try:
                 lock.release()
             except RuntimeError:
                 pass
+
 
 
 _RESOURCE_LOCKS = ResourceLockManager()
@@ -306,6 +355,10 @@ class TaskNode:
     parent_task_id:    Optional[str]  = None
     task_type:         str            = "atomic"  # atomic, composite, recovery
     status:            str            = TaskStatus.PENDING
+    goal:              str            = ""
+    target:            Optional[str]  = None
+    conditions:        Optional[Dict[str, Any]] = None
+    preconditions:     List[Dict[str, Any]] = field(default_factory=list)
     result:            Dict[str, Any] = field(default_factory=dict)
     expected_result:   Optional[str]  = None
     actual_result:     Optional[Dict[str, Any]] = None
@@ -324,6 +377,7 @@ class TaskNode:
     speak_on_success:  Optional[str]  = None
     speak_on_fail:     Optional[str]  = None
     created_at:        float          = field(default_factory=time.time)
+    started_at:        Optional[float]= None
     completed_at:      Optional[float]= None
 
     @property
@@ -333,6 +387,13 @@ class TaskNode:
     @arguments.setter
     def arguments(self, val: Dict[str, Any]):
         self.params = val
+
+    def mark_running(self):
+        self.status = TaskStatus.RUNNING
+        self.started_at = time.time()
+
+    def mark_paused(self):
+        self.status = TaskStatus.PAUSED
 
     def mark_success(self, result: dict, verification: Optional[dict] = None):
         self.status = TaskStatus.SUCCESS
@@ -371,10 +432,14 @@ class TaskNode:
         return {
             "taskId": self.task_id,
             "parentTaskId": self.parent_task_id,
+            "goal": self.goal,
+            "target": self.target,
             "description": self.description,
             "taskType": self.task_type,
             "status": self.status,
             "dependencies": self.dependencies,
+            "conditions": self.conditions,
+            "preconditions": self.preconditions,
             "tool": self.tool,
             "arguments": self.params,
             "expectedResult": self.expected_result,
@@ -389,6 +454,7 @@ class TaskNode:
             "critical": self.critical,
             "requiredLocks": self.required_locks,
             "createdAt": self.created_at,
+            "startedAt": self.started_at,
             "completedAt": self.completed_at,
         }
 
@@ -403,6 +469,10 @@ class TaskNode:
             parent_task_id=data.get("parentTaskId", data.get("parent_task_id")),
             task_type=data.get("taskType", data.get("task_type", "atomic")),
             status=data.get("status", TaskStatus.PENDING),
+            goal=data.get("goal", ""),
+            target=data.get("target"),
+            conditions=data.get("conditions"),
+            preconditions=data.get("preconditions", []),
             result=data.get("actualResult", data.get("result", {})),
             expected_result=data.get("expectedResult", data.get("expected_result")),
             actual_result=data.get("actualResult", data.get("actual_result")),
@@ -420,6 +490,7 @@ class TaskNode:
             speak_on_success=data.get("speak_on_success"),
             speak_on_fail=data.get("speak_on_fail"),
             created_at=data.get("createdAt", data.get("created_at", time.time())),
+            started_at=data.get("startedAt", data.get("started_at")),
             completed_at=data.get("completedAt", data.get("completed_at")),
         )
 
@@ -519,6 +590,8 @@ class TaskGraph:
     def __init__(self, goal: str, task_id: Optional[str] = None):
         self.task_id     = task_id or f"task_{uuid.uuid4().hex[:8]}"
         self.goal        = goal
+        self.goal_model: Optional[Dict[str, Any]] = None
+        self.version     = 1
         self.nodes:      Dict[str, TaskNode] = {}
         self.order:      List[str]           = []
         self.context:    Dict[str, Any]      = {
@@ -537,6 +610,8 @@ class TaskGraph:
             "completed_tasks":     [],
             "failed_tasks":        [],
             "checkpoints":         {},
+            "artifacts":           {},
+            "task_results":        {},
         }
         self.cancelled   = False
         self.checkpoints: Dict[str, Dict[str, Any]] = {}
@@ -567,6 +642,7 @@ class TaskGraph:
         Preserves completed work, marks failed_node_id as SKIPPED, inserts replacement_nodes,
         and rewires downstream dependencies to depend on replacement_nodes.
         """
+        self.version += 1
         failed_node = self.nodes.get(failed_node_id)
         if failed_node:
             failed_node.status = TaskStatus.SKIPPED
@@ -603,10 +679,10 @@ class TaskGraph:
         diff = PlanDiff(
             removed_tasks=[failed_node_id],
             added_tasks=added_dicts,
-            reason=reason or f"Replanned after failure of {failed_node_id}"
+            reason=reason or f"Replanned after failure of {failed_node_id} (Plan v{self.version})"
         )
         self.plan_diffs.append(diff)
-        logger.info(f"[ORCHESTRATOR] Replanned downstream for {failed_node_id}: {diff.to_dict()}")
+        logger.info(f"[ORCHESTRATOR] Replanned downstream (Plan v{self.version}) for {failed_node_id}: {diff.to_dict()}")
         return diff
 
     def verify_checkpoint(self, checkpoint_name: str) -> bool:
@@ -629,14 +705,50 @@ class TaskGraph:
         return True
 
     def get_ready_tasks(self) -> List[TaskNode]:
-        """Returns all tasks whose status is PENDING and all dependencies are verified SUCCESS."""
+        """
+        Returns all tasks whose status is PENDING and all dependencies and conditions are met.
+        Sorts ready tasks by priority (Critical > High > Normal > Low) to ensure fair scheduling.
+        """
         ready = []
         for tid in self.order:
             node = self.nodes.get(tid)
             if not node or node.status != TaskStatus.PENDING:
                 continue
 
-            # Check dependency states
+            # ── 1. Evaluate Explicit Node Conditions ──
+            if node.conditions and isinstance(node.conditions, dict):
+                cond = node.conditions
+                ctype = cond.get("type", "").lower()
+                target_tid = cond.get("task_id") or (node.dependencies[0] if node.dependencies else None)
+                target_node = self.nodes.get(target_tid) if target_tid else None
+
+                if ctype == "on_failure":
+                    if not target_node:
+                        pass
+                    elif target_node.status in (TaskStatus.FAILED, TaskStatus.BLOCKED, TaskStatus.CANCELLED):
+                        # Parent failed! This conditional recovery/fix task is READY
+                        pass
+                    elif target_node.status == TaskStatus.SUCCESS:
+                        # Parent succeeded! No fix needed, cleanly skip this task
+                        node.mark_skipped()
+                        continue
+                    else:
+                        # Parent still running or pending
+                        continue
+
+                elif ctype == "on_success":
+                    if not target_node:
+                        pass
+                    elif target_node.status == TaskStatus.SUCCESS:
+                        # Parent succeeded! Proceed
+                        pass
+                    elif target_node.status in (TaskStatus.FAILED, TaskStatus.BLOCKED, TaskStatus.CANCELLED, TaskStatus.SKIPPED):
+                        node.mark_skipped()
+                        continue
+                    else:
+                        continue
+
+            # ── 2. Check Standard Dependencies ──
             all_deps_success = True
             any_dep_failed = False
             for dep_id in node.dependencies:
@@ -644,6 +756,9 @@ class TaskGraph:
                 if not dep_node:
                     continue
                 if dep_node.status in (TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.BLOCKED):
+                    # Check if this node is an explicit on_failure handler
+                    if node.conditions and node.conditions.get("type") == "on_failure":
+                        continue
                     any_dep_failed = True
                     break
                 # Dependency-Aware Verification Gate: dependency must have passed verification
@@ -663,7 +778,82 @@ class TaskGraph:
             if all_deps_success:
                 node.status = TaskStatus.READY
                 ready.append(node)
+
+        # ── 3. Priority Sorting (Critical/High tasks executed first) ──
+        ready.sort(key=lambda n: n.priority, reverse=True)
         return ready
+
+    def detect_deadlock(self) -> Optional[str]:
+        """
+        Detects circular dependencies or unresolvable wait states where tasks are pending
+        but no progress can be made.
+        """
+        pending = [n for n in self.nodes.values() if n.status == TaskStatus.PENDING]
+        if not pending:
+            return None
+        running = [n for n in self.nodes.values() if n.status == TaskStatus.RUNNING]
+        if running:
+            return None
+
+        # Cycle detection using in-degree (Kahn's algorithm)
+        in_degree = {nid: 0 for nid in self.nodes}
+        graph_edges = {nid: [] for nid in self.nodes}
+        for nid, node in self.nodes.items():
+            for dep in node.dependencies:
+                if dep in self.nodes:
+                    graph_edges[dep].append(nid)
+                    in_degree[nid] += 1
+
+        queue = [nid for nid, deg in in_degree.items() if deg == 0]
+        visited_count = 0
+        while queue:
+            curr = queue.pop(0)
+            visited_count += 1
+            for neighbor in graph_edges[curr]:
+                in_degree[neighbor] -= 1
+                if in_degree[neighbor] == 0:
+                    queue.append(neighbor)
+
+        if visited_count < len(self.nodes):
+            return f"Circular dependency cycle detected among {len(self.nodes) - visited_count} tasks in DAG"
+
+        # Check if all remaining pending nodes have dead-end dependencies
+        terminal_blocked = 0
+        for p in pending:
+            for dep_id in p.dependencies:
+                dep_node = self.nodes.get(dep_id)
+                if dep_node and dep_node.status in (TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.BLOCKED):
+                    terminal_blocked += 1
+                    break
+        if terminal_blocked == len(pending):
+            return "All remaining pending tasks are blocked by terminal dependencies"
+
+        return None
+
+    def get_compressed_context(self) -> Dict[str, Any]:
+        """
+        Returns a compressed, token-efficient view of task state for large 50+ / 100+ task graphs.
+        Prevents unbounded context growth while preserving critical milestones.
+        """
+        recent_completed = self.context.get("completed_tasks", [])[-3:]
+        recent_info = [
+            {"taskId": tid, "desc": self.nodes[tid].description, "tool": self.nodes[tid].tool}
+            for tid in recent_completed if tid in self.nodes
+        ]
+        return {
+            "taskId": self.task_id,
+            "goal": self.goal,
+            "version": self.version,
+            "workspace": self.context.get("current_workspace", ""),
+            "currentFolder": self.context.get("current_folder", ""),
+            "currentFile": self.context.get("current_file", ""),
+            "currentApp": self.context.get("current_application", ""),
+            "lastExitCode": self.context.get("last_exit_code", 0),
+            "summary": self.summary(),
+            "artifacts": self.context.get("artifacts", {}),
+            "activeCheckpoints": list(self.checkpoints.keys()),
+            "recentCompleted": recent_info,
+        }
 
     def any_failed_critical(self) -> bool:
         return any(
@@ -677,6 +867,7 @@ class TaskGraph:
             TaskStatus.FAILED,
             TaskStatus.SKIPPED,
             TaskStatus.BLOCKED,
+            TaskStatus.BLOCKED_BY_DEADLOCK,
             TaskStatus.CANCELLED,
             TaskStatus.COMPLETED,
         )
@@ -1456,6 +1647,7 @@ class ToolDispatcher:
     def dispatch(self, node: TaskNode, context: Dict[str, Any]) -> dict:
         tool = node.tool
         params = self._resolve_params(dict(node.params), context)
+        node.params.update(params)
         logger.info(f"[ORCHESTRATOR] dispatching tool='{tool}' params={params}")
 
         try:
@@ -1466,72 +1658,110 @@ class ToolDispatcher:
                 path = params.get("path", "Desktop/Nova_Project")
                 from modules.nova_workspace_agent import resolve_path
                 p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                abs_path = str(p)
                 if p.exists() and p.is_dir():
-                    resolved_path = str(p)
-                    context["current_folder"] = resolved_path
-                    context["last_folder"] = resolved_path
+                    context["current_folder"] = abs_path
+                    context["last_folder"] = abs_path
                     context["last_folder_name"] = p.name
                     return {
-                        "success": True, "tool": tool, "target": resolved_path,
+                        "success": True, "tool": tool, "target": abs_path,
                         "message": f"Folder already exists: {p.name}",
-                        "verification": {"passed": True, "type": "DIRECTORY_EXISTS", "observed_state": {"path": resolved_path}}
+                        "verification": {"passed": True, "type": "DIRECTORY_EXISTS", "observed_state": {"path": abs_path}}
                     }
-                res = engine.execute("create_folder", path, params, source="orchestrator")
+                res = engine.execute("create_folder", abs_path, params, source="orchestrator")
                 if res.get("success"):
-                    resolved_path = res.get("output", {}).get("path") or path
+                    resolved_path = res.get("output", {}).get("path") or abs_path
                     context["current_folder"] = resolved_path
                     context["last_folder"] = resolved_path
                     context["last_folder_name"] = os.path.basename(resolved_path)
-                return self._format_result(res, tool, path)
+                return self._format_result(res, tool, abs_path)
 
             # ── 2. Filesystem: Write / Create File ────────────────
             elif tool in ("write_file", "create_file"):
                 path = params.get("path", "")
                 content = params.get("content", "")
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                abs_path = str(p)
                 try:
-                    res = engine.execute("write_file", path, {"content": content}, source="orchestrator")
+                    res = engine.execute("write_file", abs_path, {"content": content}, source="orchestrator")
                 except PermissionError as pe:
                     if getattr(pe, "winerror", None) == 32 or "used by another process" in str(pe).lower():
                         return {
-                            "success": False, "tool": tool, "target": path,
+                            "success": False, "tool": tool, "target": abs_path,
                             "error": f"FILE_LOCKED: {pe}", "error_code": "FILE_LOCKED",
                             "message": "File is locked by another process (WinError 32)"
                         }
-                    return {"success": False, "tool": tool, "target": path, "error": str(pe), "error_code": "PERMISSION_DENIED", "message": str(pe)}
+                    return {"success": False, "tool": tool, "target": abs_path, "error": str(pe), "error_code": "PERMISSION_DENIED", "message": str(pe)}
                 except Exception as ex:
                     if "winerror 32" in str(ex).lower() or "sharing violation" in str(ex).lower() or "used by another process" in str(ex).lower():
                         return {
-                            "success": False, "tool": tool, "target": path,
+                            "success": False, "tool": tool, "target": abs_path,
                             "error": f"FILE_LOCKED: {ex}", "error_code": "FILE_LOCKED",
                             "message": "File is locked by another process (WinError 32)"
                         }
-                    return {"success": False, "tool": tool, "target": path, "error": str(ex), "message": str(ex)}
+                    return {"success": False, "tool": tool, "target": abs_path, "error": str(ex), "message": str(ex)}
                 if res.get("success"):
-                    resolved_path = res.get("output", {}).get("path") or path
+                    resolved_path = res.get("output", {}).get("path") or abs_path
                     context["current_file"] = resolved_path
                     context["last_file"] = resolved_path
                     context["last_file_name"] = os.path.basename(resolved_path)
-                return self._format_result(res, tool, path)
+                return self._format_result(res, tool, abs_path)
+
+            # ── 2b. Filesystem: Read File ─────────────────────────
+            elif tool in ("read_file", "view_file"):
+                path = params.get("path", "")
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                abs_path = str(p)
+                if not p.exists() or not p.is_file():
+                    return {
+                        "success": False, "tool": tool, "target": abs_path,
+                        "error": f"File not found: {abs_path}",
+                        "message": f"File not found: {abs_path}"
+                    }
+                try:
+                    content = p.read_text(encoding="utf-8", errors="replace")
+                    context["current_file"] = abs_path
+                    context["last_file"] = abs_path
+                    context["last_output"] = content[:1000]
+                    return {
+                        "success": True, "tool": tool, "target": abs_path,
+                        "content": content, "stdout": content[:1000],
+                        "output": {"content": content, "path": abs_path},
+                        "message": f"Read {len(content)} characters from {p.name}",
+                        "verification": {"passed": True, "type": "FILE_READ"}
+                    }
+                except Exception as e:
+                    return {"success": False, "tool": tool, "target": abs_path, "error": str(e), "message": str(e)}
 
             # ── 3. VS Code: Open Project / File ───────────────────
             elif tool == "open_vscode":
                 path = params.get("path", context.get("current_folder") or context.get("last_folder", ""))
-                res = engine.execute("open_vscode", path, params, source="orchestrator")
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                abs_path = str(p)
+                res = engine.execute("open_vscode", abs_path, params, source="orchestrator")
                 if res.get("success"):
                     context["current_application"] = "code"
                     context["last_app"] = "code"
-                return self._format_result(res, tool, path)
+                return self._format_result(res, tool, abs_path)
 
             # ── 4. File Explorer: Open Folder ─────────────────────
             elif tool in ("open_explorer", "open_folder"):
                 path = params.get("path", context.get("current_folder") or context.get("last_folder", ""))
-                res = engine.execute("open_explorer", path, params, source="orchestrator")
-                return self._format_result(res, tool, path)
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                abs_path = str(p)
+                res = engine.execute("open_explorer", abs_path, params, source="orchestrator")
+                return self._format_result(res, tool, abs_path)
 
             # ── 5. Shell: Run CMD / PowerShell ────────────────────
             elif tool in ("run_command", "run_cmd", "cmd"):
                 cmd = params.get("cmd", params.get("command", ""))
-                cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                raw_cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                from modules.nova_workspace_agent import resolve_path
+                cwd = str(resolve_path(raw_cwd)) if raw_cwd and not os.path.isabs(raw_cwd) else raw_cwd
                 res = engine.execute("run_cmd", cmd, {"cwd": cwd}, source="orchestrator")
                 out_payload = res.get("output", {})
                 context["last_output"] = out_payload.get("stdout", "")
@@ -1541,7 +1771,9 @@ class ToolDispatcher:
 
             elif tool in ("run_powershell", "powershell"):
                 cmd = params.get("cmd", params.get("command", ""))
-                cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                raw_cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
+                from modules.nova_workspace_agent import resolve_path
+                cwd = str(resolve_path(raw_cwd)) if raw_cwd and not os.path.isabs(raw_cwd) else raw_cwd
                 res = engine.execute("run_powershell", cmd, {"cwd": cwd}, source="orchestrator")
                 out_payload = res.get("output", {})
                 context["last_output"] = out_payload.get("stdout", "")
@@ -1552,13 +1784,16 @@ class ToolDispatcher:
             # ── 6. Code Execution: Run Python Code ────────────────
             elif tool in ("run_code", "run_python"):
                 path = params.get("path", params.get("file", context.get("current_file", "")))
-                cwd = params.get("cwd", context.get("current_folder") or context.get("last_folder", ""))
-                res = engine.execute("run_code", path, {"cwd": cwd}, source="orchestrator")
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                abs_path = str(p)
+                cwd = params.get("cwd", str(p.parent) if p.exists() else (context.get("current_folder") or ""))
+                res = engine.execute("run_code", abs_path, {"cwd": cwd}, source="orchestrator")
                 out_payload = res.get("output", {})
                 context["last_output"] = out_payload.get("stdout", "")
                 context["last_exit_code"] = out_payload.get("exit_code", -1)
                 context["last_stderr"] = out_payload.get("stderr", "")
-                return self._format_result(res, tool, path)
+                return self._format_result(res, tool, abs_path)
 
             # ── 7. Application Launch ─────────────────────────────
             elif tool in ("open_app", "launch_app"):
@@ -1614,11 +1849,27 @@ class ToolDispatcher:
                     "verification": {"passed": True, "type": "STATE_CHANGED"}
                 }
 
+            # ── 9b. Calculator Result Reading ─────────────────────
+            elif tool in ("read_calculator_result", "read_calc"):
+                win_name = params.get("window", params.get("target_window", "Calculator"))
+                res = engine.execute("read_calculator_result", win_name, params, source="orchestrator")
+                calc_val = res.get("output", {}).get("result") or res.get("result", "")
+                if calc_val:
+                    context["last_output"] = str(calc_val)
+                    context["last_calculator_result"] = str(calc_val)
+                    context["last_exit_code"] = 0
+                return self._format_result(res, tool, win_name)
+
             # ── 10. Web / Chrome Control ──────────────────────────
             elif tool in ("open_website", "open_url", "open_tab"):
                 url = params.get("url", params.get("target", ""))
                 res = engine.execute("open_url", url, params, source="orchestrator")
                 return self._format_result(res, tool, url)
+
+            elif tool in ("search_web", "web_search"):
+                query = params.get("query", params.get("search", ""))
+                res = engine.execute("search_web", query, params, source="orchestrator")
+                return self._format_result(res, tool, query)
 
             elif tool == "open_tabs":
                 urls = params.get("urls", [])
@@ -1729,6 +1980,49 @@ class ToolDispatcher:
             logger.error(f"[ORCHESTRATOR] Dispatch failed ({tool}): {e}", exc_info=True)
             return {"success": False, "tool": tool, "error": str(e), "message": str(e)}
 
+    def validate_preconditions(self, node: TaskNode, context: Dict[str, Any]) -> tuple[bool, Optional[str]]:
+        """
+        Validates explicit and implicit preconditions before tool execution.
+        Returns (True, None) if satisfied, or (False, reason) if unsatisfied.
+        """
+        # 1. Explicit preconditions defined on node
+        for pre in node.preconditions:
+            if not isinstance(pre, dict):
+                continue
+            ptype = pre.get("type", "").lower()
+            if ptype in ("file_exists", "path_exists"):
+                raw_path = pre.get("path") or node.params.get("path")
+                if raw_path:
+                    from modules.nova_workspace_agent import resolve_path
+                    p = resolve_path(raw_path) if not os.path.isabs(raw_path) else Path(raw_path)
+                    if not p.exists():
+                        return False, f"Precondition failed: required path '{p}' does not exist on disk"
+            elif ptype == "directory_exists":
+                raw_path = pre.get("path") or node.params.get("path")
+                if raw_path:
+                    from modules.nova_workspace_agent import resolve_path
+                    p = resolve_path(raw_path) if not os.path.isabs(raw_path) else Path(raw_path)
+                    if not (p.exists() and p.is_dir()):
+                        return False, f"Precondition failed: required directory '{p}' does not exist on disk"
+            elif ptype == "process_running":
+                proc_name = pre.get("process") or node.params.get("app")
+                if proc_name:
+                    import psutil
+                    running = any(proc_name.lower() in (pr.name() or "").lower() for pr in psutil.process_iter())
+                    if not running:
+                        return False, f"Precondition failed: required process '{proc_name}' is not running"
+
+        # 2. Implicit preconditions based on tool semantics
+        if node.tool == "run_code":
+            path = node.params.get("path", "")
+            if path:
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path) if not os.path.isabs(path) else Path(path)
+                if not p.exists():
+                    return False, f"Precondition failed: Python script '{p}' not found"
+
+        return True, None
+
     def _format_result(self, res: dict, tool: str, target: str) -> dict:
         success = bool(res.get("success", False))
         ver = res.get("verification") or {}
@@ -1746,16 +2040,43 @@ class ToolDispatcher:
             "exit_code": out.get("exit_code", 0 if success else -1),
             "output": out,
             "contract": res,
+            "artifacts": res.get("artifacts", {}),
+            "stateChanges": res.get("state_changes", res.get("stateChanges", {})),
+            "evidence": ver.get("evidence", []) if isinstance(ver, dict) else [],
+            "metadata": res.get("metadata", {}),
         }
 
     def _resolve_params(self, params: dict, context: dict) -> dict:
-        """Interpolates templates like {{last_folder}}, {{last_file}}, and resolves pronouns."""
+        """
+        Interpolates templates like {{last_folder}}, {{last_file}},
+        task-specific references like {{t1.path}}, {{t1.output}}, {{artifacts.name}},
+        and resolves natural language pronouns.
+        """
         resolved = {}
         for k, v in params.items():
             if isinstance(v, str):
-                for ck, cv in context.items():
-                    if isinstance(cv, str):
-                        v = v.replace("{{" + ck + "}}", cv)
+                def replace_token(match):
+                    token = match.group(1).strip()
+                    # 1. Direct context variable
+                    if token in context and isinstance(context[token], (str, int, float)):
+                        return str(context[token])
+                    # 2. Artifact reference
+                    if token.startswith("artifacts."):
+                        art_name = token.split("artifacts.", 1)[1]
+                        return str(context.get("artifacts", {}).get(art_name, ""))
+                    # 3. Node-specific result reference e.g. t1.path or t1.output or t1.target
+                    if "." in token:
+                        tid, field_name = token.split(".", 1)
+                        task_res = context.get("task_results", {}).get(tid, {})
+                        if field_name in task_res:
+                            return str(task_res[field_name])
+                        if field_name == "path":
+                            return str(task_res.get("target") or task_res.get("path", ""))
+                        if field_name == "output":
+                            return str(task_res.get("stdout") or task_res.get("output", ""))
+                    return match.group(0)
+
+                v = re.sub(r"\{\{([^}]+)\}\}", replace_token, v)
                 v = NaturalReferenceResolver.resolve_target(v, context)
             resolved[k] = v
         return resolved
@@ -1777,33 +2098,65 @@ class NovaOrchestrator:
 
     def __init__(self):
         self._cancel_flag = threading.Event()
+        self._pause_flag  = threading.Event()
+        self._pause_flag.set()  # unpaused by default
+        self._is_paused   = False
         self._dispatcher  = ToolDispatcher(cancel_check=lambda: self._cancel_flag.is_set())
         self._recovery    = RecoveryEngine()
         self._active_graph: Optional[TaskGraph] = None
+        self._active_graphs: Dict[str, TaskGraph] = {}
         self._lock_manager = _RESOURCE_LOCKS
         logger.info("[ORCHESTRATOR] NovaOrchestrator v2.0 initialized (Autonomous Brain)")
 
+    def pause(self):
+        self._is_paused = True
+        self._pause_flag.clear()
+        if self._active_graph:
+            self._active_graph.context["status"] = TaskStatus.PAUSED
+            self._active_graph.save_checkpoint("checkpoint_paused")
+        logger.info("[ORCHESTRATOR] Task execution paused")
+
+    def resume_paused(self):
+        self._is_paused = False
+        self._pause_flag.set()
+        logger.info("[ORCHESTRATOR] Task execution resumed from pause")
+
+    def is_paused(self) -> bool:
+        return self._is_paused
+
+    def get_graph(self, task_id: str) -> Optional[TaskGraph]:
+        return self._active_graphs.get(task_id, self._active_graph)
+
     def cancel(self):
         self._cancel_flag.set()
+        self._pause_flag.set()  # unblock if paused
+        self._is_paused = False
         if self._active_graph:
             self._active_graph.cancelled = True
             self._active_graph.cancel_all_pending()
+        for g in self._active_graphs.values():
+            g.cancelled = True
+            g.cancel_all_pending()
         logger.info("[ORCHESTRATOR] Cancellation flag set")
 
     def reset_cancel(self):
         self._cancel_flag.clear()
+        self._pause_flag.set()
+        self._is_paused = False
 
     def get_status(self) -> dict:
         if self._active_graph:
             return {
                 "active": True,
+                "paused": self._is_paused,
                 "summary": self._active_graph.summary(),
+                "compressed": self._active_graph.get_compressed_context(),
                 "context": {
                     k: v for k, v in self._active_graph.context.items()
                     if isinstance(v, (str, int, float, bool))
                 }
             }
-        return {"active": False, "summary": None}
+        return {"active": False, "paused": False, "summary": None}
 
     def execute_goal(self, goal: str, session_id: str = "default") -> Generator[Dict[str, Any], None, None]:
         """
@@ -1821,6 +2174,7 @@ class NovaOrchestrator:
             planner = NovaGoalPlanner()
             graph = planner.plan(goal)
             self._active_graph = graph
+            self._active_graphs[graph.task_id] = graph
         except Exception as plan_err:
             logger.error(f"[ORCHESTRATOR] Planning failed: {plan_err}", exc_info=True)
             yield {"type": "sentence", "text": "Boss, plan banane mein problem aayi. Dobara bolo?"}
@@ -1839,6 +2193,8 @@ class NovaOrchestrator:
         Executes a pre-constructed or resumed TaskGraph.
         """
         self._active_graph = graph
+        self._active_graphs[graph.task_id] = graph
+
         # Step 6: Persist task initially as ACTIVE in TaskStore and initialize WorkingMemory
         try:
             from modules.nova_resume import get_resume_manager
@@ -1857,7 +2213,8 @@ class NovaOrchestrator:
         total = len(graph.nodes)
         yield {
             "type": "event", "event": OrchestratorEvent.PLAN_CREATED,
-            "total_tasks": total, "tasks": [n.to_dict() for n in graph.nodes.values()]
+            "total_tasks": total, "version": graph.version,
+            "tasks": [n.to_dict() for n in graph.nodes.values()]
         }
         yield {"type": "sentence", "text": f"Theek hai Boss! {total} steps ka autonomous plan ready hai. Shuru karti hoon."}
 
@@ -1867,11 +2224,80 @@ class NovaOrchestrator:
 
         # Step 2: Main Autonomous Loop
         while not graph.all_done() and not self._cancel_flag.is_set():
+            # ── Check Pause State ──
+            if self._is_paused:
+                yield {"type": "event", "event": OrchestratorEvent.TASK_PAUSED, "task_id": graph.task_id}
+                yield {"type": "sentence", "text": "Boss, task execution paused."}
+                while self._is_paused and not self._cancel_flag.is_set():
+                    self._pause_flag.wait(timeout=0.2)
+                if self._cancel_flag.is_set():
+                    graph.cancel_all_pending()
+                    break
+                yield {"type": "event", "event": OrchestratorEvent.TASK_RESUMED, "task_id": graph.task_id}
+                yield {"type": "sentence", "text": "Boss, task execution resumed!"}
+
             ready_tasks = graph.get_ready_tasks()
             if not ready_tasks:
+                deadlock_err = graph.detect_deadlock()
+                if deadlock_err:
+                    yield {"type": "event", "event": OrchestratorEvent.DEADLOCK_DETECTED, "error": deadlock_err}
+                    logger.error(f"[ORCHESTRATOR] Deadlock detected: {deadlock_err}")
+                    for p in graph.nodes.values():
+                        if p.status == TaskStatus.PENDING:
+                            p.status = TaskStatus.BLOCKED_BY_DEADLOCK
+                    break
                 if graph.any_failed_critical():
                     break
                 break
+
+            # ── Safe Parallelism Check ──
+            ui_lock_set = {"KEYBOARD_FOCUS", "MOUSE_CONTROL", "CURRENT_BROWSER_SESSION", "VS_CODE_SESSION"}
+            parallel_candidates = [
+                t for t in ready_tasks
+                if not any(l in ui_lock_set for l in t.required_locks)
+                and t.tool in ("verify_path", "list_files", "verify_process", "verify_output")
+            ]
+
+            # Execute parallel candidates if 2 or more independent read/verify tasks exist
+            if len(parallel_candidates) >= 2 and len(parallel_candidates) == len(ready_tasks):
+                logger.info(f"[ORCHESTRATOR] Executing {len(parallel_candidates)} independent tasks concurrently")
+                with ThreadPoolExecutor(max_workers=min(4, len(parallel_candidates))) as pool:
+                    future_map = {
+                        pool.submit(self._dispatcher.dispatch, n, graph.context): n
+                        for n in parallel_candidates
+                    }
+                    for fut in as_completed(future_map):
+                        n = future_map[fut]
+                        step_index += 1
+                        n.mark_running()
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.TASK_STARTED,
+                            "task_id": n.task_id, "description": n.description, "tool": n.tool
+                        }
+                        try:
+                            result = fut.result()
+                        except Exception as p_err:
+                            result = {"success": False, "tool": n.tool, "error": str(p_err)}
+
+                        success = bool(result.get("success", False))
+                        ver_dict = result.get("verification") or {}
+                        if isinstance(ver_dict, dict) and ver_dict.get("passed") is False:
+                            success = False
+
+                        yield {
+                            "type": "event", "event": OrchestratorEvent.TASK_RESULT,
+                            "task_id": n.task_id, "success": success, "result": result
+                        }
+                        if success:
+                            n.mark_success(result)
+                            completed += 1
+                            graph.context["completed_tasks"].append(n.task_id)
+                            graph.context["task_results"][n.task_id] = result
+                            if isinstance(result.get("artifacts"), dict):
+                                graph.context["artifacts"].update(result["artifacts"])
+                        else:
+                            n.mark_failed(result.get("error") or "Failed in parallel execution")
+                continue
 
             for node in ready_tasks:
                 if self._cancel_flag.is_set():
@@ -1880,7 +2306,7 @@ class NovaOrchestrator:
                     break
 
                 step_index += 1
-                node.status = TaskStatus.RUNNING
+                node.mark_running()
                 yield {
                     "type": "event", "event": OrchestratorEvent.TASK_STARTED,
                     "task_id": node.task_id, "description": node.description, "tool": node.tool
@@ -1891,16 +2317,26 @@ class NovaOrchestrator:
 
                 logger.info(f"[ORCHESTRATOR] Step {step_index}/{len(graph.nodes)}: {node.description} (tool={node.tool})")
 
-                acquired_locks = []
-                if node.required_locks:
-                    acquired_locks = self._lock_manager.acquire_locks(node.required_locks)
+                # Precondition Validation
+                precond_ok, precond_err = self._dispatcher.validate_preconditions(node, graph.context)
+                if not precond_ok:
+                    result = {
+                        "success": False, "tool": node.tool, "target": node.target or "",
+                        "error": precond_err, "message": precond_err,
+                        "error_class": ErrorClass.PRECONDITION_FAILED
+                    }
+                else:
+                    acquired_locks = []
+                    if node.required_locks:
+                        acquired_locks = self._lock_manager.acquire_locks(node.required_locks)
 
-                try:
-                    result = self._dispatcher.dispatch(node, graph.context)
-                finally:
-                    if acquired_locks:
-                        self._lock_manager.release_locks(acquired_locks)
+                    try:
+                        result = self._dispatcher.dispatch(node, graph.context)
+                    finally:
+                        if acquired_locks:
+                            self._lock_manager.release_locks(acquired_locks)
 
+                result = result if isinstance(result, dict) else {"success": False, "error": str(result)}
                 if self._cancel_flag.is_set():
                     node.mark_cancelled()
                     graph.cancel_all_pending()
@@ -1923,11 +2359,11 @@ class NovaOrchestrator:
                         "taskId":             node.task_id,
                         "description":        node.description,
                         "expectedState":      node.expected_result or {},
-                        "observedState":      ver_dict.get("observed_state", result.get("output", {})),
+                        "observedState":      ver_dict.get("observed_state", result.get("output", {})) if isinstance(ver_dict, dict) else result.get("output", {}),
                         "verificationStatus": "PASS" if success else "FAIL",
-                        "evidence":           ver_dict.get("evidence", []),
-                        "confidence":         ver_dict.get("confidence", 1.0 if success else 0.0),
-                        "durationMs":         ver_dict.get("duration_ms", 0.0),
+                        "evidence":           ver_dict.get("evidence", []) if isinstance(ver_dict, dict) else [],
+                        "confidence":         ver_dict.get("confidence", 1.0 if success else 0.0) if isinstance(ver_dict, dict) else (1.0 if success else 0.0),
+                        "durationMs":         ver_dict.get("duration_ms", 0.0) if isinstance(ver_dict, dict) else 0.0,
                         "failureReason":      result.get("message") if not success else None,
                         "recoveryAttempt":    node.retry_count,
                     }
@@ -1973,6 +2409,9 @@ class NovaOrchestrator:
                     node.mark_success(result)
                     completed += 1
                     graph.context["completed_tasks"].append(node.task_id)
+                    graph.context.setdefault("task_results", {})[node.task_id] = result
+                    if isinstance(result.get("artifacts"), dict):
+                        graph.context.setdefault("artifacts", {}).update(result["artifacts"])
 
                     if node.checkpoint_name:
                         graph.save_checkpoint(node.checkpoint_name)
@@ -1992,7 +2431,7 @@ class NovaOrchestrator:
                         break
 
                     node.mark_failed(
-                        error=result.get("error") or result.get("message") or "Unknown error",
+                        error=str(result.get("error") or result.get("message") or "Unknown error"),
                         result=result
                     )
                     graph.context["failed_tasks"].append(node.task_id)
@@ -2268,6 +2707,9 @@ class NovaOrchestrator:
             "open_app":         "Boss, application open ho gayi!",
             "move_files":       f"Boss, {result.get('count', 0)} files move ho gayi!",
             "install_package":  "Boss, package install ho gaya!",
+            "read_calculator_result": f"Boss, calculation ka result {result.get('result') or (result.get('output', {}).get('result') if isinstance(result.get('output'), dict) else result.get('output', ''))} hai!",
+            "type_text":        "Boss, text type ho gaya aur content verify ho gaya!",
+            "search_web":       "Boss, search complete ho gaya!",
             "verify_path":      "",
             "verify_process":   "",
             "verify_output":    "",
@@ -2314,6 +2756,27 @@ class NovaOrchestrator:
             else:
                 checks_passed = False
                 details.append(f"Final script execution returned non-zero code {exit_code}")
+
+        # 3b. Check structured artifacts created during goal
+        artifacts = graph.context.get("artifacts", {})
+        if isinstance(artifacts, dict):
+            for art_name, art_path in artifacts.items():
+                if isinstance(art_path, str) and (os.path.isabs(art_path) or "/" in art_path or "\\" in art_path):
+                    if os.path.exists(art_path):
+                        evidence.append(f"artifact_verified:{art_name}")
+                    else:
+                        checks_passed = False
+                        details.append(f"Artifact '{art_name}' missing from disk: {art_path}")
+
+        # 3c. Check expected output substring if specified
+        expected_out = graph.context.get("expected_output")
+        if expected_out:
+            last_out = str(graph.context.get("last_output", ""))
+            if expected_out.lower() in last_out.lower():
+                evidence.append(f"expected_output_matched:{expected_out}")
+            else:
+                checks_passed = False
+                details.append(f"Expected output '{expected_out}' not observed in final result")
 
         # 4. Check application processes launched
         last_app = graph.context.get("last_app") or graph.context.get("current_application")

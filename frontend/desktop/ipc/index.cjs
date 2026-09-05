@@ -44,29 +44,23 @@ const registerIpcHandlers = (mainWindow) => {
   });
 
   ipcMain.on('window-close', () => {
-    const settings = getSettings();
-    const closeToTray = settings.closeToTray !== false; // default true
-    if (closeToTray && !global.isQuitting) {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.setOpacity(0);
-        mainWindow.setIgnoreMouseEvents(true, { forward: true });
-        mainWindow.webContents.send('window-hidden');
-      }
+    console.log('[Nova IPC] window-close received — executing authoritative full shutdown');
+    if (app.__requestFullShutdown) {
+      app.__requestFullShutdown('IPC_WINDOW_CLOSE');
     } else {
       global.isQuitting = true;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        try { mainWindow.destroy(); } catch (_) {}
-      }
       app.quit();
     }
   });
 
   ipcMain.on('app-exit', () => {
-    global.isQuitting = true;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      try { mainWindow.destroy(); } catch (_) {}
+    console.log('[Nova IPC] app-exit received — executing authoritative full shutdown');
+    if (app.__requestFullShutdown) {
+      app.__requestFullShutdown('IPC_APP_EXIT');
+    } else {
+      global.isQuitting = true;
+      app.quit();
     }
-    app.quit();
   });
 
   ipcMain.on('runtime:stateChange', (event, stateData) => {

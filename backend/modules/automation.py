@@ -25,6 +25,116 @@ from typing import Optional, Dict, List, Any
 logger = logging.getLogger("nova.automation")
 
 # ═══════════════════════════════════════════════════════════════════
+# WIN32 SENDINPUT UNICODE TYPING STRUCTURES (Layout-Independent)
+# ═══════════════════════════════════════════════════════════════════
+
+if platform.system() == "Windows":
+    import ctypes
+    from ctypes import wintypes
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("ki", _KEYBDINPUT),
+            ("mi", _MOUSEINPUT),
+            ("hi", _HARDWAREINPUT),
+        ]
+
+    class _WIN32_INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("u", _INPUT_UNION),
+        ]
+
+    _INPUT_KEYBOARD = 1
+    _KEYEVENTF_KEYUP = 0x0002
+    _KEYEVENTF_UNICODE = 0x0004
+
+
+def _send_win32_unicode_char(ch: str) -> bool:
+    """
+    Sends a single unicode character directly into the active window's message queue.
+    100% immune to keyboard layout differences, shift state, or caps lock desync.
+    """
+    if platform.system() != "Windows":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
+        if hdesk:
+            user32.SetThreadDesktop(hdesk)
+
+        # Newline maps to Enter key (VK_RETURN = 0x0D)
+        if ch == "\n":
+            inp = (_WIN32_INPUT * 2)()
+            inp[0].type = _INPUT_KEYBOARD
+            inp[0].u.ki.wVk = 0x0D
+            inp[0].u.ki.wScan = 0
+            inp[0].u.ki.dwFlags = 0
+            inp[1].type = _INPUT_KEYBOARD
+            inp[1].u.ki.wVk = 0x0D
+            inp[1].u.ki.wScan = 0
+            inp[1].u.ki.dwFlags = _KEYEVENTF_KEYUP
+            res = user32.SendInput(2, inp, ctypes.sizeof(_WIN32_INPUT))
+            return res == 2
+
+        if ch == "\t":
+            inp = (_WIN32_INPUT * 2)()
+            inp[0].type = _INPUT_KEYBOARD
+            inp[0].u.ki.wVk = 0x09
+            inp[0].u.ki.wScan = 0
+            inp[0].u.ki.dwFlags = 0
+            inp[1].type = _INPUT_KEYBOARD
+            inp[1].u.ki.wVk = 0x09
+            inp[1].u.ki.wScan = 0
+            inp[1].u.ki.dwFlags = _KEYEVENTF_KEYUP
+            res = user32.SendInput(2, inp, ctypes.sizeof(_WIN32_INPUT))
+            return res == 2
+
+        code = ord(ch)
+        inp = (_WIN32_INPUT * 2)()
+        inp[0].type = _INPUT_KEYBOARD
+        inp[0].u.ki.wVk = 0
+        inp[0].u.ki.wScan = code
+        inp[0].u.ki.dwFlags = _KEYEVENTF_UNICODE
+        inp[1].type = _INPUT_KEYBOARD
+        inp[1].u.ki.wVk = 0
+        inp[1].u.ki.wScan = code
+        inp[1].u.ki.dwFlags = _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP
+
+        res = user32.SendInput(2, inp, ctypes.sizeof(_WIN32_INPUT))
+        return res == 2
+    except Exception as e:
+        logger.warning(f"Win32 SendInput unicode error: {e}")
+        return False
+
+
+# ═══════════════════════════════════════════════════════════════════
 # EXECUTION LOG — Structured step logging
 # ═══════════════════════════════════════════════════════════════════
 
@@ -143,10 +253,15 @@ class WindowManager:
                             })
                     return True
 
-                WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+                from ctypes import wintypes
+                WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
                 if hdesk:
+                    user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, WNDENUMPROC, wintypes.LPARAM]
+                    user32.EnumDesktopWindows.restype = wintypes.BOOL
                     user32.EnumDesktopWindows(hdesk, WNDENUMPROC(callback), 0)
                 else:
+                    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+                    user32.EnumWindows.restype = wintypes.BOOL
                     user32.EnumWindows(WNDENUMPROC(callback), 0)
                 return results
             except Exception as e:
@@ -270,18 +385,35 @@ class WindowManager:
                     # Explorer class match
                     if is_explorer and any(term in ["explorer", "file explorer", "files", "folder"] for term in search_terms):
                         candidates.insert(0, (0, _Win32WindowInfo(hwnd, title, pid.value, minimized)))
+                    # Notepad class match
+                    elif cls_buf.value.lower() == "notepad" and any(term in ["notepad", "editor", "text editor"] for term in search_terms):
+                        candidates.insert(0, (0, _Win32WindowInfo(hwnd, title or "Notepad", pid.value, minimized)))
                     # Exact match
                     elif any(term == title_lower for term in search_terms):
                         candidates.insert(0, (0, _Win32WindowInfo(hwnd, title, pid.value, minimized)))
                     elif any(term in title_lower for term in search_terms):
                         candidates.append((len(title), _Win32WindowInfo(hwnd, title, pid.value, minimized)))
+                    else:
+                        # Process-name match (e.g. UWP / Modern Windows 11 apps)
+                        try:
+                            import psutil
+                            pname = (psutil.Process(pid.value).name() or "").lower()
+                            if any(term in pname for term in search_terms):
+                                candidates.append((50, _Win32WindowInfo(hwnd, title or query, pid.value, minimized)))
+                        except Exception:
+                            pass
 
                     return True
 
-                WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+                from ctypes import wintypes
+                WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
                 if hdesk:
+                    user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, WNDENUMPROC, wintypes.LPARAM]
+                    user32.EnumDesktopWindows.restype = wintypes.BOOL
                     user32.EnumDesktopWindows(hdesk, WNDENUMPROC(callback), 0)
                 else:
+                    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+                    user32.EnumWindows.restype = wintypes.BOOL
                     user32.EnumWindows(WNDENUMPROC(callback), 0)
 
                 if candidates:
@@ -305,7 +437,7 @@ class WindowManager:
         return None
 
     def focus_window(self, query: str, retry: int = 3) -> Dict:
-        """Brings target window to foreground and verifies focus."""
+        """Brings target window to foreground and strictly verifies focus."""
         for attempt in range(retry + 1):
             w = self.find_window(query)
             if not w:
@@ -326,6 +458,10 @@ class WindowManager:
                         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                         time.sleep(0.15)
 
+                    # Unlock Windows ASFW foreground lock by simulating an Alt key tap
+                    user32.keybd_event(0x12, 0, 0, 0)
+                    user32.keybd_event(0x12, 0, 2, 0)
+
                     # Ensure foreground attachment to bypass Windows focus lock
                     fg_hwnd = user32.GetForegroundWindow()
                     if fg_hwnd != hwnd:
@@ -335,15 +471,31 @@ class WindowManager:
                             user32.AttachThreadInput(cur_thread, fg_thread, True)
 
                         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        user32.BringWindowToTop(hwnd)
                         user32.SetForegroundWindow(hwnd)
 
                         if fg_thread != cur_thread and fg_thread != 0:
                             user32.AttachThreadInput(cur_thread, fg_thread, False)
+                    else:
+                        user32.ShowWindow(hwnd, 9)
+                        user32.BringWindowToTop(hwnd)
+                        user32.SetForegroundWindow(hwnd)
 
-                    time.sleep(0.2)
+                    time.sleep(0.18)
                     current_fg = user32.GetForegroundWindow()
-                    if current_fg == hwnd or user32.IsWindowVisible(hwnd):
-                        return {"success": True, "title": w.title, "hwnd": hwnd, "message": f"Focused: {w.title}"}
+                    fg_pid = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(current_fg, ctypes.byref(fg_pid))
+
+                    target_pid = getattr(w, "pid", None)
+                    # Strict verification: must be exact HWND or belong to the target process PID
+                    if current_fg == hwnd or (target_pid and fg_pid.value == target_pid):
+                        return {
+                            "success": True,
+                            "title": getattr(w, "title", query),
+                            "hwnd": hwnd,
+                            "pid": target_pid,
+                            "message": f"Focused: {getattr(w, 'title', query)}",
+                        }
 
                 # Fallback: pygetwindow activate
                 if hasattr(w, "activate"):
@@ -357,7 +509,7 @@ class WindowManager:
             if attempt < retry:
                 time.sleep(0.3)
 
-        return {"success": False, "title": None, "message": f"Failed to focus '{query}'"}
+        return {"success": False, "title": None, "message": f"Failed to focus '{query}' (foreground verification failed)"}
 
     def minimize_window(self, query: str) -> Dict:
         w = self.find_window(query)
@@ -467,18 +619,15 @@ class ReliableTyper:
             logger.warning("pyautogui not installed")
 
     def type_text(self, text: str, speed: str = "normal",
-                  use_clipboard: bool = None) -> Dict:
-        if not self._pag:
-            return {"success": False, "chars_typed": 0,
-                    "method": "none", "message": "pyautogui not installed"}
+                  use_clipboard: Optional[bool] = None) -> Dict:
         if not text:
             return {"success": True, "chars_typed": 0,
                     "method": "none", "message": "Empty text"}
 
         if use_clipboard is None:
-            use_clipboard = not text.isascii() or len(text) > 200
+            use_clipboard = len(text) > 250
 
-        time.sleep(0.15)
+        time.sleep(0.12)
 
         if use_clipboard:
             return self._type_clipboard(text)
@@ -494,7 +643,8 @@ class ReliableTyper:
 
             pyperclip.copy(text)
             time.sleep(0.08)
-            self._pag.hotkey("ctrl", "v")
+            if self._pag:
+                self._pag.hotkey("ctrl", "v")
             time.sleep(0.12)
 
             # Restore clipboard in background
@@ -517,7 +667,28 @@ class ReliableTyper:
 
     def _type_keys(self, text: str, speed: str) -> Dict:
         interval = self.SPEED_PROFILES.get(speed, 0.04)
+        # 1. On Windows: use SendInput unicode injection (immune to keyboard layouts & shift desync)
+        if platform.system() == "Windows":
+            success_count = 0
+            for ch in text:
+                if _send_win32_unicode_char(ch):
+                    success_count += 1
+                elif self._pag:
+                    self._pag.write(ch)
+                    success_count += 1
+                if interval > 0:
+                    time.sleep(interval)
+            return {
+                "success": True,
+                "chars_typed": success_count,
+                "method": "sendinput_unicode",
+                "message": f"Typed {success_count} chars via SendInput unicode ({speed})",
+            }
+
+        # 2. Non-Windows fallback
         try:
+            if not self._pag:
+                return {"success": False, "chars_typed": 0, "method": "none", "message": "pyautogui not installed"}
             if text.isascii():
                 self._pag.typewrite(text, interval=interval)
             else:
@@ -540,13 +711,34 @@ class ReliableTyper:
         except Exception as e:
             return {"success": False, "message": str(e)}
 
+    def hotkey(self, *keys) -> Dict:
+        """Sends shortcut / hotkey key combination."""
+        if not self._pag:
+            return {"success": False, "message": "pyautogui not installed"}
+        try:
+            self._pag.hotkey(*(k.lower() for k in keys))
+            return {"success": True, "message": f"Pressed hotkey: {'+'.join(keys)}"}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
     def type_in_target(self, target_window: str, text: str, speed: str = "normal") -> Dict:
         """Enforces target window focus before typing text."""
         wm = WindowManager()
         focus_res = wm.focus_window(target_window, retry=2)
         if not focus_res.get("success"):
-            return {"success": False, "message": f"Cannot type: target window '{target_window}' could not be focused."}
-        time.sleep(0.2)
+            active_win = (wm.get_active_window() or "").lower()
+            if target_window.lower() in active_win:
+                focus_res = {"success": True, "title": active_win}
+            else:
+                return {"success": False, "message": f"Cannot type: target window '{target_window}' could not be focused."}
+        time.sleep(0.15)
+        # If target window is Notepad or Editor, click to ensure client edit area is active
+        if "notepad" in target_window.lower() and self._pag:
+            try:
+                self._pag.click()
+                time.sleep(0.1)
+            except Exception:
+                pass
         res = self.type_text(text, speed=speed)
         res["target_window"] = focus_res.get("title", target_window)
         return res
@@ -572,6 +764,33 @@ class ReliableTyper:
         res = self.press_key(key, count=count)
         res["target_window"] = focus_res.get("title", target_window)
         return res
+
+    def read_calculator_result(self, window_name: str = "Calculator", timeout: float = 3.0) -> Dict[str, Any]:
+        """Reads current value from Calculator via Ctrl+C copy."""
+        wm = WindowManager()
+        focus_res = wm.focus_window(window_name, retry=2)
+        if not focus_res.get("success"):
+            return {"success": False, "message": f"{window_name} window not focused"}
+        time.sleep(0.2)
+        import pyperclip
+        try:
+            old_clip = pyperclip.paste()
+        except Exception:
+            old_clip = ""
+        try:
+            pyperclip.copy("")
+            self.hotkey("ctrl", "c")
+            time.sleep(0.2)
+            val = pyperclip.paste().strip()
+            clean_val = val.replace(",", "")
+            return {
+                "success": bool(val),
+                "result": clean_val,
+                "raw_result": val,
+                "message": f"Calculator result: {val}" if val else "No result read",
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e), "message": f"Failed reading calculator: {e}"}
 
 
 # ═══════════════════════════════════════════════════════════════════

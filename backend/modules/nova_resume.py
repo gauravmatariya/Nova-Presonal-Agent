@@ -298,10 +298,24 @@ class ResumeManager:
                 file_p = Path(file_path)
                 if not file_p.exists() or not file_p.is_file():
                     discrepancies.append(f"File '{file_path}' does not exist on filesystem")
+                else:
+                    rec_size = snapshot.get("file_size") or ctx.get("file_size")
+                    if rec_size is not None:
+                        actual_size = file_p.stat().st_size
+                        if actual_size != rec_size:
+                            discrepancies.append(f"File '{file_path}' size altered (expected {rec_size}, found {actual_size})")
 
-            # 3. Check processes if active application was recorded
+            # 3. Check processes if active application or PID was recorded
+            current_pid = ctx.get("current_pid") or snapshot.get("current_pid")
+            if current_pid:
+                try:
+                    if not psutil.pid_exists(int(current_pid)):
+                        discrepancies.append(f"Process PID {current_pid} recorded active but is no longer running")
+                except Exception:
+                    pass
+
             proc_name = ctx.get("current_process")
-            if proc_name:
+            if proc_name and not current_pid:
                 running_procs = {p.name().lower() for p in psutil.process_iter(['name'])}
                 if proc_name.lower() not in running_procs and not any(proc_name.lower() in p for p in running_procs):
                     discrepancies.append(f"Process '{proc_name}' was recorded active but is no longer running")
@@ -410,11 +424,13 @@ class ResumeManager:
             yield {"type": "error", "error": f"Failed to load task graph for {task_id}"}
             return
 
-        # Mark completed nodes
+        # Mark completed nodes and reset interrupted/paused nodes
         completed_set = set(analysis.get("verified_completed", []))
         for nid, node in graph.nodes.items():
             if nid in completed_set:
                 node.status = "SUCCESS"
+            elif node.status in ("RUNNING", "PAUSED", "WAITING"):
+                node.status = "READY" if not node.dependencies or all(d in completed_set for d in node.dependencies) else "PENDING"
 
         yield {
             "type": "sentence",

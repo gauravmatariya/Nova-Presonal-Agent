@@ -1071,10 +1071,10 @@ def smart_open_app(
             return contract
 
     # 2. Check if already running (Single-Instance Protection)
-    # If app is already running and no specific files/args are requested, bring it to front!
+    # If app is already running with an active window and no specific files/args are requested, bring it to front!
     if not args:
         running_instances = get_running_instances(record.app_id)
-        if running_instances:
+        if running_instances and (running_instances[0].get("hwnd") or running_instances[0].get("window_title")):
             inst = running_instances[0]
             logger.info(f"[APP_INTELLIGENCE] '{record.display_name}' already running (PID: {inst.get('pid')}) -> focusing existing window")
             contract.set_lifecycle(ActionLifecycle.EXECUTING)
@@ -1130,14 +1130,48 @@ def smart_open_app(
             target_cmd = [path]
             if args:
                 target_cmd.extend(args)
-            proc = subprocess.Popen(
-                target_cmd,
-                cwd=cwd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            proc_pid = proc.pid
-            launched = True
+
+            # For GUI applications on Windows, launch on interactive desktop winsta0\default
+            is_cli = any(x in path.lower() for x in ("cmd.exe", "powershell.exe", "pwsh.exe"))
+            if sys.platform == "win32" and not is_cli:
+                try:
+                    import ctypes
+                    from ctypes import wintypes
+                    class STARTUPINFOW(ctypes.Structure):
+                        _fields_ = [
+                            ('cb', wintypes.DWORD), ('lpReserved', wintypes.LPWSTR), ('lpDesktop', wintypes.LPWSTR),
+                            ('lpTitle', wintypes.LPWSTR), ('dwX', wintypes.DWORD), ('dwY', wintypes.DWORD),
+                            ('dwXSize', wintypes.DWORD), ('dwYSize', wintypes.DWORD), ('dwXCountChars', wintypes.DWORD),
+                            ('dwYCountChars', wintypes.DWORD), ('dwFillAttribute', wintypes.DWORD), ('dwFlags', wintypes.DWORD),
+                            ('wShowWindow', wintypes.WORD), ('cbReserved2', wintypes.WORD), ('lpReserved2', ctypes.c_void_p),
+                            ('hStdInput', wintypes.HANDLE), ('hStdOutput', wintypes.HANDLE), ('hStdError', wintypes.HANDLE)
+                        ]
+                    class PROCESS_INFORMATION(ctypes.Structure):
+                        _fields_ = [('hProcess', wintypes.HANDLE), ('hThread', wintypes.HANDLE), ('dwProcessId', wintypes.DWORD), ('dwThreadId', wintypes.DWORD)]
+
+                    si = STARTUPINFOW()
+                    si.cb = ctypes.sizeof(STARTUPINFOW)
+                    si.lpDesktop = 'winsta0\\default'
+                    pi = PROCESS_INFORMATION()
+                    cmd_line = f'"{path}"' + (f' {" ".join(args)}' if args else "")
+                    res_cp = ctypes.windll.kernel32.CreateProcessW(None, cmd_line, None, None, False, 0, None, cwd, ctypes.byref(si), ctypes.byref(pi))
+                    if res_cp:
+                        proc_pid = pi.dwProcessId
+                        launched = True
+                except Exception as cpe:
+                    logger.debug(f"CreateProcessW winsta0 fallback: {cpe}")
+
+            if not launched:
+                creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if is_cli else 0
+                proc = subprocess.Popen(
+                    target_cmd,
+                    cwd=cwd,
+                    creationflags=creationflags,
+                    stdout=subprocess.DEVNULL if not is_cli else None,
+                    stderr=subprocess.DEVNULL if not is_cli else None,
+                )
+                proc_pid = proc.pid
+                launched = True
 
         else:
             contract.mark_failure(
@@ -1239,7 +1273,7 @@ def close_application(query: str, force: bool = False) -> StandardActionContract
 
         if force and pid:
             try:
-                auto.processes.kill_process(pid, force=True)
+                auto.processes.kill_process(pid)
                 closed_pids.append(pid)
             except Exception:
                 pass

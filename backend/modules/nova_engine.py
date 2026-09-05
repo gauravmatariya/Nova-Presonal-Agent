@@ -708,6 +708,31 @@ def run_nova_pipeline(message: str, history: List[Dict] = None) -> dict:
     history  = history or []
     t_start  = time.perf_counter()
 
+    # ── Step 0: Check Master Router for Multi-Step Autonomous Goal ───
+    try:
+        from modules.nova_router import get_nova_router
+        router = get_nova_router()
+        route_res = router.route(message)
+        if route_res.get("intent") == "multi_step":
+            from modules.nova_orchestrator import get_orchestrator
+            orch = get_orchestrator()
+            all_speaks = []
+            for ev in orch.execute_goal(message, session_id="nova_engine"):
+                if ev.get("type") == "sentence":
+                    t = ev.get("text", "")
+                    if t:
+                        all_speaks.append(t)
+            final_speak = all_speaks[-1] if all_speaks else "Boss, aapka task complete ho gaya!"
+            audio_b64 = _tts_to_base64(final_speak, "smile")
+            return {
+                "text": final_speak,
+                "emotion": "smile",
+                "action": "orchestrate",
+                "audio_b64": audio_b64,
+            }
+    except Exception as e:
+        logger.warning(f"[NovaEngine] Multi-step router check bypassed: {e}")
+
     # ── Step 1: Build message list ────────────────────────────────────
     messages = list(history)
     messages.append({"role": "user", "content": message})
