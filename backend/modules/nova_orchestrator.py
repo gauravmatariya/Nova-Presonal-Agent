@@ -2433,6 +2433,104 @@ class ToolDispatcher:
                     "verification": {"passed": True}
                 }
 
+            # ── 15. Phase 3: Browser Advanced & Contextual Actions ─
+            elif tool in ("browser_action", "browser_control"):
+                act = params.get("action", "")
+                from modules.browser_agent import get_browser_agent
+                ba = get_browser_agent()
+                b_res = ba.execute_browser_action(act, params)
+                return {
+                    "success": b_res.get("success", False),
+                    "tool": tool,
+                    "action": act,
+                    "result": b_res,
+                    "message": f"Browser action '{act}' executed",
+                    "verification": {"passed": b_res.get("success", False), "type": "BROWSER_ACTION"}
+                }
+
+            # ── 16. Phase 3: Screen Awareness & Vision Observation ─
+            elif tool in ("screen_observe", "observe_screen"):
+                from modules.screen_awareness import get_screen_awareness_engine
+                sae = get_screen_awareness_engine()
+                obs = sae.observe(force_capture=params.get("capture", True), force_ai=params.get("force_ai", False), context_prompt=params.get("prompt", ""))
+                return {
+                    "success": True,
+                    "tool": tool,
+                    "active_window": obs.active_window,
+                    "has_popup": obs.has_popup,
+                    "popup_title": obs.popup_title,
+                    "has_error": obs.has_error,
+                    "error_message": obs.error_message,
+                    "change_detected": obs.change_detected,
+                    "verification": {"passed": not obs.has_error, "type": "SCREEN_OBSERVATION"}
+                }
+
+            # ── 17. Phase 3: Camera Vision & Scene Inspection ──────
+            elif tool in ("camera_inspect", "camera_capture"):
+                from modules.camera_agent import get_camera_engine
+                cam = get_camera_engine()
+                q = params.get("query", "Identify objects in view")
+                res = cam.inspect_scene(user_query=q)
+                return {
+                    "success": res.get("success", False),
+                    "tool": tool,
+                    "explanation": res.get("explanation", ""),
+                    "speak": res.get("speak", ""),
+                    "verification": {"passed": res.get("success", False), "type": "CAMERA_INSPECTION"}
+                }
+
+            # ── 18. Phase 3: Multimodal Fusion ─────────────────────
+            elif tool in ("multimodal_fusion", "fuse_screen_camera"):
+                from modules.camera_agent import get_multimodal_fusion_engine
+                fusion = get_multimodal_fusion_engine()
+                q = params.get("query", "Compare screen and camera")
+                f_res = fusion.fuse_screen_and_camera(q)
+                return {
+                    "success": f_res.get("success", False),
+                    "tool": tool,
+                    "synthesis": f_res.get("synthesis", ""),
+                    "speak": f_res.get("speak", ""),
+                    "evidence": f_res.get("evidence", {}),
+                    "verification": {"passed": f_res.get("success", False), "type": "MULTIMODAL_FUSION"}
+                }
+
+            # ── 19. Phase 3: Project Inspection & Understanding ────
+            elif tool in ("project_inspect", "inspect_project"):
+                path_str = params.get("path", context.get("current_folder") or os.getcwd())
+                from modules.nova_workspace_agent import resolve_path
+                p = resolve_path(path_str) if not os.path.isabs(path_str) else Path(path_str)
+                proj_info = {
+                    "path": str(p),
+                    "exists": p.exists(),
+                    "is_node": (p / "package.json").exists(),
+                    "is_python": (p / "requirements.txt").exists() or (p / "pyproject.toml").exists() or any(p.glob("*.py")),
+                    "is_vite": (p / "vite.config.js").exists() or (p / "vite.config.ts").exists(),
+                    "has_env": (p / ".env").exists(),
+                    "entry_point": "package.json" if (p / "package.json").exists() else ("main.py" if (p / "main.py").exists() else ""),
+                }
+                context["project_info"] = proj_info
+                return {
+                    "success": p.exists(),
+                    "tool": tool,
+                    "project_info": proj_info,
+                    "message": f"Project inspected: Node={proj_info['is_node']}, Python={proj_info['is_python']}",
+                    "verification": {"passed": p.exists(), "type": "PROJECT_INSPECTED"}
+                }
+
+            # ── 20. Phase 3: Reality Revalidation ─────────────────
+            elif tool in ("revalidate_memory", "revalidate_state"):
+                stmt_type = params.get("type", "path")
+                target = params.get("target", "")
+                from modules.experience_engine import ExperienceEngine
+                ok, msg = ExperienceEngine.revalidate_memory_statement(stmt_type, target)
+                return {
+                    "success": ok,
+                    "tool": tool,
+                    "revalidated": ok,
+                    "message": msg,
+                    "verification": {"passed": ok, "type": "REALITY_REVALIDATED"}
+                }
+
             else:
                 return {"success": False, "tool": tool, "error": f"Unknown tool: {tool}"}
 
@@ -2698,6 +2796,18 @@ class NovaOrchestrator:
         except Exception as te:
             logger.warning(f"[ORCHESTRATOR] Task persistence warning: {te}")
 
+        # Phase 3: Omnimodal Task Session & Screen Awareness activation
+        try:
+            from modules.screen_awareness import get_screen_awareness_engine
+            from modules.contracts import SessionManager
+            get_screen_awareness_engine().start_task_observation()
+            session = SessionManager.get_active_session()
+            session.active_goal = graph.goal
+            session.status = "EXECUTING"
+            session.activate_awareness()
+        except Exception as sess_err:
+            logger.debug(f"[ORCHESTRATOR] Session activation warning: {sess_err}")
+
         total = len(graph.nodes)
         yield {
             "type": "event", "event": OrchestratorEvent.PLAN_CREATED,
@@ -2713,6 +2823,15 @@ class NovaOrchestrator:
         # Step 2: Main Autonomous Loop
         if graph.cancelled or self._cancel_flag.is_set():
             graph.cancel_all_pending()
+            try:
+                from modules.screen_awareness import get_screen_awareness_engine
+                from modules.contracts import SessionManager
+                get_screen_awareness_engine().stop_task_observation()
+                session = SessionManager.get_active_session()
+                session.status = "CANCELLED"
+                session.deactivate_awareness()
+            except Exception:
+                pass
             yield {"type": "sentence", "text": "Boss, task cancel kar diya. Jitna hua tha save hai."}
             return
 
@@ -2810,6 +2929,20 @@ class NovaOrchestrator:
                     yield {"type": "sentence", "text": node.speak_on_start}
 
                 logger.info(f"[ORCHESTRATOR] Step {step_index}/{len(graph.nodes)}: {node.description} (tool={node.tool})")
+
+                # Phase 3: Screen Awareness & User Intervention Check
+                try:
+                    from modules.screen_awareness import get_screen_awareness_engine
+                    sae = get_screen_awareness_engine()
+                    intervened, int_msg = sae.detect_user_intervention(expected_window=node.target or graph.context.get("current_window"))
+                    if intervened:
+                        logger.info(f"[ORCHESTRATOR] User intervention detected before task '{node.description}': {int_msg}")
+                        yield {
+                            "type": "event", "event": "USER_INTERVENTION_DETECTED",
+                            "task_id": node.task_id, "reason": int_msg
+                        }
+                except Exception:
+                    pass
 
                 # Precondition Validation
                 precond_ok, precond_err = self._dispatcher.validate_preconditions(node, graph.context)
@@ -3127,6 +3260,17 @@ class NovaOrchestrator:
                 success=goal_success,
                 importance=4
             )
+        except Exception:
+            pass
+
+        # Phase 3: Deactivate Task-Awareness observation & finalize TaskSession
+        try:
+            from modules.screen_awareness import get_screen_awareness_engine
+            from modules.contracts import SessionManager
+            get_screen_awareness_engine().stop_task_observation()
+            session = SessionManager.get_active_session()
+            session.status = status_str
+            session.deactivate_awareness()
         except Exception:
             pass
 

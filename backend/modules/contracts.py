@@ -24,6 +24,7 @@ from enum import Enum
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional, Dict, List, Any, Union, Callable
+from dataclasses import dataclass, field
 
 logger = logging.getLogger("nova.contracts")
 
@@ -932,7 +933,17 @@ class ProcessSnapshotCache:
         if not force_refresh and cls._cached_procs and (now - cls._cache_time) < cls._CACHE_TTL:
             if not target_app:
                 return dict(cls._cached_procs)
-            t_low = target_app.lower()
+            t_str = str(target_app).strip()
+            if t_str.lower().startswith("pid:"):
+                try:
+                    t_pid = int(t_str.split(":", 1)[1].strip())
+                    return {t_pid: cls._cached_procs[t_pid]} if t_pid in cls._cached_procs else {}
+                except ValueError:
+                    pass
+            elif t_str.isdigit():
+                t_pid = int(t_str)
+                return {t_pid: cls._cached_procs[t_pid]} if t_pid in cls._cached_procs else {}
+            t_low = t_str.lower()
             return {
                 pid: info for pid, info in cls._cached_procs.items()
                 if t_low in info.get("name", "").lower() or t_low in info.get("exe", "").lower()
@@ -957,7 +968,17 @@ class ProcessSnapshotCache:
 
             if not target_app:
                 return dict(procs)
-            t_low = target_app.lower()
+            t_str = str(target_app).strip()
+            if t_str.lower().startswith("pid:"):
+                try:
+                    t_pid = int(t_str.split(":", 1)[1].strip())
+                    return {t_pid: procs[t_pid]} if t_pid in procs else {}
+                except ValueError:
+                    pass
+            elif t_str.isdigit():
+                t_pid = int(t_str)
+                return {t_pid: procs[t_pid]} if t_pid in procs else {}
+            t_low = t_str.lower()
             res = {}
             for pid, info in procs.items():
                 if t_low in info.get("name", "").lower():
@@ -3157,4 +3178,232 @@ class AudioSegmentTag:
             "segment_id": self.segment_id,
             "timestamp": self.timestamp,
         }
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 8. PHASE 3 OMNIMODAL WORLD STATE MODEL & TASK SESSION
+# ═══════════════════════════════════════════════════════════════════
+
+class StateConfidence(str, Enum):
+    HIGH   = "HIGH"    # Direct OS/API verification (psutil, Win32 API, socket check)
+    MEDIUM = "MEDIUM"  # Screen observation, accessibility tree, OCR, recent verified event
+    LOW    = "LOW"     # Unverified memory hint, inferred state, stale cache
+
+
+@dataclass
+class WorldStateModel:
+    """
+    Unified authoritative runtime world model of the computer and active environment.
+    Maintains current truth with confidence, timestamps, and change detection.
+    """
+    timestamp: float = field(default_factory=time.time)
+    foreground_window: Optional[Dict[str, Any]] = None
+    running_windows: List[Dict[str, Any]] = field(default_factory=list)
+    active_processes: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    browser_state: Dict[str, Any] = field(default_factory=lambda: {
+        "active": False,
+        "active_tab_title": "",
+        "active_tab_url": "",
+        "open_tabs_count": 0,
+        "tabs": [],
+    })
+    screen_state: Dict[str, Any] = field(default_factory=lambda: {
+        "visual_hash": "",
+        "active_dialogs": [],
+        "errors_detected": [],
+        "has_unexpected_popup": False,
+        "last_analyzed_time": 0.0,
+    })
+    camera_state: Dict[str, Any] = field(default_factory=lambda: {
+        "available": False,
+        "active": False,
+        "last_frame_time": 0.0,
+        "detected_objects": [],
+    })
+    network_state: Dict[str, Any] = field(default_factory=lambda: {
+        "listening_ports": [],
+        "online": True,
+    })
+    tracked_directories: List[str] = field(default_factory=list)
+    confidence: StateConfidence = StateConfidence.HIGH
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "timestamp": self.timestamp,
+            "foreground_window": self.foreground_window,
+            "running_windows_count": len(self.running_windows),
+            "running_windows": self.running_windows[:15],
+            "active_processes_count": len(self.active_processes),
+            "browser_state": self.browser_state,
+            "screen_state": self.screen_state,
+            "camera_state": self.camera_state,
+            "network_state": self.network_state,
+            "tracked_directories": self.tracked_directories,
+            "confidence": self.confidence.value if isinstance(self.confidence, StateConfidence) else str(self.confidence),
+        }
+
+    @classmethod
+    def capture_live(cls, include_processes: bool = True, include_browser: bool = True) -> 'WorldStateModel':
+        """Constructs a fresh, lightweight, authoritative WorldStateModel from live system APIs."""
+        model = cls(timestamp=time.time())
+        try:
+            from modules.automation import get_automation_engine
+            ae = get_automation_engine()
+            model.running_windows = ae.windows.list_windows()
+            active_title = ae.windows.get_active_window()
+            if active_title:
+                model.foreground_window = {"title": active_title}
+        except Exception:
+            pass
+
+        if include_processes:
+            try:
+                model.active_processes = ProcessSnapshotCache.get_processes()
+            except Exception:
+                pass
+
+        if include_browser:
+            try:
+                from modules.browser_agent import get_browser_agent
+                ba = get_browser_agent()
+                b_status = ba.get_status()
+                tabs = b_status.get("tabs", [])
+                active_tab = tabs[-1] if tabs else {}
+                model.browser_state = {
+                    "active": b_status.get("playwright_connected", False) or b_status.get("cdp_available", False),
+                    "active_tab_title": active_tab.get("title", ""),
+                    "active_tab_url": active_tab.get("url", ""),
+                    "open_tabs_count": b_status.get("tab_count", len(tabs)),
+                    "tabs": tabs,
+                }
+            except Exception:
+                pass
+
+        model.confidence = StateConfidence.HIGH
+        return model
+
+    @classmethod
+    def capture_current(cls, include_processes: bool = True, include_browser: bool = True) -> 'WorldStateModel':
+        """Alias for capture_live for standardized world state snapshot naming."""
+        return cls.capture_live(include_processes=include_processes, include_browser=include_browser)
+
+
+    def diff(self, other: 'WorldStateModel') -> Dict[str, Any]:
+        """Calculates differences between two world states to detect external changes or side-effects."""
+        fg_old = (self.foreground_window or {}).get("title", "")
+        fg_new = (other.foreground_window or {}).get("title", "")
+        fg_changed = fg_old != fg_new
+
+        w_old = {w.get("title") for w in self.running_windows if w.get("title")}
+        w_new = {w.get("title") for w in other.running_windows if w.get("title")}
+        windows_opened = list(w_new - w_old)
+        windows_closed = list(w_old - w_new)
+
+        b_url_old = self.browser_state.get("active_tab_url", "")
+        b_url_new = other.browser_state.get("active_tab_url", "")
+        browser_navigated = b_url_old != b_url_new
+
+        user_intervention_detected = fg_changed or (len(windows_closed) > 0 and not browser_navigated)
+
+        return {
+            "foreground_changed": fg_changed,
+            "previous_foreground": fg_old,
+            "current_foreground": fg_new,
+            "windows_opened": windows_opened,
+            "windows_closed": windows_closed,
+            "browser_navigated": browser_navigated,
+            "previous_url": b_url_old,
+            "current_url": b_url_new,
+            "user_intervention_detected": user_intervention_detected,
+        }
+
+
+@dataclass
+class TaskSession:
+    """
+    Authoritative state for active goal execution and conversational continuation.
+    Enables follow-ups ('Jethalal search karo', 'Scroll up', 'Tab close karo')
+    without repeating context.
+    """
+    session_id: str = field(default_factory=lambda: f"task_sess_{uuid.uuid4().hex[:8]}")
+    active_goal: str = ""
+    status: str = "IDLE"  # IDLE, PLANNING, EXECUTING, VERIFYING, COMPLETED, FAILED, PAUSED
+    current_app_context: Optional[str] = None      # e.g. 'chrome', 'vscode', 'explorer'
+    current_window_context: Optional[str] = None   # e.g. 'YouTube - Google Chrome'
+    current_browser_url: Optional[str] = None      # e.g. 'https://www.youtube.com'
+    current_page_topic: Optional[str] = None       # e.g. 'YouTube'
+    last_action: Optional[str] = None              # e.g. 'open_tab', 'search', 'scroll'
+    last_query: Optional[str] = None               # e.g. 'Jethalal'
+    target_files: List[str] = field(default_factory=list)
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    turns_count: int = 0
+    verification_history: List[Dict[str, Any]] = field(default_factory=list)
+    checkpoints: Dict[str, Any] = field(default_factory=dict)
+    is_task_awareness_active: bool = False
+
+    def update_context(self, app: Optional[str] = None, window: Optional[str] = None,
+                       url: Optional[str] = None, topic: Optional[str] = None,
+                       action: Optional[str] = None, query: Optional[str] = None):
+        """Updates conversational context from executed actions or observed world state."""
+        if app: self.current_app_context = app
+        if window: self.current_window_context = window
+        if url: self.current_browser_url = url
+        if topic: self.current_page_topic = topic
+        if action: self.last_action = action
+        if query: self.last_query = query
+        self.updated_at = time.time()
+        self.turns_count += 1
+
+    def activate_awareness(self):
+        self.is_task_awareness_active = True
+        self.updated_at = time.time()
+
+    def deactivate_awareness(self):
+        self.is_task_awareness_active = False
+        self.updated_at = time.time()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "active_goal": self.active_goal,
+            "status": self.status,
+            "current_app_context": self.current_app_context,
+            "current_window_context": self.current_window_context,
+            "current_browser_url": self.current_browser_url,
+            "current_page_topic": self.current_page_topic,
+            "last_action": self.last_action,
+            "last_query": self.last_query,
+            "target_files": self.target_files,
+            "turns_count": self.turns_count,
+            "is_task_awareness_active": self.is_task_awareness_active,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+# Singleton session manager for authoritative continuity
+class SessionManager:
+    _active_session: Optional[TaskSession] = None
+    _sessions: Dict[str, TaskSession] = {}
+
+    @classmethod
+    def get_active_session(cls) -> TaskSession:
+        if cls._active_session is None:
+            cls._active_session = TaskSession()
+            cls._sessions[cls._active_session.session_id] = cls._active_session
+        return cls._active_session
+
+    @classmethod
+    def start_new_session(cls, goal: str = "") -> TaskSession:
+        session = TaskSession(active_goal=goal, status="PLANNING")
+        session.activate_awareness()
+        cls._active_session = session
+        cls._sessions[session.session_id] = session
+        return session
+
+    @classmethod
+    def get_session(cls, session_id: str) -> Optional[TaskSession]:
+        return cls._sessions.get(session_id)
+
 

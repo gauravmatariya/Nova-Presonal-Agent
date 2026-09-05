@@ -3628,6 +3628,132 @@ def jarvis_status():
     }
 
 
+# ════════════════════════════════════════════════════════════════
+# PHASE 3 — OMNIMODAL AUTONOMOUS INTELLIGENCE ENGINE ENDPOINTS
+# ════════════════════════════════════════════════════════════════
+
+class ScreenInspectRequest(BaseModel):
+    force_capture: bool = True
+    force_ai: bool = False
+    prompt: Optional[str] = ""
+
+class CameraInspectRequest(BaseModel):
+    query: Optional[str] = "Identify objects in view"
+
+class MultimodalFusionRequest(BaseModel):
+    query: Optional[str] = "Compare screen and camera"
+
+class SessionFollowupRequest(BaseModel):
+    command: str
+
+class ExperienceRevalidateRequest(BaseModel):
+    type: str = "path"
+    target: str
+
+@app.get("/api/awareness/world-state", tags=["phase3-awareness"])
+def get_world_state():
+    """Returns the unified runtime World State Model of the computer."""
+    from modules.contracts import WorldStateModel
+    model = WorldStateModel.capture_current()
+    return {"success": True, "world_state": model.to_dict()}
+
+@app.post("/api/awareness/screen-inspect", tags=["phase3-awareness"])
+def inspect_screen(req: ScreenInspectRequest):
+    """Progressive screen awareness observation."""
+    from modules.screen_awareness import get_screen_awareness_engine
+    sae = get_screen_awareness_engine()
+    obs = sae.observe(force_capture=req.force_capture, force_ai=req.force_ai, context_prompt=req.prompt or "")
+    return {"success": True, "observation": obs.to_dict()}
+
+@app.post("/api/camera/capture", tags=["phase3-camera"])
+def capture_camera_frame():
+    """Captures a single camera frame with instant hardware handle release."""
+    from modules.camera_agent import get_camera_engine
+    cam = get_camera_engine()
+    res = cam.capture_frame()
+    return res
+
+@app.post("/api/camera/inspect", tags=["phase3-camera"])
+def inspect_camera(req: CameraInspectRequest):
+    """Inspects real-world objects in view via user-controlled camera."""
+    from modules.camera_agent import get_camera_engine
+    cam = get_camera_engine()
+    res = cam.inspect_scene(user_query=req.query or "Identify objects in view")
+    return res
+
+@app.post("/api/multimodal/fusion", tags=["phase3-multimodal"])
+def multimodal_fusion(req: MultimodalFusionRequest):
+    """Cross-modal reasoning combining screen observation and camera input."""
+    from modules.camera_agent import get_multimodal_fusion_engine
+    fusion = get_multimodal_fusion_engine()
+    res = fusion.fuse_screen_and_camera(query=req.query or "Compare screen and camera")
+    return res
+
+@app.get("/api/session/active", tags=["phase3-session"])
+def get_active_session():
+    """Returns the current active TaskSession context snapshot."""
+    from modules.contracts import SessionManager
+    session = SessionManager.get_active_session()
+    return {"success": True, "session": session.to_dict()}
+
+@app.post("/api/session/followup", tags=["phase3-session"])
+def session_followup(req: SessionFollowupRequest):
+    """
+    Executes conversational short follow-up commands (e.g. 'Jethalal search karo',
+    'Scroll up', 'Tab close karo') using active task session context without requiring repetition.
+    """
+    from modules.contracts import SessionManager
+    from modules.browser_agent import get_browser_agent
+    session = SessionManager.get_active_session()
+    ba = get_browser_agent()
+    cmd = req.command.strip()
+    cmd_lower = cmd.lower()
+
+    # Case 1: Search within current browser context
+    if "search" in cmd_lower or "dhoond" in cmd_lower:
+        query = re.sub(r"(?i)\b(search|karo|dhoondo|khol|open|mein|pe|on)\b", "", cmd).strip()
+        if not query and session.last_query:
+            query = session.last_query
+        res = ba.execute_browser_action("search", {"query": query})
+        session.update_context(action="search", query=query)
+        return {"success": res.get("success", False), "action": "search", "query": query, "result": res}
+
+    # Case 2: Scroll
+    elif "scroll" in cmd_lower:
+        direction = "down" if "down" in cmd_lower or "niche" in cmd_lower else "up"
+        res = ba.execute_browser_action("scroll", {"direction": direction, "amount": 600})
+        session.update_context(action="scroll")
+        return {"success": res.get("success", False), "action": "scroll", "direction": direction, "result": res}
+
+    # Case 3: Tab Close
+    elif "tab close" in cmd_lower or "close tab" in cmd_lower or "tab band" in cmd_lower:
+        res = ba.execute_browser_action("close_current_tab", {})
+        session.update_context(action="close_current_tab")
+        return {"success": res.get("success", False), "action": "close_current_tab", "result": res}
+
+    # Case 4: Pause / Play Media
+    elif "pause" in cmd_lower or "rok" in cmd_lower or "play" in cmd_lower:
+        res = ba.execute_browser_action("pause_media", {})
+        session.update_context(action="pause_media")
+        return {"success": res.get("success", False), "action": "pause_media", "result": res}
+
+    # Case 5: Next video
+    elif "next" in cmd_lower or "agla" in cmd_lower:
+        res = ba.execute_browser_action("next_video", {})
+        session.update_context(action="next_video")
+        return {"success": res.get("success", False), "action": "next_video", "result": res}
+
+    else:
+        return {"success": False, "message": f"Unrecognized short follow-up: {cmd}", "session_context": session.to_dict()}
+
+@app.post("/api/experience/revalidate", tags=["phase3-experience"])
+def revalidate_memory_statement(req: ExperienceRevalidateRequest):
+    """Revalidates a stored memory statement against current physical reality."""
+    from modules.experience_engine import ExperienceEngine
+    ok, msg = ExperienceEngine.revalidate_memory_statement(req.type, req.target)
+    return {"success": ok, "revalidated": ok, "message": msg}
+
+
 if __name__ == "__main__":
     import uvicorn
     print("\n" + "=" * 60)

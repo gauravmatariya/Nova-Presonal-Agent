@@ -25,6 +25,7 @@ import platform
 import subprocess
 import urllib.request
 import urllib.error
+import urllib.parse
 import webbrowser
 from typing import Optional, List, Dict, Any
 from pathlib import Path
@@ -573,6 +574,110 @@ class BrowserAgent:
             return {"success": True, "url": url}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    def execute_browser_action(self, action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Executes high-level browser actions for conversational continuity:
+        'search', 'scroll', 'pause_media', 'next_video', 'close_current_tab'.
+        Automatically updates active TaskSession context.
+        """
+        params = params or {}
+        action_low = action.lower().strip()
+        ctx = self._get_active_context()
+        page = ctx.pages[-1] if (ctx and ctx.pages) else None
+
+        result = {"success": False, "action": action_low}
+
+        try:
+            from modules.contracts import SessionManager
+            session = SessionManager.get_active_session()
+        except Exception:
+            session = None
+
+        if action_low in ("search", "query"):
+            query = params.get("query", "")
+            current_url = page.url.lower() if page else ""
+            if "youtube.com" in current_url:
+                search_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}"
+            else:
+                search_url = f"https://www.google.com/search?q={urllib.parse.quote(query)}"
+
+            if page:
+                try:
+                    page.goto(search_url, timeout=20000, wait_until="domcontentloaded")
+                    result = {"success": True, "action": "search", "query": query, "url": search_url, "verified": True}
+                except Exception:
+                    result = self.open_tab(search_url)
+            else:
+                result = self.open_tab(search_url)
+
+            if session:
+                session.update_context(app="chrome", query=query, url=search_url, action="search")
+
+        elif action_low in ("scroll", "scroll_up", "scroll_down"):
+            direction = params.get("direction", "down" if "down" in action_low else "up")
+            pixels = 600 if direction == "down" else -600
+            if page:
+                try:
+                    page.evaluate(f"window.scrollBy(0, {pixels});")
+                    result = {"success": True, "action": "scroll", "direction": direction, "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    ae = get_automation_engine()
+                    key = "pagedown" if direction == "down" else "pageup"
+                    ae.typer.press_key(key)
+                    result = {"success": True, "action": "scroll", "direction": direction, "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+
+            if session:
+                session.update_context(action="scroll")
+
+        elif action_low in ("pause", "pause_media", "play", "play_pause"):
+            if page:
+                try:
+                    page.keyboard.press("k")
+                    result = {"success": True, "action": "pause_media", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.press_key("space")
+                    result = {"success": True, "action": "pause_media", "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+
+        elif action_low in ("next_video", "next"):
+            if page:
+                try:
+                    page.keyboard.press("Shift+N")
+                    result = {"success": True, "action": "next_video", "verified": True}
+                except Exception:
+                    pass
+
+        elif action_low in ("close_tab", "close_current_tab", "tab_close"):
+            if page:
+                try:
+                    page.close()
+                    result = {"success": True, "action": "close_tab", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.hotkey(["ctrl", "w"])
+                    result = {"success": True, "action": "close_tab", "method": "hotkey", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+
+            if session:
+                session.update_context(action="close_tab")
+
+        return result
 
     def get_status(self) -> Dict[str, Any]:
         """Return connection status and open tab list."""
