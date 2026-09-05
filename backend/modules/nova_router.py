@@ -1360,6 +1360,131 @@ NovaRouter._handle_network_task = _handle_network_task
 
 
 # ══════════════════════════════════════════════════════════════════
+# PHASE 4 — OS AGENT V2 (God-Level Specialist Worker)
+# Non-invasive extension via monkey-patch — same pattern as Steps 6/7.
+# Nova remains master; OSAgentV2 is a specialist worker.
+# ══════════════════════════════════════════════════════════════════
+
+# OS Agent V2 intent patterns — deep system operations
+# These are distinct from simple "open" tasks handled by NovaOSController.
+_OS_AGENT_V2_PATTERNS = re.compile(
+    r"\b("
+    # System inspection
+    r"(?:check|dekho?|batao?|inspect|scan|diagnose)\\s+(?:port|service|process|cpu|ram|disk|memory|drive|network|wsl|kali|linux|node|python|git|docker)\\s*(?:kya|hai|chal|status)?|"
+    r"(?:port|service|process)\\s+(?:check|status|kya|chal|running|band|hai)\\b|"
+    # Environment setup / installation
+    r"(?:install|setup|configure|install\\s+karo?)\\s+(?:node|python|git|docker|wsl|kali|linux|npm|pip|vscode|dependencies|deps)\\b|"
+    r"(?:node|python|git|docker|wsl|npm|pip)\\s+(?:install|setup|configure|karo?)\\b|"
+    r"(?:missing\\s+)?(?:dependencies|deps)\\s+(?:install|setup)\\b|"
+    # Process / service management
+    r"(?:start|stop|restart|kill)\\s+(?:server|service|process|app)\\b|"
+    r"(?:server|service|process)\\s+(?:start|stop|restart|kill|band)\\s*(?:karo?|kar\\s+do)?\\b|"
+    # File / folder system operations
+    r"(?:create|banao?|bana\\s+do)\\s+(?:ek\\s+)?(?:test\\s+)?(?:folder|directory|file)\\b|"
+    r"(?:ek\\s+)?(?:folder|file)\\s+(?:create|banao?|bana\\s+do)\\b|"
+    # Version check
+    r"(?:version|installed|available)\\s+(?:hai|check|dekho?|batao?)\\b|"
+    r"(?:node|python|git|docker|wsl)\\s+(?:installed|available)\\s+(?:hai|kya)\\b|"
+    r"(?:installed\\s+hai\\s+kya|kya\\s+installed\\s+hai)\\b|"
+    # Port / network deep ops
+    r"port\\s+\\d+\\s+(?:pe|par|mein|check|kya|chal|kaun|wala)\\b|"
+    r"(?:kaun|kya)\\s+chal\\s+raha\\s+hai\\s+(?:port|service|process)\\b|"
+    # System health
+    r"(?:pc|system|computer)\\s+(?:slow|hang|freeze|kyu|kyun|kyunki)\\b|"
+    r"(?:slow|hang|freeze)\\s+(?:hai|kyun|kyu|hota|ho\\s+raha)\\b|"
+    r"system\\s+(?:health|diagnostics|diagnosis|check)\\b|"
+    # WSL / Kali / VM
+    r"(?:kali|linux|ubuntu|wsl)\\s+(?:setup|install|check|status|verify)\\b|"
+    r"(?:setup|install|configure)\\s+(?:kali|linux|ubuntu|wsl)\\b|"
+    # Environment variables
+    r"(?:env|environment)\\s+(?:variable|var|setup|check|set)\\b|"
+    # Application launch (advanced — not simple "open app")
+    r"(?:vs\\s*code|vscode|code)\\s+(?:kholo?|open|launch|start)\\b"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _handle_os_agent_v2_task(self, message: str, conversation_history=None) -> dict:
+    """
+    Phase 4 OS Agent V2 handler.
+    Dispatches structured OS tasks to OSAgentV2 specialist worker.
+    Nova remains master — this is a non-blocking async dispatch.
+    """
+    import threading
+    from modules.os_agent_v2 import get_os_agent_v2, OSTaskContract
+
+    speak = "Boss, OS Agent ko kaam saunp rahi hoon..."
+
+    try:
+        agent = get_os_agent_v2()
+
+        contract = OSTaskContract(
+            goal=message,
+            context={
+                "user_message": message,
+                "conversation_length": len(conversation_history or []),
+            },
+            requesting_agent="nova_router",
+            timeout=180,
+            retry_policy={"max_retries": 3, "backoff_seconds": 2},
+        )
+
+        logger.info(f"[ROUTER] os_agent_v2_task dispatched: {contract.task_id} "
+                    f"goal={message[:60]}")
+
+        # Dispatch async — Nova doesn't block waiting for OS Agent
+        result_container: dict = {}
+
+        def _run():
+            result = agent.execute_task(contract)
+            result_container["result"] = result.to_nova_report()
+
+        t = threading.Thread(target=_run, daemon=True,
+                             name=f"nova_os_v2_{contract.task_id[:8]}")
+        t.start()
+
+        # Hinglish confirmation speaks immediately; result comes via WebSocket
+        speak = (
+            f"Boss, OS Agent task shuru ho gayi — {message[:50]}. "
+            f"Main background mein kaam kar rahi hoon aur result doongi."
+        )
+
+        return {
+            "intent":       "os_agent_v2_task",
+            "action":       "os_specialist_dispatch",
+            "target":       message,
+            "site_name":    None,
+            "confirmation": speak,
+            "result":       {"success": True, "task_id": contract.task_id,
+                             "status": "DISPATCHED"},
+            "speak":        speak,
+            "plan":         None,
+            "plan_result":  None,
+            "task_id":      contract.task_id,
+        }
+
+    except Exception as e:
+        logger.error(f"[ROUTER] os_agent_v2_task error: {e}", exc_info=True)
+        return {
+            "intent":       "os_agent_v2_task",
+            "action":       "os_specialist_dispatch",
+            "target":       None,
+            "site_name":    None,
+            "confirmation": None,
+            "result":       {"success": False, "error": str(e)},
+            "speak":        _generate_hinglish_apology(f"os_agent_v2: {e}"),
+            "plan":         None,
+            "plan_result":  None,
+        }
+
+
+# Bind Phase 4 handler to NovaRouter
+NovaRouter._handle_os_agent_v2_task = _handle_os_agent_v2_task
+NovaRouter._OS_AGENT_V2_PATTERNS = _OS_AGENT_V2_PATTERNS
+
+
+# ══════════════════════════════════════════════════════════════════
 # SINGLETONS
 # ══════════════════════════════════════════════════════════════════
 

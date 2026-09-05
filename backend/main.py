@@ -183,6 +183,14 @@ except Exception as _oae:
     def get_os_agent(): return None
 
 try:
+    from modules.os_agent_v2 import get_os_agent_v2
+    _OS_AGENT_V2_AVAILABLE = True
+except Exception as _oae2:
+    print(f"[NOVA] WARN: os_agent_v2 failed: {_oae2}")
+    _OS_AGENT_V2_AVAILABLE = False
+    def get_os_agent_v2(): return None
+
+try:
     from modules.whatsapp_agent import get_whatsapp_agent
     _WA_AGENT_AVAILABLE = True
 except Exception as _wae:
@@ -3612,6 +3620,7 @@ def jarvis_status():
         "modules": {
             "browser_agent":    {"loaded": _BROWSER_AGENT_AVAILABLE,  "route": "/api/browser/"},
             "os_agent":         {"loaded": _OS_AGENT_AVAILABLE,        "route": "/api/os/"},
+            "os_agent_v2":      {"loaded": _OS_AGENT_V2_AVAILABLE,     "route": "/api/os-agent/"},
             "whatsapp_agent":   {"loaded": _WA_AGENT_AVAILABLE,        "route": "/api/whatsapp/"},
             "secure_vault":     {"loaded": _VAULT_AVAILABLE,           "route": "/api/vault/"},
             "voice_engine":     {"loaded": _VOICE_ENGINE_AVAILABLE,    "route": "/api/voice/"},
@@ -3752,6 +3761,140 @@ def revalidate_memory_statement(req: ExperienceRevalidateRequest):
     from modules.experience_engine import ExperienceEngine
     ok, msg = ExperienceEngine.revalidate_memory_statement(req.type, req.target)
     return {"success": ok, "revalidated": ok, "message": msg}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# Phase 4 — OS Agent v2 REST Endpoints
+# ══════════════════════════════════════════════════════════════════════
+
+class OSTaskSubmitRequest(BaseModel):
+    goal: str
+    working_dir: Optional[str] = None
+    timeout_seconds: Optional[int] = 300
+    dry_run: Optional[bool] = False
+    context: Optional[dict] = None
+
+
+@app.post("/api/os-agent/task", tags=["phase4-os-agent"])
+def submit_os_agent_task(req: OSTaskSubmitRequest, async_mode: bool = False):
+    """Submit a task to OS Agent v2 (sync or async execution)."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2, OSTaskContract, OSTaskState
+    agent = get_os_agent_v2()
+    ctx = dict(req.context or {})
+    if req.working_dir:
+        ctx["working_dir"] = req.working_dir
+    contract = OSTaskContract(
+        goal=req.goal,
+        timeout=int(req.timeout_seconds or 300),
+        dry_run=bool(req.dry_run),
+        context=ctx,
+    )
+    if async_mode:
+        t = agent.execute_task_async(contract)
+        return {
+            "task_id": contract.task_id,
+            "status": "QUEUED",
+            "thread_alive": t.is_alive(),
+            "async": True,
+        }
+    else:
+        result = agent.execute_task(contract)
+        report = result.to_nova_report()
+        report["success"] = (result.status == OSTaskState.SUCCEEDED)
+        return report
+
+
+@app.get("/api/os-agent/status", tags=["phase4-os-agent"])
+def get_os_agent_status():
+    """Current status of OS Agent v2 including active tasks and health."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2
+    agent = get_os_agent_v2()
+    return {
+        "status": "online",
+        "health": agent.health(),
+        "active_tasks": agent.list_active_tasks(),
+    }
+
+
+@app.get("/api/os-agent/task/{task_id}", tags=["phase4-os-agent"])
+def get_os_agent_task(task_id: str):
+    """Get detail and execution progress for an OS task."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2
+    agent = get_os_agent_v2()
+    status = agent.get_task_status(task_id)
+    if status:
+        return {"found": True, "source": "active", "task": status}
+    # Fallback to persistent SQLite database
+    try:
+        from modules import os_db
+        history = os_db.get_task(task_id)
+        if history:
+            steps = os_db.get_steps(task_id)
+            return {"found": True, "source": "history", "task": history, "steps": steps}
+    except Exception as e:
+        logger.warning(f"Error querying os_db for task {task_id}: {e}")
+    raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found")
+
+
+@app.post("/api/os-agent/task/{task_id}/cancel", tags=["phase4-os-agent"])
+def cancel_os_agent_task(task_id: str):
+    """Cancel an active OS agent task."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2
+    agent = get_os_agent_v2()
+    ok = agent.cancel_task(task_id)
+    return {"task_id": task_id, "cancelled": ok}
+
+
+@app.post("/api/os-agent/task/{task_id}/pause", tags=["phase4-os-agent"])
+def pause_os_agent_task(task_id: str):
+    """Pause an active OS agent task."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2
+    agent = get_os_agent_v2()
+    ok = agent.pause_task(task_id)
+    return {"task_id": task_id, "paused": ok}
+
+
+@app.post("/api/os-agent/task/{task_id}/resume", tags=["phase4-os-agent"])
+def resume_os_agent_task(task_id: str):
+    """Resume a paused OS agent task."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2
+    agent = get_os_agent_v2()
+    ok = agent.resume_task(task_id)
+    return {"task_id": task_id, "resumed": ok}
+
+
+@app.get("/api/os-agent/snapshot", tags=["phase4-os-agent"])
+def get_os_agent_snapshot(force_refresh: bool = False):
+    """Retrieve the current deep operating system snapshot."""
+    try:
+        from modules.os_system_snapshot import get_snapshot_engine
+        engine = get_snapshot_engine()
+        snapshot = engine.take_snapshot(force_refresh=force_refresh)
+        return {"success": True, "snapshot": snapshot.to_dict()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to generate OS snapshot: {e}")
+
+
+@app.get("/api/os-agent/health", tags=["phase4-os-agent"])
+def get_os_agent_health():
+    """Run OS Agent v2 self-tests and return health status."""
+    if not _OS_AGENT_V2_AVAILABLE:
+        raise HTTPException(503, "OS Agent v2 module not available")
+    from modules.os_agent_v2 import get_os_agent_v2
+    agent = get_os_agent_v2()
+    return agent.self_test()
 
 
 if __name__ == "__main__":
