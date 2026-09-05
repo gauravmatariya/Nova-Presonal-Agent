@@ -1,9 +1,11 @@
-const { app } = require('electron');
+const electron = require('electron');
+const app = electron.app || electron.remote?.app;
 const path = require('path');
 
-const isDev = !app.isPackaged;
-const appDataPath = app.getPath('userData'); // e.g. AppData/Roaming/frontend
+const isDev = !app?.isPackaged;
+const appDataPath = app?.getPath ? app.getPath('userData') : path.join(process.env.APPDATA || process.env.USERPROFILE || '.', 'NovaAppData');
 const logsPath = path.join(appDataPath, 'logs');
+
 
 // The Python backend is either in the project root (dev) or packaged in resources (prod)
 const getBackendPath = () => {

@@ -26,6 +26,7 @@ import React, {
   useState, useEffect, useRef, useCallback,
 } from 'react';
 import NovaCompanion from './components/NovaCompanion.jsx';
+import HologramView from './components/HologramView.jsx';
 import { askBrainStream, abortBrainRequest } from './services/brain.js';
 import { getNovaTTS } from './services/voice.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
@@ -302,7 +303,7 @@ function ChatBubble({ role, text, emotion }) {
 }
 
 // ── Main App ────────────────────────────────────────────────────────
-export default function App() {
+function NovaMainApp() {
   const novaRef      = useRef(null);  // NovaVRM imperative API
   const chatEndRef   = useRef(null);  // auto-scroll
   const ttsRef       = useRef(null);  // NovaTTS instance
@@ -326,9 +327,67 @@ export default function App() {
   // Partial streaming text shown before full response is ready
   const [streamingText, setStreamingText] = useState('');
   
+  // Hologram State (Step 9 Authoritative Floating VRM)
+  const [hologramVisible, setHologramVisible] = useState(false);
+
   // First Run Setup State
   const [firstRun, setFirstRun] = useState(false);
   const [setupStep, setSetupStep] = useState(0);
+
+  // ── Step 9: Hologram Lifecycle Synchronization ─────────────────────
+  useEffect(() => {
+    if (window.novaDesktop?.getHologramState) {
+      window.novaDesktop.getHologramState().then(res => {
+        if (res && typeof res.visible === 'boolean') {
+          setHologramVisible(res.visible);
+        }
+      });
+    }
+    if (window.novaDesktop?.onHologramStateChanged) {
+      window.novaDesktop.onHologramStateChanged((visible) => {
+        setHologramVisible(visible);
+      });
+    }
+  }, []);
+
+  const toggleHologram = async () => {
+    if (window.novaDesktop?.toggleHologram) {
+      const res = await window.novaDesktop.toggleHologram();
+      setHologramVisible(res);
+    }
+  };
+
+  // ── Step 9: Avatar State & Mouth Forwarding Bridge ─────────────────
+  useEffect(() => {
+    if (window.novaDesktop?.sendAvatarState) {
+      window.novaDesktop.sendAvatarState(status);
+    }
+  }, [status]);
+
+  useEffect(() => {
+    let _lastTime = 0;
+    let _val = 0;
+    const desc = Object.getOwnPropertyDescriptor(window, '__novaMouth');
+    try {
+      Object.defineProperty(window, '__novaMouth', {
+        get: () => _val,
+        set: (v) => {
+          _val = v;
+          const now = performance.now();
+          if (now - _lastTime > 32) {
+            _lastTime = now;
+            window.novaDesktop?.sendAvatarMouth?.(v);
+          }
+        },
+        configurable: true,
+      });
+    } catch (_) {}
+    return () => {
+      if (desc) {
+        try { Object.defineProperty(window, '__novaMouth', desc); } catch (_) {}
+      }
+    };
+  }, []);
 
   // ── First Run Check ───────────────────────────────────────────────
   useEffect(() => {
@@ -428,7 +487,62 @@ export default function App() {
         }
       });
     }
-  }, []);
+
+    if (window.novaDesktop?.onOpenChat) {
+      window.novaDesktop.onOpenChat(() => {
+        setIsChatOpen(true);
+        if (window.novaDesktop?.wakeUp) {
+          window.novaDesktop.wakeUp();
+        }
+      });
+    }
+
+    if (window.novaDesktop?.onStartLiveVoice) {
+      window.novaDesktop.onStartLiveVoice(() => {
+        if (isDesktop) {
+          voiceController.setLiveMode(true);
+        } else {
+          engineRef.current?.start();
+        }
+        setStatus('listening');
+        showSub('🟢 Live Mode Active');
+        setTimeout(() => hideSub(), 2000);
+      });
+    }
+
+    if (window.novaDesktop?.onStopLiveVoice) {
+      window.novaDesktop.onStopLiveVoice(() => {
+        if (isDesktop) {
+          voiceController.setLiveMode(false);
+        } else {
+          engineRef.current?.stop();
+        }
+        setStatus('idle');
+        showSub('Live Mode Paused');
+        setTimeout(() => hideSub(), 1500);
+      });
+    }
+
+    if (window.novaDesktop?.onRestartVoiceEngine) {
+      window.novaDesktop.onRestartVoiceEngine(() => {
+        if (isDesktop) {
+          voiceController.setLiveMode(false);
+          setTimeout(() => voiceController.setLiveMode(true), 400);
+        }
+        showSub('Voice Engine Restarted');
+        setTimeout(() => hideSub(), 1500);
+      });
+    }
+
+    if (window.novaDesktop?.onTriggerWake) {
+      window.novaDesktop.onTriggerWake(() => {
+        if (isDesktop) {
+          voiceController.setLiveMode(true);
+        }
+      });
+    }
+  }, [showSub, hideSub]);
+
 
   // ── Handle Hover for Pointer Passthrough in Floating Mode ──────────
   useEffect(() => {
@@ -509,9 +623,33 @@ export default function App() {
 
     // ONLY open chat panel if user explicitly asks for it
     const lower = trimmed.toLowerCase();
-    const chatIntents = ['open chat', 'show chat', 'open chatbot', 'let me talk to you'];
+    const chatIntents = ['open chat', 'show chat', 'open chatbot', 'let me talk to you', 'chat kholo', 'chat open karo', 'show nova', 'open nova', 'nova kholo', 'show me what you', 'show me'];
     if (chatIntents.some(intent => lower.includes(intent))) {
       setIsChatOpen(true);
+      if (window.novaDesktop?.wakeUp) {
+        window.novaDesktop.wakeUp();
+      }
+    }
+
+    // Explicit exit command
+    if (lower === 'nova exit' || lower === 'exit nova' || lower === 'quit nova') {
+      if (window.novaDesktop?.exitApp) {
+        window.novaDesktop.exitApp();
+        return;
+      }
+    }
+
+    // Explicit stop listening command
+    if (lower === 'nova stop listening' || lower === 'stop listening') {
+      if (isDesktop) {
+        voiceController.setLiveMode(false);
+      } else {
+        engineRef.current?.stop();
+      }
+      setStatus('idle');
+      showSub('Listening Paused');
+      setTimeout(() => hideSub(), 1500);
+      return;
     }
 
     let accumulatedText = '';
@@ -599,6 +737,7 @@ export default function App() {
           setMessages(prev => [...prev, novaMsg]);
 
           if (isDesktop) {
+            voiceController.registerNovaUtterance(finalFullText);
             desktopTtsQueue.setStreamComplete();
           } else {
             if (!isTtsBusy && ttsQueue.length === 0) {
@@ -652,6 +791,9 @@ export default function App() {
   useEffect(() => {
     if (!isDesktop || !isMicAvail) return;
 
+    // Link desktopTtsQueue to voiceController for real-time output RMS and state gating
+    desktopTtsQueue.setVoiceController(voiceController);
+
     // Automatically start continuous Live Mode on desktop startup (like website)
     voiceController.setLiveMode(true, {
       onCommand: (text) => {
@@ -673,14 +815,15 @@ export default function App() {
       },
       onInterrupt: () => {
         console.log('[Nova Desktop] Barge-in: interrupting TTS output');
+        desktopTtsQueue.stop();
+        if (typeof window !== 'undefined' && window.speechSynthesis) {
+          try { window.speechSynthesis.cancel(); } catch (_) {}
+        }
         novaRef.current?.stopAudio?.();
         ttsRef.current?.stop?.();
         abortBrainRequest();
         hideSub();
         window.__novaMouth = 0;
-        if (window.novaDesktop?.wakeUp) {
-          window.novaDesktop.wakeUp();
-        }
       },
       onError: (err) => {
         console.warn('[Nova Desktop] Voice error:', err);
@@ -709,9 +852,6 @@ export default function App() {
       onWake: () => {
         setStatus('waking');
         novaRef.current?.setEmotion('smile');
-        if (window.novaDesktop?.wakeUp) {
-          window.novaDesktop.wakeUp();
-        }
       },
       onCommand: (text) => {
         console.log('[Nova Engine] Command:', text);
@@ -770,9 +910,6 @@ export default function App() {
         abortBrainRequest();
         hideSub();
         window.__novaMouth = 0;
-        if (window.novaDesktop?.wakeUp) {
-          window.novaDesktop.wakeUp();
-        }
         setTimeout(() => {
           engineRef.current?.handleInterruptComplete();
         }, 50);
@@ -831,9 +968,6 @@ export default function App() {
           abortBrainRequest();
           hideSub();
           window.__novaMouth = 0;
-          if (window.novaDesktop?.wakeUp) {
-            window.novaDesktop.wakeUp();
-          }
         },
         onError: () => {
           setStatus('idle');
@@ -951,6 +1085,49 @@ export default function App() {
             height: '100%',
             WebkitAppRegion: 'no-drag',
           }}>
+            {/* Hologram Toggle: Show Nova / Hide Nova */}
+            <button
+              id="nova-btn-hologram-toggle"
+              onClick={toggleHologram}
+              title={hologramVisible ? "Hide Nova desktop hologram" : "Show Nova floating hologram on desktop"}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 12px',
+                marginRight: 10,
+                borderRadius: 6,
+                background: hologramVisible ? 'rgba(0,229,255,0.2)' : 'rgba(0,229,255,0.08)',
+                border: `1px solid ${hologramVisible ? '#00e5ff' : 'rgba(0,229,255,0.3)'}`,
+                color: hologramVisible ? '#00e5ff' : 'rgba(0,229,255,0.85)',
+                fontFamily: 'Orbitron, sans-serif',
+                fontSize: '0.62rem',
+                fontWeight: 700,
+                letterSpacing: '0.12em',
+                cursor: 'pointer',
+                transition: 'all 0.2s cubic-bezier(.22,1,.36,1)',
+                boxShadow: hologramVisible ? '0 0 12px rgba(0,229,255,0.3)' : 'none',
+                WebkitAppRegion: 'no-drag',
+              }}
+              onMouseEnter={e => {
+                e.currentTarget.style.background = hologramVisible ? 'rgba(0,229,255,0.3)' : 'rgba(0,229,255,0.15)';
+                e.currentTarget.style.borderColor = '#00e5ff';
+              }}
+              onMouseLeave={e => {
+                e.currentTarget.style.background = hologramVisible ? 'rgba(0,229,255,0.2)' : 'rgba(0,229,255,0.08)';
+                e.currentTarget.style.borderColor = hologramVisible ? '#00e5ff' : 'rgba(0,229,255,0.3)';
+              }}
+            >
+              <span style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: hologramVisible ? '#10ffaa' : 'rgba(0,229,255,0.4)',
+                boxShadow: hologramVisible ? '0 0 6px #10ffaa' : 'none',
+              }} />
+              {hologramVisible ? 'HIDE NOVA' : 'SHOW NOVA'}
+            </button>
+
             {/* Minimize */}
             <button
               id="nova-btn-minimize"
@@ -1880,4 +2057,12 @@ export default function App() {
       `}</style>
     </div>
   );
+}
+
+export default function App() {
+  const isHologramMode = typeof window !== 'undefined' && (new URLSearchParams(window.location.search).get('mode') === 'hologram');
+  if (isHologramMode) {
+    return <HologramView />;
+  }
+  return <NovaMainApp />;
 }

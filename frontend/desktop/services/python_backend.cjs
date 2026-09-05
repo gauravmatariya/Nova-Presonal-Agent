@@ -3,8 +3,13 @@ const http = require('http');
 const { getBackendPath, getPythonExecutable } = require('../config/index.cjs');
 
 let pythonProcess = null;
+let restartCount = 0;
+const MAX_AUTO_RESTARTS = 3;
+let restartTimeout = null;
+let isStopping = false;
 
 const startPythonBackend = () => {
+  isStopping = false;
   const backendPath = getBackendPath();
   const pythonExecutable = getPythonExecutable();
   
@@ -15,27 +20,64 @@ const startPythonBackend = () => {
   const isDev = require('../config/index.cjs').isDev;
   const args = isDev ? ['main.py'] : [];
   
-  pythonProcess = spawn(pythonExecutable, args, {
-    cwd: backendPath,
-    detached: false,
-    env: { ...process.env, PYTHONUNBUFFERED: "1" }
-  });
+  try {
+    pythonProcess = spawn(pythonExecutable, args, {
+      cwd: backendPath,
+      detached: false,
+      env: { ...process.env, PYTHONUNBUFFERED: "1" }
+    });
 
-  pythonProcess.stdout.on('data', (data) => {
-    // Avoid spamming stdout in prod, but helpful in dev
-    console.log(`[Python] ${data}`);
-  });
+    const currentPid = pythonProcess.pid;
+    console.log(`[Nova Service] Core backend spawned (PID: ${currentPid})`);
 
-  pythonProcess.stderr.on('data', (data) => {
-    console.error(`[Python Err] ${data}`);
-  });
+    pythonProcess.stdout.on('data', (data) => {
+      // Diagnostic tracking
+      console.log(`[Python] ${data}`);
+    });
 
-  pythonProcess.on('close', (code) => {
-    console.log(`[Nova Service] Backend exited with code ${code}`);
-  });
+    pythonProcess.stderr.on('data', (data) => {
+      console.error(`[Python Err] ${data}`);
+    });
+
+    pythonProcess.on('close', (code) => {
+      console.log(`[Nova Service] Backend process ${currentPid} exited with code ${code}`);
+      pythonProcess = null;
+
+      // Component Supervisor & Auto-Recovery:
+      // If backend crashed unexpectedly and Nova is not stopping/quitting, attempt automatic recovery
+      if (!global.isQuitting && !isStopping) {
+        if (restartCount < MAX_AUTO_RESTARTS) {
+          restartCount++;
+          const delay = restartCount * 1000;
+          console.warn(`[Nova Service] Unexpected backend termination (code: ${code}). Auto-recovering in ${delay}ms (Attempt ${restartCount}/${MAX_AUTO_RESTARTS})...`);
+          clearTimeout(restartTimeout);
+          restartTimeout = setTimeout(async () => {
+            startPythonBackend();
+            const ready = await waitForBackendReady(15, 600);
+            if (ready) {
+              console.log('[Nova Service] Auto-recovery SUCCESSFUL. Backend restored.');
+              restartCount = 0;
+            } else {
+              console.error('[Nova Service] Auto-recovery FAILED to restore backend.');
+            }
+          }, delay);
+        } else {
+          console.error(`[Nova Service] Max auto-restart attempts reached (${MAX_AUTO_RESTARTS}). Backend marked UNAVAILABLE.`);
+        }
+      }
+    });
+
+    pythonProcess.on('error', (err) => {
+      console.error(`[Nova Service] Failed to spawn backend process: ${err.message}`);
+    });
+  } catch (err) {
+    console.error(`[Nova Service] Exception during backend spawn: ${err.message}`);
+  }
 };
 
 const stopPythonBackend = () => {
+  isStopping = true;
+  clearTimeout(restartTimeout);
   if (pythonProcess) {
     const pid = pythonProcess.pid;
     console.log(`[Nova Service] Terminating Python backend tree (PID: ${pid})...`);
@@ -44,6 +86,7 @@ const stopPythonBackend = () => {
       try {
         const { execSync } = require('child_process');
         execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
+
         console.log(`[Nova Service] Cleanly terminated Python process tree (PID ${pid})`);
       } catch (err) {
         console.warn(`[Nova Service] taskkill PID ${pid}: ${err.message}`);
@@ -56,6 +99,15 @@ const stopPythonBackend = () => {
       }
     }
   }
+};
+
+const restartPythonBackend = async () => {
+  console.log('[Nova Service] Explicit restart requested for backend sidecar...');
+  stopPythonBackend();
+  restartCount = 0;
+  await new Promise(r => setTimeout(r, 600));
+  startPythonBackend();
+  return waitForBackendReady(20, 500);
 };
 
 const checkHealth = () => {
@@ -85,5 +137,12 @@ const waitForBackendReady = async (retries = 20, delay = 500) => {
 module.exports = {
   startPythonBackend,
   stopPythonBackend,
-  waitForBackendReady
+  restartPythonBackend,
+  waitForBackendReady,
+  checkHealth,
+  getSupervisorStatus: () => ({
+    isRunning: pythonProcess !== null,
+    pid: pythonProcess?.pid || null,
+    restartCount
+  })
 };

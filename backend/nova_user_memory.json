@@ -39,7 +39,7 @@
     "value": "Chrome",
     "data_type": "general",
     "source": "user",
-    "updated_at": "2026-09-04T14:50:09.168201+00:00"
+    "updated_at": "2026-09-04T15:50:22.263759+00:00"
   },
   "developer": {
     "key": "developer",
@@ -200,7 +200,7 @@
     "value": "VS Code",
     "data_type": "general",
     "source": "user",
-    "updated_at": "2026-09-04T14:50:09.060906+00:00"
+    "updated_at": "2026-09-04T15:50:22.219865+00:00"
   },
   "projects_0": {
     "key": "projects_0",

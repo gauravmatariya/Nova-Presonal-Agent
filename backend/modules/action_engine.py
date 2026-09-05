@@ -59,7 +59,7 @@ ALLOWED_ACTIONS = {
     "get_clipboard", "set_clipboard", "paste",
     "open_url", "open_tab", "open_tabs", "search_web", "navigate_tab",
     "open_folder", "open_explorer", "create_folder", "create_file",
-    "read_file", "write_file", "modify_file", "rename_file", "copy_file", "move_file", "delete_file",
+    "read_file", "write_file", "modify_file", "safe_save_file", "rename_file", "copy_file", "move_file", "delete_file",
     "open_vscode", "run_cmd", "run_powershell", "run_code", "run_command",
     "send_message", "send_file", "run_workflow", "wait",
 }
@@ -451,6 +451,7 @@ class ActionEngine:
             "read_file":         self._read_file,
             "write_file":        self._write_file,
             "modify_file":       self._modify_file,
+            "safe_save_file":    self._safe_save_file,
             "rename_file":       self._rename_file,
             "copy_file":         self._copy_file,
             "move_file":         self._move_file,
@@ -793,27 +794,31 @@ class ActionEngine:
 
     def _write_file(self, target: str, params: Dict) -> Dict:
         try:
-            from modules.nova_workspace_agent import get_workspace_agent
             content = params.get("content", "")
             if "|" in target and not content:
                 parts = target.split("|", 1)
                 target = parts[0].strip()
                 content = parts[1]
-            res = get_workspace_agent().write_file(target, content)
+            base_content = params.get("base_content")
+            allow_merge = params.get("allow_merge", True)
+            force = bool(params.get("force", False))
+
+            from modules.file_sync_manager import get_file_sync_manager
+            fsm = get_file_sync_manager()
+            res = fsm.safe_write_file(target, content, base_content=base_content, allow_merge=allow_merge, force=force)
             res["action"] = "write_file"
+            res["target"] = target
             return res
         except Exception as e:
             return {"success": False, "action": "write_file", "message": str(e)}
 
     def _modify_file(self, target: str, params: Dict) -> Dict:
-        try:
-            from modules.nova_workspace_agent import get_workspace_agent
-            content = params.get("content", "")
-            res = get_workspace_agent().modify_file(target, content)
-            res["action"] = "modify_file"
-            return res
-        except Exception as e:
-            return {"success": False, "action": "modify_file", "message": str(e)}
+        return self._write_file(target, params)
+
+    def _safe_save_file(self, target: str, params: Dict) -> Dict:
+        res = self._write_file(target, params)
+        res["action"] = "safe_save_file"
+        return res
 
     def _rename_file(self, target: str, params: Dict) -> Dict:
         try:

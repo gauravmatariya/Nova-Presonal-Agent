@@ -1,4 +1,4 @@
-const { BrowserWindow } = require('electron');
+const { BrowserWindow, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { isDev } = require('../config/index.cjs');
@@ -30,8 +30,34 @@ const createMainWindow = () => {
   const defaultWidth = 1280;
   const defaultHeight = 720;
   
-  const bounds = config.windowBounds || { width: defaultWidth, height: defaultHeight };
+  let bounds = config.windowBounds || { width: defaultWidth, height: defaultHeight };
   const alwaysOnTop = config.alwaysOnTop ?? false;
+
+  // Multi-monitor bounds validation: ensure window is visible on an active display
+  try {
+    if (bounds.x !== undefined && bounds.y !== undefined) {
+      const displays = screen.getAllDisplays();
+      const isVisibleOnAnyDisplay = displays.some(display => {
+        const { x, y, width, height } = display.bounds;
+        return (
+          bounds.x >= x - 20 &&
+          bounds.y >= y - 20 &&
+          bounds.x < x + width &&
+          bounds.y < y + height
+        );
+      });
+      
+      if (!isVisibleOnAnyDisplay) {
+        console.log('[Nova] Saved window coordinates are off-screen or monitor disconnected. Centering on primary display.');
+        const primary = screen.getPrimaryDisplay();
+        const { width: pWidth, height: pHeight, x: pX, y: pY } = primary.workArea;
+        bounds.x = pX + Math.round((pWidth - bounds.width) / 2);
+        bounds.y = pY + Math.round((pHeight - bounds.height) / 2);
+      }
+    }
+  } catch (err) {
+    console.warn('[Nova] Multi-monitor validation error:', err.message);
+  }
 
   const mainWindow = new BrowserWindow({
     width: bounds.width,
@@ -50,7 +76,7 @@ const createMainWindow = () => {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false // Keep Web Speech API active when minimized
+      backgroundThrottling: false // Keep Web Speech API & background runtime active when minimized
     }
   });
 
@@ -66,12 +92,17 @@ const createMainWindow = () => {
   mainWindow.on('resized', saveBounds);
   mainWindow.on('moved', saveBounds);
 
-  // Real Close/Exit: when the main window is closed, cleanly quit the application
-  mainWindow.on('close', () => {
+  // Close vs Hide Lifecycle:
+  // Normal window CLOSE intercepts the event and hides the window to the system tray,
+  // keeping background runtime, wake word, and ongoing tasks running.
+  // Full application termination occurs ONLY when global.isQuitting is true.
+  mainWindow.on('close', (event) => {
     if (!global.isQuitting) {
-      global.isQuitting = true;
-      const { app } = require('electron');
-      app.quit();
+      event.preventDefault();
+      console.log('[Nova] Window close intercepted — hiding to system tray / background runtime');
+      mainWindow.setOpacity(0);
+      mainWindow.setIgnoreMouseEvents(true, { forward: true });
+      mainWindow.webContents.send('window-hidden');
     }
   });
 
@@ -90,3 +121,4 @@ const createMainWindow = () => {
 module.exports = {
   createMainWindow
 };
+

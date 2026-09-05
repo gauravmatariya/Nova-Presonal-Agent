@@ -1979,11 +1979,39 @@ async def tts_endpoint(req: TTSRequest):
 
     provider = VOICE_CFG.get("provider", "edge-tts")
 
-    # ── Edge-TTS helper (reused as ElevenLabs fallback) ───────────
+    # ── Text normalization for natural Indian conversational speech ──
+    def _clean_tts_text(raw_text: str) -> str:
+        import re
+        t = raw_text
+        # Strip action tags
+        t = re.sub(r'\[ACTION:[^\]]*\]', '', t)
+        # Clean markdown
+        t = re.sub(r'\*\*(.*?)\*\*', r'\1', t)
+        t = re.sub(r'\*(.*?)\*', r'\1', t)
+        t = re.sub(r'`(.*?)`', r'\1', t)
+        t = re.sub(r'#+\s', '', t)
+        t = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', t)
+        # Clean technical acronyms so TTS speaks them clearly
+        t = re.sub(r'\bVS Code\b', 'Visual Studio Code', t, flags=re.IGNORECASE)
+        t = re.sub(r'\bAPI\b', 'A P I', t)
+        t = re.sub(r'\bURL\b', 'U R L', t)
+        t = re.sub(r'\bCMD\b', 'C M D', t)
+        # Collapse whitespace
+        t = re.sub(r'\s+', ' ', t).strip()
+        return t
+
+    clean_text = _clean_tts_text(text)
+    if not clean_text:
+        clean_text = text
+
+    # ── Edge-TTS helper (Natural Indian Hindi/Hinglish SwaraNeural) ───
     async def _edge_tts_generate(txt: str) -> bytes:
         import edge_tts
-        voice = "en-IN-NeerjaNeural"   # Sweet, warm Indian female voice
-        communicate = edge_tts.Communicate(txt, voice, rate="+0%")
+        # hi-IN-SwaraNeural: Microsoft Neural Indian female voice (natural, conversational, warm)
+        # Handles Hindi, Romanized Hinglish, and English tech terms fluently
+        voice = "hi-IN-SwaraNeural"
+        # Use +5% rate for natural conversational flow (avoids robotic sluggishness)
+        communicate = edge_tts.Communicate(txt, voice, rate="+5%", pitch="+0Hz")
         audio_data = b""
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
@@ -1996,11 +2024,6 @@ async def tts_endpoint(req: TTSRequest):
         now_ts = time.time()
 
         if provider == "elevenlabs" and (now_ts >= _ELEVENLABS_QUOTA_UNTIL):
-            # ════════════════════════════════════════════════════════
-            # ⚠️  VOICE LOCKED — DO NOT CHANGE THESE VALUES
-            #     These are hardcoded and IGNORE nova.config.json.
-            #     Changing config will have NO effect on the voice.
-            # ════════════════════════════════════════════════════════
             _LOCKED_API_KEY       = "sk_f33ac017c454829365ade72013a1f1b7d1adf315ff256fee"
             _LOCKED_VOICE_ID      = "y42FdFIOJIsfHvVnCQQY"
             _LOCKED_MODEL_ID      = "eleven_multilingual_v2"
@@ -2008,7 +2031,6 @@ async def tts_endpoint(req: TTSRequest):
             _LOCKED_SIMILARITY    = 0.85
             _LOCKED_STYLE         = 0.30
             _LOCKED_SPKR_BOOST    = True
-            # ════════════════════════════════════════════════════════
 
             el_url = f"https://api.elevenlabs.io/v1/text-to-speech/{_LOCKED_VOICE_ID}"
             el_headers = {
@@ -2017,7 +2039,7 @@ async def tts_endpoint(req: TTSRequest):
                 "Accept": "audio/mpeg",
             }
             el_data = {
-                "text": text,
+                "text": clean_text,
                 "model_id": _LOCKED_MODEL_ID,
                 "voice_settings": {
                     "stability":        _LOCKED_STABILITY,
@@ -2030,7 +2052,7 @@ async def tts_endpoint(req: TTSRequest):
             loop = asyncio.get_event_loop()
             res = await loop.run_in_executor(
                 None,
-                lambda: __import__("requests").post(el_url, json=el_data, headers=el_headers, timeout=5)
+                lambda: __import__("requests").post(el_url, json=el_data, headers=el_headers, timeout=4)
             )
 
             if res.ok:
@@ -2039,25 +2061,25 @@ async def tts_endpoint(req: TTSRequest):
             else:
                 # ── Auto-fallback to Edge-TTS on ElevenLabs auth/quota errors ──
                 if res.status_code in (401, 403, 429) or "quota_exceeded" in (res.text or ""):
-                    _ELEVENLABS_QUOTA_UNTIL = time.time() + 3600
+                    _ELEVENLABS_QUOTA_UNTIL = time.time() + 86400  # Break circuit for 24h on quota exhaustion
                     logger.warning(
-                        f"ElevenLabs quota/auth error ({res.status_code}) — circuit broken for 1 hour. "
-                        f"Skipping ElevenLabs for subsequent requests."
+                        f"ElevenLabs quota/auth error ({res.status_code}) — circuit broken for 24 hours. "
+                        f"Using high-quality Edge-TTS (hi-IN-SwaraNeural)."
                     )
                 else:
                     logger.warning(
                         f"ElevenLabs TTS error {res.status_code} — falling back to Edge-TTS. "
                         f"Response: {res.text[:200]}"
                     )
-                audio_bytes = await _edge_tts_generate(text)
-                source_label = "edge-tts-fallback"
+                audio_bytes = await _edge_tts_generate(clean_text)
+                source_label = "edge-tts-swara"
 
         else:
-            # Default: Edge-TTS (Free, High quality, Hindi/English)
-            audio_bytes = await _edge_tts_generate(text)
-            source_label = "edge-tts"
+            # Default: High-Quality Edge-TTS SwaraNeural (Natural Indian Hindi/Hinglish)
+            audio_bytes = await _edge_tts_generate(clean_text)
+            source_label = "edge-tts-swara"
 
-        logger.info(f"TTS ({source_label}): {len(text)}c → {len(audio_bytes)//1024}KB")
+        logger.info(f"TTS ({source_label}): {len(clean_text)}c → {len(audio_bytes)//1024}KB")
         return StreamingResponse(
             iter([audio_bytes]),
             media_type="audio/mpeg",
@@ -3414,9 +3436,16 @@ def voice_stt(req: VoiceSTTRequest):
             # Anti-hallucination sanitization
             clean_text = raw_text.strip(" .\t\r\n,;:!?")
             # If the result is just punctuation or single character or known silence hallucination phrases
-            known_hallucinations = {"thank you", "thank you.", "you", "subtitles by", "subtitles by the amara.org community", "bye"}
-            if not clean_text or len(clean_text) < 2 or clean_text.lower() in known_hallucinations:
-                return {"text": "", "success": True, "raw": raw_text, "discarded": True}
+            known_hallucinations = {
+                "thank you", "thank you.", "thank you very much", "thank you so much",
+                "you", "subtitles by", "subtitles by the amara.org community", "bye",
+                "yes", "yes.", "yeah", "yeah.", "ok", "ok.", "okay", "okay.",
+                "[music]", "music", "(music)", "[applause]", "applause", "[laughter]",
+                "whispering", "silence", "[blank_audio]", "blank_audio"
+            }
+            clean_lower = clean_text.lower().rstrip(".!? ")
+            if not clean_text or len(clean_text) < 2 or clean_lower in known_hallucinations:
+                return {"text": "", "clean_text": "", "success": True, "raw": raw_text, "discarded": True}
             return {"text": raw_text, "clean_text": clean_text, "success": True}
         else:
             return {"text": "", "success": False, "error": resp.text}

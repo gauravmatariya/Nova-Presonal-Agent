@@ -2,6 +2,222 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_90bba5fb",
+      "goal": "Execute 50 Subtasks Scalability Graph",
+      "status": "SUCCESS",
+      "created_at": 1788537031.7388866,
+      "updated_at": 1788537033.8231227,
+      "completed_at": 1788537033.8231227,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_7ddbfec4",
+      "goal": "Checkpoint validation test",
+      "status": "ACTIVE",
+      "created_at": 1788537031.696117,
+      "updated_at": 1788537031.7177694,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CP_STAGE_1",
+          "created_at": 1788537031.685102
+        },
+        {
+          "name": "CP_INVALID",
+          "created_at": 1788537031.7081816
+        }
+      ]
+    },
+    {
+      "task_id": "task_bbc9c7a3",
+      "goal": "Cancellation Test",
+      "status": "FAILED",
+      "created_at": 1788537031.486815,
+      "updated_at": 1788537031.6588671,
+      "completed_at": 1788537031.6588671,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_7a770949",
+      "goal": "Create project, write file, and run nonexistent command",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1788537031.2930665,
+      "updated_at": 1788537031.4599628,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_9d6672cd",
+      "goal": "Nonexistent App Launch",
+      "status": "FAILED",
+      "created_at": 1788537030.550365,
+      "updated_at": 1788537031.2710319,
+      "completed_at": 1788537031.2710319,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_fc920941",
+      "goal": "App Startup Delay Recovery",
+      "status": "SUCCESS",
+      "created_at": 1788537030.1851635,
+      "updated_at": 1788537030.5064628,
+      "completed_at": 1788537030.5064628,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_140fa3d8",
+      "goal": "Normal App Launch",
+      "status": "SUCCESS",
+      "created_at": 1788537027.1558537,
+      "updated_at": 1788537030.158718,
+      "completed_at": 1788537030.158718,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_dbbe7ae1",
+      "goal": "Execute 50 Subtasks Scalability Graph",
+      "status": "SUCCESS",
+      "created_at": 1788536263.715456,
+      "updated_at": 1788536265.8121672,
+      "completed_at": 1788536265.8121672,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_0b082b63",
+      "goal": "Checkpoint validation test",
+      "status": "ACTIVE",
+      "created_at": 1788536263.6280391,
+      "updated_at": 1788536263.6662989,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CP_STAGE_1",
+          "created_at": 1788536263.610755
+        },
+        {
+          "name": "CP_INVALID",
+          "created_at": 1788536263.6472602
+        }
+      ]
+    },
+    {
+      "task_id": "task_9df8db50",
+      "goal": "Cancellation Test",
+      "status": "FAILED",
+      "created_at": 1788536263.4067008,
+      "updated_at": 1788536263.5842593,
+      "completed_at": 1788536263.5842593,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_7444020e",
+      "goal": "Create project, write file, and run nonexistent command",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1788536263.1213024,
+      "updated_at": 1788536263.365583,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_844649c3",
+      "goal": "Nonexistent App Launch",
+      "status": "FAILED",
+      "created_at": 1788536262.2660553,
+      "updated_at": 1788536263.0755644,
+      "completed_at": 1788536263.0755644,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_fd1f738c",
+      "goal": "App Startup Delay Recovery",
+      "status": "SUCCESS",
+      "created_at": 1788536261.909729,
+      "updated_at": 1788536262.2424328,
+      "completed_at": 1788536262.2424328,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_3ecacb70",
+      "goal": "Normal App Launch",
+      "status": "SUCCESS",
+      "created_at": 1788536257.0623121,
+      "updated_at": 1788536261.8630013,
+      "completed_at": 1788536261.8630013,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_e3c74ad5",
+      "goal": "Execute 50 Subtasks Scalability Graph",
+      "status": "SUCCESS",
+      "created_at": 1788535580.5845487,
+      "updated_at": 1788535582.671951,
+      "completed_at": 1788535582.671951,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_480c83e7",
+      "goal": "Checkpoint validation test",
+      "status": "ACTIVE",
+      "created_at": 1788535580.533482,
+      "updated_at": 1788535580.5586598,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CP_STAGE_1",
+          "created_at": 1788535580.522404
+        },
+        {
+          "name": "CP_INVALID",
+          "created_at": 1788535580.546173
+        }
+      ]
+    },
+    {
+      "task_id": "task_bebca209",
+      "goal": "Cancellation Test",
+      "status": "FAILED",
+      "created_at": 1788535580.3242803,
+      "updated_at": 1788535580.496766,
+      "completed_at": 1788535580.496766,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_abb4ba7b",
+      "goal": "Create project, write file, and run nonexistent command",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1788535580.0894115,
+      "updated_at": 1788535580.296149,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_3982490c",
+      "goal": "Nonexistent App Launch",
+      "status": "FAILED",
+      "created_at": 1788535579.3034956,
+      "updated_at": 1788535580.0661128,
+      "completed_at": 1788535580.0661128,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_add2931e",
+      "goal": "App Startup Delay Recovery",
+      "status": "SUCCESS",
+      "created_at": 1788535578.9615,
+      "updated_at": 1788535579.2853055,
+      "completed_at": 1788535579.2853055,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_86991cbd",
+      "goal": "Normal App Launch",
+      "status": "SUCCESS",
+      "created_at": 1788535574.7585182,
+      "updated_at": 1788535578.9248776,
+      "completed_at": 1788535578.9248776,
+      "checkpoints": []
+    },
+    {
       "task_id": "task_287ae8e6",
       "goal": "Execute 50 Subtasks Scalability Graph",
       "status": "SUCCESS",

@@ -17,7 +17,7 @@ const BACKEND = 'http://127.0.0.1:8000';
 
 function cleanTextForTTS(text) {
   if (!text) return '';
-  return text
+  let cleaned = text
     .split('\n')
     .filter((l) => {
       const s = l.trim();
@@ -39,8 +39,13 @@ function cleanTextForTTS(text) {
     .replace(/\*\*/g, '')
     .replace(/[#*_`~]/g, '')
     .replace(/\[ACTION:[^\]]*\]/g, '')
+    .replace(/\bVS Code\b/gi, 'Visual Studio Code')
+    .replace(/\bAPI\b/g, 'A P I')
+    .replace(/\bURL\b/g, 'U R L')
+    .replace(/\bCMD\b/g, 'C M D')
     .replace(/\s{2,}/g, ' ')
     .trim();
+  return cleaned;
 }
 
 export class DesktopTTSQueue {
@@ -63,6 +68,20 @@ export class DesktopTTSQueue {
       onAmplitude: null,
       onSentenceStart: null,
     };
+    this._voiceController = null;
+  }
+
+  setVoiceController(vc) {
+    this._voiceController = vc;
+  }
+
+  _getVoiceController() {
+    if (this._voiceController) return this._voiceController;
+    if (typeof window !== 'undefined' && window.__novaVoiceController) {
+      this._voiceController = window.__novaVoiceController;
+      return this._voiceController;
+    }
+    return null;
   }
 
   _getAudioContext() {
@@ -130,8 +149,8 @@ export class DesktopTTSQueue {
   async _fetchAndDecode(item) {
     const fetchStart = Date.now();
     try {
-      // Fast timeout: if backend /api/tts takes longer than 2200ms, use local browser SpeechSynthesis fallback
-      const fetchSignal = AbortSignal.timeout ? AbortSignal.timeout(2200) : item.abortCtrl.signal;
+      // 5-second timeout for high-quality Indian neural Edge-TTS
+      const fetchSignal = AbortSignal.timeout ? AbortSignal.timeout(5000) : item.abortCtrl.signal;
 
       const res = await fetch(`${BACKEND}/api/tts`, {
         method: 'POST',
@@ -183,6 +202,8 @@ export class DesktopTTSQueue {
     }
 
     this._isPlaying = true;
+    this._getVoiceController()?.notifyTtsPlaybackState?.('PLAYING');
+
     const current = this._queue.shift();
 
     if (current.cancelled || this._isStopped) {
@@ -199,9 +220,9 @@ export class DesktopTTSQueue {
       return this._playNext();
     }
 
-    // Fallback: If buffer unavailable (e.g. backend offline or timed out), speak via local SpeechSynthesis
+    // Fallback: If buffer unavailable, speak via local SpeechSynthesis with natural voice
     if (!buffer || current.useBrowserFallback) {
-      console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id} via instant local browser voice: "${current.text.slice(0, 40)}..."`);
+      console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id} via local browser voice: "${current.text.slice(0, 40)}..."`);
       await this._speakViaBrowser(current.text, current.emotion);
       return this._playNext();
     }
@@ -215,7 +236,7 @@ export class DesktopTTSQueue {
 
       this._currentSource = source;
 
-      // Start amplitude monitoring
+      // Start amplitude monitoring & sync output RMS to voiceController for echo gating
       const dataArray = new Uint8Array(this._analyser.frequencyBinCount);
       clearInterval(this._ampInterval);
       this._ampInterval = setInterval(() => {
@@ -226,6 +247,7 @@ export class DesktopTTSQueue {
         const avg = sum / dataArray.length;
         const norm = Math.min(1, avg / 128);
         this._callbacks.onAmplitude?.(norm);
+        this._getVoiceController()?.notifyOutputRms?.(norm);
       }, 40);
 
       this._callbacks.onSentenceStart?.(current.text, current.emotion);
@@ -256,14 +278,17 @@ export class DesktopTTSQueue {
         const u = new SpeechSynthesisUtterance(text.slice(0, 500));
         const voices = window.speechSynthesis.getVoices();
 
-        // Prefer sweet natural female voices (e.g. Zira)
-        const preferredVoice = voices.find(v => v.name.includes('Zira')) ||
-                               voices.find(v => v.lang?.startsWith('en') && v.name.toLowerCase().includes('female')) ||
-                               voices.find(v => v.lang?.startsWith('en')) ||
+        // Prefer natural Indian / Hindi voices; never robotic Zira
+        const preferredVoice = voices.find(v => (v.lang?.startsWith('hi') || v.lang?.includes('IN')) && v.name.toLowerCase().includes('female')) ||
+                               voices.find(v => v.lang?.startsWith('hi') || v.name.toLowerCase().includes('hindi') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera')) ||
+                               voices.find(v => v.lang?.startsWith('en-IN') || v.name.toLowerCase().includes('india')) ||
+                               voices.find(v => v.lang?.startsWith('en') && v.name.toLowerCase().includes('female') && !v.name.includes('Zira')) ||
+                               voices.find(v => !v.name.includes('Zira')) ||
                                voices[0];
+
         if (preferredVoice) u.voice = preferredVoice;
-        u.rate = 1.0;
-        u.pitch = 1.08;
+        u.rate = 1.05;
+        u.pitch = 1.0;
 
         let ampInterval = setInterval(() => {
           if (this._isStopped) {
@@ -272,15 +297,18 @@ export class DesktopTTSQueue {
           }
           const val = 0.25 + Math.random() * 0.45;
           this._callbacks.onAmplitude?.(val);
+          this._getVoiceController()?.notifyOutputRms?.(val);
         }, 50);
 
         u.onstart = () => {
           this._callbacks.onSentenceStart?.(text, emotion);
+          this._getVoiceController()?.notifyTtsPlaybackState?.('PLAYING');
         };
 
         const done = () => {
           clearInterval(ampInterval);
           this._callbacks.onAmplitude?.(0);
+          this._getVoiceController()?.notifyOutputRms?.(0);
           resolve();
         };
 
@@ -299,6 +327,8 @@ export class DesktopTTSQueue {
     this._isPlaying = false;
     clearInterval(this._ampInterval);
     this._callbacks.onAmplitude?.(0);
+    this._getVoiceController()?.notifyOutputRms?.(0);
+    this._getVoiceController()?.notifyTtsPlaybackState?.('ENDING');
     this._callbacks.onEnd?.();
     console.log('[DESKTOP_TTS_QUEUE] All queued audio finished playback.');
   }
@@ -332,6 +362,9 @@ export class DesktopTTSQueue {
 
     clearInterval(this._ampInterval);
     this._ampInterval = null;
+
+    this._getVoiceController()?.notifyOutputRms?.(0);
+    this._getVoiceController()?.notifyTtsPlaybackState?.('IDLE');
 
     this._callbacks.onAmplitude?.(0);
     if (typeof window !== 'undefined') {

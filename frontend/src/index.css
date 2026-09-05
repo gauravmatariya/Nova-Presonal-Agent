@@ -66,6 +66,12 @@ body {
   height: 100dvh;
 }
 
+body.hologram-mode,
+body.hologram-mode #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 #root { height: 100dvh; display: flex; flex-direction: column; }
 
 /* ── Scrollbar ───────────────────────────────── */

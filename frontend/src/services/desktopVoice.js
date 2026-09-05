@@ -41,6 +41,7 @@ export const LIVE_STATE = {
   LIVE_WAITING_FOR_SILENCE: 'LIVE_WAITING_FOR_SILENCE',
   LIVE_PROCESSING:          'LIVE_PROCESSING',
   LIVE_NOVA_SPEAKING:       'LIVE_NOVA_SPEAKING',
+  LIVE_AUDIO_SETTLING:      'LIVE_AUDIO_SETTLING',
   LIVE_INTERRUPTED:         'LIVE_INTERRUPTED',
   LIVE_ERROR:               'LIVE_ERROR',
   LIVE_STOPPING:            'LIVE_STOPPING',
@@ -50,10 +51,11 @@ export const LIVE_STATE = {
 export const DESKTOP_VOICE_CONFIG = {
   silenceTimeoutMs:       2000,   // Wait ~2s silence after speech before finalizing
   speechThreshold:        0.022,  // RMS energy threshold for user speech
-  bargeInThreshold:       0.048,  // RMS threshold to detect user interruption during speaker output
+  bargeInThreshold:       0.090,  // RMS threshold baseline for user interruption during speaker output
+  bargeInMinFrames:       4,      // Sustained 160ms of speech energy to prevent acoustic blips
   minSpeechDurationMs:    400,    // Discard clicks/pops shorter than 400ms
   maxUtteranceDurationMs: 40000,  // Max single utterance safety cap (40s for complex compound tasks)
-  speakerRoomDecayMs:     220,    // Gap after TTS finishes before re-enabling speech detection
+  speakerRoomDecayMs:     280,    // Post-TTS guard settling window to clear room acoustic reflections
   maxRecoveryRetries:     3,      // Controlled recovery retries before alerting user
   preRollDurationMs:      350,    // Pre-roll ring buffer duration to prevent clipped initial consonants
 };
@@ -121,6 +123,14 @@ class DesktopVoiceController {
     this._sessionCounter = 0;
     this._currentSessionId = null;
 
+    // TTS Output Coordination & Self-Listening Prevention
+    this._ttsPlaybackState = 'IDLE'; // 'IDLE' | 'STARTING' | 'PLAYING' | 'ENDING'
+    this._outputRms = 0;
+    this._segmentCounter = 0;
+    this._currentSegmentId = null;
+    this._recentNovaUtterances = []; // Ring of recent Nova outputs for self-echo detection
+    this._rapidTurnCounter = 0;
+
     // Hardware Audio Resources (held open while Live Mode is ON)
     this._stream = null;
     this._audioContext = null;
@@ -162,8 +172,13 @@ class DesktopVoiceController {
       onInterim: null,
       onAmplitude: null,
       onInterrupt: null,
+      onWakeWord: null,
       onError: null,
     };
+
+    if (typeof window !== 'undefined') {
+      window.__novaVoiceController = this;
+    }
 
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', () => this._handleDeviceChange());
@@ -194,6 +209,7 @@ class DesktopVoiceController {
       case LIVE_STATE.LIVE_USER_SPEAKING:
       case LIVE_STATE.LIVE_WAITING_FOR_SILENCE:
       case LIVE_STATE.LIVE_INTERRUPTED:
+      case LIVE_STATE.LIVE_AUDIO_SETTLING:
         hudStatus = 'listening';
         break;
       case LIVE_STATE.LIVE_PROCESSING:
@@ -217,7 +233,19 @@ class DesktopVoiceController {
     } catch (e) {
       console.warn('[VOICE_STATE] onStatusChange error:', e);
     }
+
+    if (typeof window !== 'undefined' && window.novaDesktop?.notifyStateChange) {
+      try {
+        window.novaDesktop.notifyStateChange({
+          voiceState: newState,
+          isLive: this.isLiveMode(),
+          isSpeaking: this.isSpeaking(),
+          isRecording: this.isRecording()
+        });
+      } catch (e) {}
+    }
   }
+
 
   getState() {
     return this._state;
@@ -400,6 +428,16 @@ class DesktopVoiceController {
 
         this._processorNode.onaudioprocess = (e) => {
           if (!this.isLiveMode()) return;
+
+          // ── ARCHITECTURAL SELF-AUDIO SUPPRESSION ──────────────────────
+          // While Nova is speaking or settling audio, DO NOT capture frames into pre-roll buffer!
+          if (this._state === LIVE_STATE.LIVE_NOVA_SPEAKING ||
+              this._state === LIVE_STATE.LIVE_AUDIO_SETTLING ||
+              this._ttsPlaybackState === 'PLAYING') {
+            this._preRollBuffers = []; // Keep pre-roll completely clean of Nova's TTS output
+            return;
+          }
+
           const inputData = e.inputBuffer.getChannelData(0);
           const copy = new Float32Array(inputData);
 
@@ -470,6 +508,7 @@ class DesktopVoiceController {
     if (!this.isLiveMode()) return;
 
     this._clearTimers();
+    this._preRollBuffers = []; // Clear pre-roll buffer to prevent stale audio carryover
     this._audioChunks = [];
     this._activeUtterancePcm = [];
     this._isCollectingUtterance = false;
@@ -490,6 +529,8 @@ class DesktopVoiceController {
 
   _startUtteranceRecording() {
     this._isCollectingUtterance = true;
+    this._segmentCounter = (this._segmentCounter || 0) + 1;
+    this._currentSegmentId = `${this._currentSessionId || 'SESSION'}_seg_${this._segmentCounter}`;
     this._activeUtterancePcm = [...this._preRollBuffers]; // Prepend 350ms pre-roll to eliminate initial clipping
     this._audioChunks = [];
 
@@ -544,11 +585,16 @@ class DesktopVoiceController {
       const now = Date.now();
 
       // ── BARGE-IN DETECTION DURING NOVA TTS ────────────────────────
-      if (this._state === LIVE_STATE.LIVE_NOVA_SPEAKING) {
-        if (rms >= this.config.bargeInThreshold) {
+      if (this._state === LIVE_STATE.LIVE_NOVA_SPEAKING || this._ttsPlaybackState === 'PLAYING') {
+        const adaptiveThreshold = Math.max(
+          this.config.bargeInThreshold,
+          this._outputRms * 1.5 + 0.04
+        );
+        if (rms >= adaptiveThreshold) {
           this._consecutiveBargeInFrames = (this._consecutiveBargeInFrames || 0) + 1;
-          if (this._consecutiveBargeInFrames >= 2) {
-            console.log(`[VOICE_BARGE_IN] User spoke during TTS (RMS=${rms.toFixed(3)} >= ${this.config.bargeInThreshold})! Interrupting...`);
+          const reqFrames = this.config.bargeInMinFrames || 4;
+          if (this._consecutiveBargeInFrames >= reqFrames) {
+            console.log(`[VOICE_BARGE_IN] Verified user speech during TTS (RMS=${rms.toFixed(3)} >= ${adaptiveThreshold.toFixed(3)}, outRMS=${this._outputRms.toFixed(3)})! Interrupting...`);
             this._consecutiveBargeInFrames = 0;
             this._handleBargeIn();
           }
@@ -558,8 +604,9 @@ class DesktopVoiceController {
         return;
       }
 
-      // ── SUPPRESSION WHILE PROCESSING / WARMUP ──────────────────────
+      // ── SUPPRESSION WHILE PROCESSING / WARMUP / AUDIO SETTLING ────
       if (now < this._warmupUntil ||
+          this._state === LIVE_STATE.LIVE_AUDIO_SETTLING ||
           this._state === LIVE_STATE.LIVE_PROCESSING ||
           this._state === LIVE_STATE.LIVE_STARTING ||
           this._state === LIVE_STATE.LIVE_STOPPING) {
@@ -667,6 +714,12 @@ class DesktopVoiceController {
   // ── Barge-In / Interruption Handler (Requirement 13 & 21) ─────────
   _handleBargeIn() {
     this._clearTimers();
+    this._preRollBuffers = []; // Purge pre-roll so zero Nova TTS residue is prepended
+    this._activeUtterancePcm = [];
+    this._audioChunks = [];
+    this._ttsPlaybackState = 'IDLE';
+    this._outputRms = 0;
+
     this._setState(LIVE_STATE.LIVE_INTERRUPTED);
 
     try {
@@ -685,6 +738,7 @@ class DesktopVoiceController {
   async _finalizeUtterance() {
     this._clearTimers();
     const currentSession = this._currentSessionId;
+    const activeSegmentId = this._currentSegmentId;
     const duration = Date.now() - this._utteranceStartTime;
     this._setState(LIVE_STATE.LIVE_PROCESSING);
     this._isCollectingUtterance = false;
@@ -737,7 +791,7 @@ class DesktopVoiceController {
       return;
     }
 
-    console.log(`[VOICE_PROCESSING] Transcribing audio (${duration}ms)...`);
+    console.log(`[VOICE_PROCESSING] Transcribing audio (${duration}ms, segment=${activeSegmentId})...`);
     this._listeners.onInterim?.('🧠 Transcribing...');
 
     let rawTranscript = '';
@@ -747,16 +801,35 @@ class DesktopVoiceController {
       console.error('[VOICE_ERROR] Transcription error:', err);
     }
 
-    // Ignore stale responses from earlier sessions
-    if (this._currentSessionId !== currentSession || !this.isLiveMode()) {
-      console.log('[VOICE_DISCARD] Discarding stale transcript from previous session');
+    // Ignore stale responses from earlier sessions or segments (Requirement 14 & 56)
+    if (this._currentSessionId !== currentSession || this._currentSegmentId !== activeSegmentId || !this.isLiveMode()) {
+      console.log('[VOICE_DISCARD] Discarding stale transcript from previous session or segment');
       return;
     }
 
     const cleanCommand = this._normalizeTranscript(rawTranscript);
 
     if (cleanCommand) {
+      // ── Self-Echo & Loop Protection (Requirement 19, 20 & 24) ────
+      if (this._isSelfEcho(cleanCommand)) {
+        console.warn(`[VOICE_FEEDBACK_LOOP_SUSPECTED] Discarding transcript matching Nova's recent output: "${cleanCommand}"`);
+        this._restartListeningCycle();
+        return;
+      }
+
       const now = Date.now();
+      if (now - this._lastProcessedTime < 2500) {
+        this._rapidTurnCounter = (this._rapidTurnCounter || 0) + 1;
+        if (this._rapidTurnCounter >= 2) {
+          console.warn(`[VOICE_FEEDBACK_LOOP_SUSPECTED] Runaway autonomous turn chain detected (${this._rapidTurnCounter} turns). Breaking loop.`);
+          this._rapidTurnCounter = 0;
+          this._restartListeningCycle();
+          return;
+        }
+      } else {
+        this._rapidTurnCounter = 0;
+      }
+
       if (cleanCommand === this._lastProcessedCommand && now - this._lastProcessedTime < 1200) {
         console.log(`[VOICE_DISCARD] Suppressing duplicate transcript: "${cleanCommand}"`);
         this._restartListeningCycle();
@@ -766,7 +839,7 @@ class DesktopVoiceController {
       this._lastProcessedCommand = cleanCommand;
       this._lastProcessedTime = now;
 
-      console.log(`[VOICE_DISPATCH] "${cleanCommand}"`);
+      console.log(`[VOICE_DISPATCH] "${cleanCommand}" (segment=${activeSegmentId})`);
       this._listeners.onInterim?.(`🗣️ "${cleanCommand}"`);
 
       try {
@@ -857,10 +930,9 @@ class DesktopVoiceController {
     }
 
     // Discard known Whisper silence hallucination tokens
-    const lower = text.toLowerCase();
+    const lower = text.toLowerCase().replace(/[.,;:!?]+$/, '').trim();
     const hallucinations = [
       'thank you',
-      'thank you.',
       'thank you very much',
       'thank you so much',
       'you',
@@ -874,7 +946,15 @@ class DesktopVoiceController {
       'inaudible',
       'hindi and english conversational commands',
       'nova personal ai assistant',
-      'nova personal ai assistant.',
+      'yes',
+      'yeah',
+      '[music]',
+      'music',
+      '(music)',
+      '[applause]',
+      'applause',
+      '[laughter]',
+      'whispering',
     ];
 
     if (hallucinations.includes(lower)) {
@@ -888,6 +968,10 @@ class DesktopVoiceController {
       const stripped = text.replace(wakeRegex, '').replace(/^[.,;:!?\-_'"]+/, '').trim();
       if (stripped.length >= 2) {
         text = stripped;
+      } else {
+        // Pure wake word without command — trigger wake acknowledgment
+        this._listeners.onWakeWord?.();
+        text = 'Hey Nova';
       }
     }
 
@@ -908,7 +992,7 @@ class DesktopVoiceController {
     text = text.replace(/\b(power\s*shell|powershell)\b/gi, 'PowerShell');
     text = text.replace(/\b(open\s*ai|openai)\b/gi, 'OpenAI');
     text = text.replace(/\b(calcy|calculater)\b/gi, 'calculator');
-    text = text.replace(/\b(goggle|googal)\b/gi, 'Google');
+    text = text.replace(/\b(google|goggle|googal)\b/gi, 'Google');
 
     // Standardize known technical vocabulary
     const technicalKeywords = [
@@ -975,9 +1059,66 @@ class DesktopVoiceController {
     }, 150);
   }
 
-  // ── TTS Sync Hooks ────────────────────────────────────────────────
+  // ── TTS Sync Hooks & Self-Audio Suppression ───────────────────────
+  notifyTtsPlaybackState(state) {
+    this._ttsPlaybackState = state;
+    if (state === 'PLAYING') {
+      if (this._state !== LIVE_STATE.LIVE_NOVA_SPEAKING) {
+        this._setState(LIVE_STATE.LIVE_NOVA_SPEAKING);
+      }
+      this._preRollBuffers = [];
+      this._clearTimers();
+    } else if (state === 'ENDING' || state === 'IDLE') {
+      this._outputRms = 0;
+    }
+  }
+
+  notifyOutputRms(rms) {
+    this._outputRms = rms || 0;
+  }
+
+  registerNovaUtterance(text) {
+    if (!text) return;
+    const clean = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (clean.length > 2) {
+      this._recentNovaUtterances.unshift(clean);
+      if (this._recentNovaUtterances.length > 5) {
+        this._recentNovaUtterances.pop();
+      }
+    }
+  }
+
+  _isSelfEcho(candidateText) {
+    if (!candidateText || !this._recentNovaUtterances || this._recentNovaUtterances.length === 0) return false;
+    const candNorm = candidateText.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (candNorm.length < 3) return false;
+
+    const candWords = candNorm.split(' ').filter(w => w.length > 2);
+    if (candWords.length === 0) return false;
+
+    for (const recent of this._recentNovaUtterances) {
+      // 1. Substring / inclusion match
+      if (recent.includes(candNorm) || candNorm.includes(recent)) {
+        return true;
+      }
+      // 2. Word overlap match (60% or higher)
+      const recentWords = new Set(recent.split(' '));
+      let matchCount = 0;
+      for (const w of candWords) {
+        if (recentWords.has(w)) matchCount++;
+      }
+      const overlapRatio = matchCount / candWords.length;
+      if (candWords.length >= 2 && overlapRatio >= 0.60) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   notifySpeakingStart() {
     console.log('[VOICE_SYNC] Nova TTS started speaking');
+    this._ttsPlaybackState = 'PLAYING';
+    this._preRollBuffers = [];
     this._setState(LIVE_STATE.LIVE_NOVA_SPEAKING);
     this._consecutiveSpeechFrames = 0;
     this._consecutiveBargeInFrames = 0;
@@ -987,16 +1128,22 @@ class DesktopVoiceController {
   notifySpeakingDone() {
     console.log('[VOICE_SYNC] Nova TTS finished speaking');
     this._lastTtsEndTime = Date.now();
+    this._ttsPlaybackState = 'IDLE';
+    this._outputRms = 0;
+    this._preRollBuffers = []; // Purge pre-roll immediately
 
     if (!this.isLiveMode()) {
       this._setState(LIVE_STATE.LIVE_OFF);
       return;
     }
 
-    // Automatic return to listening (Zero clicks between turns)
+    // Enter post-TTS settling guard window (Requirement 12)
+    this._setState(LIVE_STATE.LIVE_AUDIO_SETTLING);
+
     setTimeout(() => {
-      if (this.isLiveMode() && (this._state === LIVE_STATE.LIVE_NOVA_SPEAKING || this._state === LIVE_STATE.LIVE_PROCESSING)) {
-        console.log('[VOICE_SYNC] Returning to LISTENING automatically');
+      if (this.isLiveMode() && this._state === LIVE_STATE.LIVE_AUDIO_SETTLING) {
+        this._preRollBuffers = []; // Clear room acoustic reflections
+        console.log('[VOICE_SYNC] Audio settled; returning to LISTENING');
         this._enterListeningState();
       }
     }, this.config.speakerRoomDecayMs);
@@ -1094,6 +1241,18 @@ export function notifySpeakingDone() {
 
 export function notifyProcessingDone() {
   voiceController.notifyProcessingDone();
+}
+
+export function notifyTtsPlaybackState(state) {
+  voiceController.notifyTtsPlaybackState(state);
+}
+
+export function notifyOutputRms(rms) {
+  voiceController.notifyOutputRms(rms);
+}
+
+export function registerNovaUtterance(text) {
+  voiceController.registerNovaUtterance(text);
 }
 
 export default voiceController;

@@ -2,7 +2,9 @@ const { app, BrowserWindow, Tray, Menu, globalShortcut, protocol, net, powerMoni
 const path = require('path');
 const { startPythonBackend, stopPythonBackend, waitForBackendReady } = require('../services/python_backend.cjs');
 const { createMainWindow } = require('../window/index.cjs');
+const { createHologramWindow } = require('../window/hologram.cjs');
 const { registerIpcHandlers } = require('../ipc/index.cjs');
+
 
 // Register custom protocol for local asset loading
 protocol.registerSchemesAsPrivileged([
@@ -20,10 +22,31 @@ if (!gotTheLock) {
   let tray = null;
 
   app.on('second-instance', (event, commandLine, workingDirectory) => {
-    // Focus the existing window
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+    console.log('[Nova] Second instance activation received with args:', commandLine);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const hasChatArg = commandLine.some(arg => arg === '--open-chat' || arg === '-c');
+      const hasLiveArg = commandLine.some(arg => arg === '--start-live' || arg === '-l');
+      const hasWakeArg = commandLine.some(arg => arg === '--wake' || arg === '-w');
+
+      if (hasChatArg) {
+        mainWindow.setOpacity(1);
+        mainWindow.setIgnoreMouseEvents(false);
+        mainWindow.webContents.send('window-shown');
+        mainWindow.webContents.send('open-chat');
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      } else if (hasLiveArg) {
+        mainWindow.webContents.send('start-live-voice');
+      } else if (hasWakeArg) {
+        mainWindow.webContents.send('trigger-wake');
+      } else {
+        // Standard activation: restore and focus existing window without duplicate process
+        mainWindow.setOpacity(1);
+        mainWindow.setIgnoreMouseEvents(false);
+        mainWindow.webContents.send('window-shown');
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
     }
   });
 
@@ -94,6 +117,97 @@ if (!gotTheLock) {
       console.log(`[Renderer] ${message}`);
     });
 
+    // 3b. Setup Authoritative Hologram Presentation Manager
+    let hologramWindow = null;
+    let hologramVisible = false;
+    let isHologramToggling = false;
+
+    const notifyHologramState = (visible) => {
+      hologramVisible = visible;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('hologram:stateChanged', visible);
+      }
+      if (tray && !tray.isDestroyed()) {
+        tray.setContextMenu(buildContextMenu());
+      }
+    };
+
+    const getOrCreateHologramWindow = () => {
+      if (hologramWindow && !hologramWindow.isDestroyed()) {
+        return hologramWindow;
+      }
+      hologramWindow = createHologramWindow({
+        onCrash: (details) => {
+          console.warn('[Nova] Hologram renderer process crashed (isolated from Nova Core):', details);
+          hologramWindow = null;
+          notifyHologramState(false);
+        },
+        onClosed: () => {
+          console.log('[Nova] Hologram window closed');
+          hologramWindow = null;
+          notifyHologramState(false);
+        }
+      });
+      return hologramWindow;
+    };
+
+    const hologramManager = {
+      getState: () => ({
+        visible: hologramVisible && hologramWindow && !hologramWindow.isDestroyed() && hologramWindow.isVisible()
+      }),
+      show: async () => {
+        if (isHologramToggling) return hologramVisible;
+        isHologramToggling = true;
+        try {
+          const hw = getOrCreateHologramWindow();
+          hw.show();
+          notifyHologramState(true);
+          return true;
+        } catch (err) {
+          console.error('[Nova] Failed to show hologram:', err);
+          notifyHologramState(false);
+          return false;
+        } finally {
+          isHologramToggling = false;
+        }
+      },
+      hide: async () => {
+        if (isHologramToggling) return hologramVisible;
+        isHologramToggling = true;
+        try {
+          if (hologramWindow && !hologramWindow.isDestroyed()) {
+            hologramWindow.hide();
+          }
+          notifyHologramState(false);
+          return true;
+        } catch (err) {
+          console.error('[Nova] Failed to hide hologram:', err);
+          return false;
+        } finally {
+          isHologramToggling = false;
+        }
+      },
+      toggle: async () => {
+        if (isHologramToggling) return hologramVisible;
+        if (hologramVisible && hologramWindow && !hologramWindow.isDestroyed() && hologramWindow.isVisible()) {
+          const ok = await hologramManager.hide();
+          return !ok;
+        } else {
+          return await hologramManager.show();
+        }
+      },
+      setAlwaysOnTop: (flag) => {
+        if (hologramWindow && !hologramWindow.isDestroyed()) {
+          hologramWindow.setAlwaysOnTop(flag);
+        }
+      },
+      getWindow: () => {
+        return (hologramWindow && !hologramWindow.isDestroyed()) ? hologramWindow : null;
+      }
+    };
+
+    app.__novaHologram = hologramManager;
+
     // 4. Register IPC Handlers
     registerIpcHandlers(mainWindow);
 
@@ -105,7 +219,7 @@ if (!gotTheLock) {
       }
     });
 
-    // 5. Setup Tray
+    // 5. Setup Tray with Real-Time Authoritative State
     const { nativeImage } = require('electron');
     const iconPath = path.join(__dirname, '..', '..', 'public', 'favicon.svg');
     let trayIcon = nativeImage.createFromPath(iconPath);
@@ -115,7 +229,56 @@ if (!gotTheLock) {
     tray = new Tray(trayIcon);
     let isFloating = false;
     let isVoicePaused = false;
-    
+    let runtimeState = {
+      statusLabel: 'Ready',
+      isLive: false,
+      isSpeaking: false,
+      isRecording: false,
+      taskState: 'READY'
+    };
+
+    const updateTray = (stateData) => {
+      if (stateData) {
+        if (stateData.voiceState) {
+          switch (stateData.voiceState) {
+            case 'LIVE_LISTENING':
+            case 'LIVE_USER_SPEAKING':
+            case 'LIVE_WAITING_FOR_SILENCE':
+              runtimeState.statusLabel = 'Listening';
+              break;
+            case 'LIVE_PROCESSING':
+              runtimeState.statusLabel = 'Processing';
+              break;
+            case 'LIVE_NOVA_SPEAKING':
+              runtimeState.statusLabel = 'Speaking';
+              break;
+            case 'LIVE_ERROR':
+              runtimeState.statusLabel = 'Error';
+              break;
+            case 'LIVE_STOPPING':
+            case 'LIVE_OFF':
+              runtimeState.statusLabel = isVoicePaused ? 'Paused' : 'Ready';
+              break;
+            default:
+              runtimeState.statusLabel = 'Ready';
+          }
+        }
+        if (stateData.isLive !== undefined) runtimeState.isLive = stateData.isLive;
+        if (stateData.isSpeaking !== undefined) runtimeState.isSpeaking = stateData.isSpeaking;
+        if (stateData.isRecording !== undefined) runtimeState.isRecording = stateData.isRecording;
+        if (stateData.taskState) {
+          runtimeState.taskState = stateData.taskState;
+          if (stateData.taskState === 'WORKING') runtimeState.statusLabel = 'Working';
+        }
+      }
+
+      if (tray && !tray.isDestroyed()) {
+        tray.setToolTip(`Nova — ${runtimeState.statusLabel}`);
+        tray.setContextMenu(buildContextMenu());
+      }
+    };
+    app.__novaUpdateTray = updateTray;
+
     const buildContextMenu = () => {
       const isVisible = mainWindow && !mainWindow.isDestroyed() && mainWindow.getOpacity() === 1;
       const isTop = mainWindow && !mainWindow.isDestroyed() && mainWindow.isAlwaysOnTop();
@@ -123,6 +286,11 @@ if (!gotTheLock) {
       const autoStart = loginSettings.openAtLogin;
 
       return Menu.buildFromTemplate([
+        {
+          label: `Nova — ${runtimeState.statusLabel}`,
+          enabled: false
+        },
+        { type: 'separator' },
         {
           label: isVisible ? 'Hide Nova' : 'Show Nova',
           click: () => {
@@ -133,31 +301,37 @@ if (!gotTheLock) {
                 mainWindow.webContents.send('window-hidden');
               } else {
                 mainWindow.setOpacity(1);
-                // If not in floating mode, we might need to restore pointer events
-                // But React handles pointer events on its side via IPC or Hover anyway,
-                // so we can just restore basic access and let React sync.
                 mainWindow.setIgnoreMouseEvents(false);
                 mainWindow.webContents.send('window-shown');
                 mainWindow.focus();
               }
-              tray.setContextMenu(buildContextMenu());
+              updateTray();
+            }
+          }
+        },
+        {
+          label: 'Open Chat',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.setOpacity(1);
+              mainWindow.setIgnoreMouseEvents(false);
+              mainWindow.webContents.send('window-shown');
+              mainWindow.webContents.send('open-chat');
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.focus();
+              updateTray();
             }
           }
         },
         { type: 'separator' },
         {
-          label: 'Start with Windows',
-          type: 'checkbox',
-          checked: autoStart,
-          click: (item) => {
-            app.setLoginItemSettings({
-              openAtLogin: item.checked,
-              path: app.getPath('exe')
-            });
-            tray.setContextMenu(buildContextMenu());
+          label: runtimeState.isLive ? 'Stop Live Mode' : 'Start Live Mode',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send(runtimeState.isLive ? 'stop-live-voice' : 'start-live-voice');
+            }
           }
         },
-        { type: 'separator' },
         {
           label: 'Pause Voice',
           type: 'checkbox',
@@ -167,17 +341,22 @@ if (!gotTheLock) {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send(isVoicePaused ? 'pause-voice' : 'resume-voice');
             }
+            updateTray();
           }
         },
         {
-          label: 'Floating Hologram Mode',
-          type: 'checkbox',
-          checked: isFloating,
-          click: (item) => {
-            isFloating = item.checked;
+          label: 'Restart Voice Engine',
+          click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('set-floating-mode', isFloating);
+              mainWindow.webContents.send('restart-voice-engine');
             }
+          }
+        },
+        { type: 'separator' },
+        {
+          label: hologramVisible ? 'Hide Nova Hologram' : 'Show Nova Hologram',
+          click: async () => {
+            await hologramManager.toggle();
           }
         },
         {
@@ -187,12 +366,26 @@ if (!gotTheLock) {
           click: (item) => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.setAlwaysOnTop(item.checked);
-              tray.setContextMenu(buildContextMenu());
+              updateTray();
             }
           }
         },
+        {
+          label: 'Start with Windows',
+          type: 'checkbox',
+          checked: autoStart,
+          click: (item) => {
+            app.setLoginItemSettings({
+              openAtLogin: item.checked,
+              path: app.getPath('exe')
+            });
+            updateTray();
+          }
+        },
         { type: 'separator' },
-        { label: 'Quit Nova', click: () => { 
+        {
+          label: 'Exit Nova',
+          click: () => { 
             global.isQuitting = true;
             app.quit(); 
           } 
@@ -200,10 +393,11 @@ if (!gotTheLock) {
       ]);
     };
     
-    tray.setToolTip('Nova AI Desktop Shell');
+    tray.setToolTip('Nova — Ready');
     tray.setContextMenu(buildContextMenu());
 
-    // Register Global Hotkey
+    // Register Global Hotkeys
+    // 1. Toggle Show / Hide
     globalShortcut.register('CommandOrControl+Shift+N', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.getOpacity() === 0) {
@@ -216,7 +410,14 @@ if (!gotTheLock) {
           mainWindow.setIgnoreMouseEvents(true, { forward: true });
           mainWindow.webContents.send('window-hidden');
         }
-        tray.setContextMenu(buildContextMenu());
+        updateTray();
+      }
+    });
+
+    // 2. Toggle Live Voice Mode
+    globalShortcut.register('CommandOrControl+Shift+V', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(runtimeState.isLive ? 'stop-live-voice' : 'start-live-voice');
       }
     });
 
@@ -232,11 +433,20 @@ if (!gotTheLock) {
   app.on('before-quit', () => {
     global.isQuitting = true;
     console.log('[Nova] Preparing to quit — terminating child services...');
+    if (app.__novaHologram) {
+      const hw = app.__novaHologram.getWindow();
+      if (hw && !hw.isDestroyed()) {
+        try { hw.destroy(); } catch (_) {}
+      }
+    }
     stopPythonBackend();
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    // In background mode on Windows, keep running in system tray unless user explicitly quit
+    if (global.isQuitting || process.platform === 'darwin') {
+      app.quit();
+    }
   });
 
   app.on('will-quit', () => {
@@ -249,3 +459,4 @@ if (!gotTheLock) {
     stopPythonBackend();
   });
 }
+

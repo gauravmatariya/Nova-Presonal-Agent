@@ -32,6 +32,7 @@ import * as THREE from 'three';
 import { GLTFLoader }                from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls }             from 'three/examples/jsm/controls/OrbitControls.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { resolveNovaVrmPath } from '../services/vrmResolver.js';
 
 // ══════════════════════════════════════════════════════════════════
 // UTILITIES
@@ -261,9 +262,29 @@ function onResize() {
   ENG.renderer.setSize(W, H);
 }
 
-function loadVRM(url = 'nova://models/nova.vrm') {
-  if (_vrmLoading && url === 'nova://models/nova.vrm') return;
+async function loadVRM(targetUrl) {
+  if (_vrmLoading && !targetUrl) return;
   _vrmLoading = true;
+
+  let url = targetUrl;
+  if (!url) {
+    try {
+      const resolved = await resolveNovaVrmPath();
+      if (resolved && resolved.success && resolved.url) {
+        url = resolved.url;
+      } else if (resolved && !resolved.success) {
+        _vrmLoading = false;
+        const msg = resolved.error || 'VRM_RESOURCE_MISSING';
+        console.warn('[NovaCompanion] Authoritative resolver reported:', msg);
+        ENG.onError?.(new Error(msg));
+        return;
+      }
+    } catch (e) {
+      console.warn('[NovaCompanion] Path resolution error, using default fallback:', e);
+      url = 'nova://models/nova.vrm';
+    }
+  }
+  if (!url) url = 'nova://models/nova.vrm';
 
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -746,7 +767,7 @@ function _cleanupAudio() {
 // ══════════════════════════════════════════════════════════════════
 
 const NovaCompanion = forwardRef(function NovaCompanion(
-  { onLoaded, onError, onLoadProgress, isFloatingMode },
+  { onLoaded, onError, onLoadProgress, isFloatingMode, isHologramOnly },
   ref,
 ) {
   const containerRef = useRef(null);
@@ -847,7 +868,11 @@ const NovaCompanion = forwardRef(function NovaCompanion(
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    // If hologram-only mode, disable OrbitControls so dragging moves the OS window
+    if (isHologramOnly && ENG.controls) {
+      ENG.controls.enabled = false;
+    }
+  }, [isHologramOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div
@@ -946,7 +971,7 @@ const NovaCompanion = forwardRef(function NovaCompanion(
           >⟲</button>
         </div>
       )}
-      {!isLoaded && !loadErr && (
+      {!isLoaded && !loadErr && !isFloatingMode && !isHologramOnly && (
         <div style={S.loadOverlay}>
           <div style={S.loadInner}>
             <div style={S.loadTitle}>NOVA</div>
@@ -958,7 +983,7 @@ const NovaCompanion = forwardRef(function NovaCompanion(
           </div>
         </div>
       )}
-      {loadErr && (
+      {loadErr && !isFloatingMode && !isHologramOnly && (
         <div style={S.errOverlay}>
           <div style={S.errBox}>
             <div style={S.errTitle}>AVATAR ERROR</div>

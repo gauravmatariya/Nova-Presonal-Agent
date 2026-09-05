@@ -47,12 +47,13 @@ class TaskStatus:
     RETRYING        = "RETRYING"
     RECOVERING      = "RECOVERING"
     REPLANNING      = "REPLANNING"
-    BLOCKED         = "BLOCKED"
-    NEEDS_USER      = "NEEDS_USER"
-    CANCELLED       = "CANCELLED"
-    INTERRUPTED     = "INTERRUPTED"
-    COMPLETED       = "COMPLETED"
-    SKIPPED         = "SKIPPED"
+    BLOCKED             = "BLOCKED"
+    BLOCKED_BY_CONFLICT = "BLOCKED_BY_CONFLICT"
+    NEEDS_USER          = "NEEDS_USER"
+    CANCELLED           = "CANCELLED"
+    INTERRUPTED         = "INTERRUPTED"
+    COMPLETED           = "COMPLETED"
+    SKIPPED             = "SKIPPED"
 
 
 class ErrorClass:
@@ -72,7 +73,7 @@ class ErrorClass:
     LOGIC        = "LOGIC"
     UNKNOWN      = "UNKNOWN"
 
-    # Canonical Step 5 Failure Categories
+    # Canonical Step 5 & Step 7 Failure Categories
     APP_NOT_FOUND              = "APP_NOT_FOUND"
     APP_NOT_INSTALLED          = "APP_NOT_INSTALLED"
     APP_LAUNCH_FAILED          = "APP_LAUNCH_FAILED"
@@ -99,6 +100,7 @@ class ErrorClass:
     FILE_WRITE_FAILED          = "FILE_WRITE_FAILED"
     FILE_READ_FAILED           = "FILE_READ_FAILED"
     FILE_LOCKED                = "FILE_LOCKED"
+    FILE_CONFLICT              = "FILE_CONFLICT"
     PERMISSION_DENIED          = "PERMISSION_DENIED"
 
     COMMAND_FAILED             = "COMMAND_FAILED"
@@ -806,6 +808,22 @@ class ErrorDiagnosisEngine:
                 attempt=node.retry_count + 1, max_attempts=3
             )
 
+        # 2b. File Conflict / External Modification / Content is newer
+        if (
+            "file_conflict" in combined or "blocked_by_conflict" in combined
+            or "content of the file is newer" in combined or "save blocked" in combined
+            or "conflict with external modifications" in combined
+        ):
+            return FailureReport(
+                task_id=node.task_id, tool=node.tool,
+                error_code="FILE_CONFLICT",
+                error_type=ErrorClass.FILE_CONFLICT,
+                message="File content on disk is newer or modified externally (Save Conflict)",
+                transient=False, recoverable=True, retryable=False,
+                observed_state=meta, suggested_recovery=RecoveryStrategy.REPLAN,
+                attempt=node.retry_count + 1, max_attempts=1
+            )
+
         # 3. Permission errors
         if "permissionerror" in combined or "access is denied" in combined or "requires elevation" in combined:
             return FailureReport(
@@ -1314,6 +1332,31 @@ class RecoveryEngine:
             if app_name and node.retry_count < budget:
                 self.record_recovery_attempt(node, RecoveryStrategy.RESTART_APP, report)
                 return RecoveryStrategy.RESTART_APP, None
+
+        # ── Step 7: File Conflict Recovery (3-Way Merge vs Needs User) ──
+        if report.error_type == ErrorClass.FILE_CONFLICT or getattr(node, "error_code", "") == "FILE_CONFLICT":
+            file_path = node.params.get("path") or node.params.get("target") or graph.context.get("current_file")
+            content = node.params.get("content", "")
+            base_content = node.params.get("base_content")
+            if file_path:
+                try:
+                    from modules.file_sync_manager import get_file_sync_manager
+                    fsm = get_file_sync_manager()
+                    merge_res = fsm.safe_write_file(file_path, content, base_content=base_content, allow_merge=True, force=False)
+                    if merge_res.get("success"):
+                        logger.info(f"[RECOVERY] File conflict resolved via 3-way merge for '{file_path}'")
+                        node.mark_success(merge_res)
+                        self.record_recovery_attempt(node, "THREE_WAY_MERGE_RESOLVED", report)
+                        return ("THREE_WAY_MERGE_RESOLVED", None)
+                    else:
+                        node.status = TaskStatus.BLOCKED_BY_CONFLICT
+                        graph.context["status"] = TaskStatus.NEEDS_USER
+                        graph.context["conflict_blocked"] = True
+                        logger.warning(f"[RECOVERY] Overlapping save conflict for '{file_path}'. Blocked blind overwrite.")
+                        self.record_recovery_attempt(node, RecoveryStrategy.ASK_USER, report)
+                        return ("BLOCKED_BY_CONFLICT", None)
+                except Exception as merge_err:
+                    logger.error(f"[RECOVERY] Conflict merge error: {merge_err}")
 
         # ── Level 2: Action Recovery (Alternative Tools) ──
         if report.error_type in (

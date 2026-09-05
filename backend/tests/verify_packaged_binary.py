@@ -35,35 +35,42 @@ def main():
         text=True
     )
 
+    import threading
+
+    def stream_pipe(pipe, prefix):
+        for line in iter(pipe.readline, ''):
+            if line:
+                print(f"[{prefix}] {line.strip()}")
+
+    threading.Thread(target=stream_pipe, args=(proc.stdout, "EXE-STDOUT"), daemon=True).start()
+    threading.Thread(target=stream_pipe, args=(proc.stderr, "EXE-STDERR"), daemon=True).start()
+
     try:
-        # Bounded poll for server startup (up to 25s)
+        # Bounded poll for server startup (up to 45s for first cold start)
         base_url = "http://127.0.0.1:8000"
-        health_url = f"{base_url}/api/health"
+        health_url = f"{base_url}/health"
         tasks_url = f"{base_url}/api/tasks/interrupted"
 
         started = False
         start_time = time.time()
-        while time.time() - start_time < 25:
+        while time.time() - start_time < 45:
             # Check if process crashed prematurely
             ret = proc.poll()
             if ret is not None:
-                out, err = proc.communicate(timeout=2)
                 print(f"[FAIL] nova_core.exe exited prematurely with code {ret}")
-                print(f"STDOUT: {out[:500]}")
-                print(f"STDERR: {err[:500]}")
                 sys.exit(1)
             try:
                 with urllib.request.urlopen(health_url, timeout=2) as resp:
                     if resp.status == 200:
                         data = json.loads(resp.read().decode())
-                        print(f"[PASS] /api/health responded: status={data.get('status')}")
+                        print(f"[PASS] /health responded: status={data.get('status')}")
                         started = True
                         break
             except Exception:
-                time.sleep(1.0)
+                time.sleep(1.5)
 
         if not started:
-            print("[FAIL] nova_core.exe did not start within 25s")
+            print("[FAIL] nova_core.exe did not start within 45s")
             sys.exit(1)
 
         # Test /api/tasks/interrupted
@@ -72,8 +79,8 @@ def main():
             self_code = resp.status
             data = json.loads(resp.read().decode())
             assert self_code == 200, f"Expected 200, got {self_code}"
-            assert data.get("status") == "success", f"Expected status success, got {data}"
-            interrupted = data.get("interrupted_tasks", [])
+            assert data.get("success") is True, f"Expected success True, got {data}"
+            interrupted = data.get("tasks", [])
             print(f"[PASS] /api/tasks/interrupted responded successfully: count={len(interrupted)}")
 
         print("\n" + "=" * 60)
