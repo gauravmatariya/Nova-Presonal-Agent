@@ -68,7 +68,7 @@ export default function NovaHUD({
   isSpeaking = false,
   isLive = false,
 }) {
-  const [scale, setScale] = useState(1);
+  const containerRef = useRef(null);
   const rafRef = useRef(null);
 
   // Determine current active theme
@@ -82,7 +82,7 @@ export default function NovaHUD({
     return THEMES.idle;
   }, [state, isSpeaking, isListening, isLive]);
 
-  // Audio Reactive Bounce Scaling
+  // Audio Reactive Bounce Scaling (Direct GPU Compositor update — 0 React re-renders)
   useEffect(() => {
     let currentScaleVal = 1.0;
 
@@ -100,7 +100,9 @@ export default function NovaHUD({
 
       // Smooth lerp
       currentScaleVal += (target - currentScaleVal) * 0.25;
-      setScale(Number(currentScaleVal.toFixed(3)));
+      if (containerRef.current) {
+        containerRef.current.style.transform = `scale(${currentScaleVal.toFixed(3)})`;
+      }
 
       rafRef.current = requestAnimationFrame(updateAudio);
     };
@@ -131,6 +133,7 @@ export default function NovaHUD({
     >
       {/* ── Main Audio-Reactive Scalable Circle Container ── */}
       <div
+        ref={containerRef}
         style={{
           position: 'relative',
           width: 330,
@@ -139,7 +142,7 @@ export default function NovaHUD({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          transform: `scale(${scale})`,
+          transform: 'scale(1)',
           transition: 'transform 0.1s ease-out',
           willChange: 'transform',
         }}

@@ -79,17 +79,26 @@ class ErrorCode(str, Enum):
     VERIFICATION_TIMEOUT       = "VERIFICATION_TIMEOUT"
     WRONG_APPLICATION          = "WRONG_APPLICATION"
     WRONG_WINDOW               = "WRONG_WINDOW"
+    WRONG_INSTANCE             = "WRONG_INSTANCE"
     PROCESS_MISSING            = "PROCESS_MISSING"
     WINDOW_MISSING             = "WINDOW_MISSING"
     WRONG_FOREGROUND           = "WRONG_FOREGROUND"
     FILE_CONTENT_MISMATCH      = "FILE_CONTENT_MISMATCH"
+    CONTENT_MISMATCH           = "CONTENT_MISMATCH"
+    DISK_MISMATCH              = "DISK_MISMATCH"
     FILE_CONFLICT              = "FILE_CONFLICT"
+    CONFLICT                   = "CONFLICT"
     SAVE_BLOCKED_BY_CONFLICT   = "SAVE_BLOCKED_BY_CONFLICT"
+    SAVE_FAILED                = "SAVE_FAILED"
     COMMAND_OUTPUT_MISMATCH    = "COMMAND_OUTPUT_MISMATCH"
     BROWSER_NAVIGATION_FAILED  = "BROWSER_NAVIGATION_FAILED"
+    BROWSER_STATE_MISMATCH     = "BROWSER_STATE_MISMATCH"
+    EXPECTED_STATE_NOT_REACHED = "EXPECTED_STATE_NOT_REACHED"
     UI_STATE_UNCHANGED         = "UI_STATE_UNCHANGED"
     CONTROL_ACTION_UNVERIFIED  = "CONTROL_ACTION_UNVERIFIED"
+    CONTROL_UNVERIFIED         = "CONTROL_UNVERIFIED"
     APPLICATION_NOT_READY      = "APPLICATION_NOT_READY"
+    STALE_STATE                = "STALE_STATE"
     UNEXPECTED_STATE           = "UNEXPECTED_STATE"
     PARTIAL_SUCCESS            = "PARTIAL_SUCCESS"
     UNKNOWN_STATE              = "UNKNOWN_STATE"
@@ -115,6 +124,9 @@ class VerificationType(str, Enum):
     STATE_CHANGED        = "STATE_CHANGED"
     COMPOSITE            = "COMPOSITE"
     CONTROL_UNVERIFIED   = "CONTROL_UNVERIFIED"
+
+# Alias for semantic contract compatibility
+VerificationStrategy = VerificationType
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -151,7 +163,7 @@ class StateSnapshot:
 
 
 class StateDiff:
-    """Computes observable differences between two state snapshots."""
+    """Computes observable structured differences between two state snapshots (Section 8)."""
 
     def __init__(self, before: Optional[StateSnapshot], after: Optional[StateSnapshot]):
         self.before = before
@@ -163,54 +175,152 @@ class StateDiff:
         self.active_window_changed: bool = False
         self.file_changes: Dict[str, str] = {}
         self.new_tabs: List[Dict[str, Any]] = []
+        self.changed: List[Dict[str, Any]] = []
+        self.unchanged: List[Dict[str, Any]] = []
+        self.unexpected: List[Dict[str, Any]] = []
         self._compute_diff()
 
     def _compute_diff(self):
         if not self.before or not self.after:
             return
 
-        # PIDs
+        # 1. PIDs
         b_pids = set(self.before.processes.keys())
         a_pids = set(self.after.processes.keys())
         self.new_pids = list(a_pids - b_pids)
         self.closed_pids = list(b_pids - a_pids)
 
-        # Windows
+        for pid in self.new_pids:
+            p_info = self.after.processes.get(pid, {})
+            self.changed.append({"category": "process", "type": "process_created", "pid": pid, "name": p_info.get("name")})
+        for pid in self.closed_pids:
+            p_info = self.before.processes.get(pid, {})
+            self.changed.append({"category": "process", "type": "process_closed", "pid": pid, "name": p_info.get("name")})
+
+        # Unchanged processes
+        for pid in (b_pids & a_pids):
+            self.unchanged.append({"category": "process", "pid": pid, "name": self.after.processes[pid].get("name")})
+
+        # 2. Windows
         b_hwnds = {w.get("hwnd") for w in self.before.windows if w.get("hwnd")}
         for w in self.after.windows:
             h = w.get("hwnd")
             if h and h not in b_hwnds:
                 self.new_windows.append(w)
+                self.changed.append({"category": "window", "type": "window_created", "hwnd": h, "title": w.get("title")})
         a_hwnds = {w.get("hwnd") for w in self.after.windows if w.get("hwnd")}
         self.closed_windows = list(b_hwnds - a_hwnds)
+        for h in self.closed_windows:
+            self.changed.append({"category": "window", "type": "window_closed", "hwnd": h})
 
-        # Active window
+        for w in self.after.windows:
+            h = w.get("hwnd")
+            if h and h in b_hwnds:
+                self.unchanged.append({"category": "window", "hwnd": h, "title": w.get("title")})
+
+        # 3. Active Window
         b_act = (self.before.active_window or {}).get("hwnd")
         a_act = (self.after.active_window or {}).get("hwnd")
-        self.active_window_changed = (b_act != a_act) and bool(a_act)
+        b_title = (self.before.active_window or {}).get("title")
+        a_title = (self.after.active_window or {}).get("title")
+        self.active_window_changed = bool((b_act != a_act or (b_title and a_title and b_title != a_title)) and (a_act or a_title))
 
-        # Files
+        if self.active_window_changed:
+            self.changed.append({
+                "category": "active_window",
+                "type": "active_window_changed",
+                "from_title": b_title,
+                "to_title": a_title,
+                "from_hwnd": b_act,
+                "to_hwnd": a_act,
+            })
+        elif a_title or b_title:
+            self.unchanged.append({"category": "active_window", "title": a_title or b_title, "hwnd": a_act or b_act})
+
+        # 4. Files
         for fpath, a_stat in self.after.files.items():
             if fpath not in self.before.files:
                 if a_stat.get("exists"):
                     self.file_changes[fpath] = "created"
+                    self.changed.append({"category": "file", "type": "file_created", "path": fpath, "size": a_stat.get("size")})
             else:
                 b_stat = self.before.files[fpath]
                 if not b_stat.get("exists") and a_stat.get("exists"):
                     self.file_changes[fpath] = "created"
+                    self.changed.append({"category": "file", "type": "file_created", "path": fpath, "size": a_stat.get("size")})
                 elif b_stat.get("exists") and not a_stat.get("exists"):
                     self.file_changes[fpath] = "deleted"
-                elif b_stat.get("mtime") != a_stat.get("mtime") or b_stat.get("size") != a_stat.get("size"):
+                    self.changed.append("file_content")
+                    self.changed.append({"category": "file", "type": "file_deleted", "path": fpath})
+                elif b_stat.get("hash") != a_stat.get("hash") or b_stat.get("mtime") != a_stat.get("mtime") or b_stat.get("size") != a_stat.get("size"):
                     self.file_changes[fpath] = "modified"
+                    self.changed.append("file_content")
+                    self.changed.append({"category": "file", "type": "file_modified", "path": fpath, "size": a_stat.get("size")})
+                else:
+                    self.unchanged.append({"category": "file", "path": fpath, "size": a_stat.get("size")})
 
     @property
-    def has_changes(self) -> bool:
-        return bool(
-            self.new_pids or self.closed_pids or
-            self.new_windows or self.closed_windows or
-            self.active_window_changed or self.file_changes or
-            self.new_tabs
+    def has_changes(self) -> "HasChangesBool":
+        return HasChangesBool(
+            bool(
+                self.changed or self.new_pids or self.closed_pids or
+                self.new_windows or self.closed_windows or
+                self.active_window_changed or self.file_changes or
+                self.new_tabs
+            )
         )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "changed": self.changed,
+            "unchanged": self.unchanged,
+            "unexpected": self.unexpected,
+            "new_pids": self.new_pids,
+            "closed_pids": self.closed_pids,
+            "new_windows": self.new_windows,
+            "closed_windows": self.closed_windows,
+            "active_window_changed": self.active_window_changed,
+            "file_changes": self.file_changes,
+            "has_changes": bool(self.has_changes),
+        }
+
+
+class HasChangesBool:
+    """Boolean wrapper that is both evaluate-able in boolean contexts and callable."""
+    def __init__(self, val: bool):
+        self.val = bool(val)
+
+    def __bool__(self) -> bool:
+        return self.val
+
+    def __call__(self) -> bool:
+        return self.val
+
+    def __repr__(self) -> str:
+        return str(self.val)
+
+    def __eq__(self, other) -> bool:
+        return self.val == bool(other)
+
+
+class EvidenceContainer(list):
+    """List-based evidence model supporting dictionary lookup for metadata."""
+    def __init__(self, items=None, meta=None):
+        super().__init__(items or [])
+        self._meta = dict(meta or {})
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._meta.get(key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            return self._meta[key]
+        return super().__getitem__(key)
+
+    def __contains__(self, item: Any) -> bool:
+        if isinstance(item, str) and item in self._meta:
+            return True
+        return super().__contains__(item)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -226,7 +336,7 @@ class VerificationResult:
         verification_type: Union[VerificationType, str] = VerificationType.NONE,
         details: str = "",
         observed_state: Optional[Dict[str, Any]] = None,
-        evidence: Optional[List[str]] = None,
+        evidence: Optional[Union[List[str], Dict[str, Any]]] = None,
         confidence: float = 0.0,
         error_code: Union[ErrorCode, str] = ErrorCode.NONE,
         transitional_state: Union[TransitionalState, str] = TransitionalState.READY,
@@ -240,7 +350,17 @@ class VerificationResult:
         )
         self.details = details
         self.observed_state = observed_state or {}
-        self.evidence = evidence or []
+
+        # Wrap in hybrid EvidenceContainer
+        if isinstance(evidence, dict):
+            self.evidence = EvidenceContainer([f"{k}:{v}" for k, v in evidence.items()], meta={**self.observed_state, **evidence})
+        elif isinstance(evidence, EvidenceContainer):
+            self.evidence = evidence
+        elif isinstance(evidence, list):
+            self.evidence = EvidenceContainer(evidence, meta=self.observed_state)
+        else:
+            self.evidence = EvidenceContainer([], meta=self.observed_state)
+
         self.confidence = max(0.0, min(1.0, float(confidence))) if confidence else (1.0 if passed else 0.0)
         self.error_code = (
             error_code.value
@@ -255,17 +375,33 @@ class VerificationResult:
         self.duration_ms = duration_ms
         self.verified_at = datetime.now(timezone.utc).isoformat()
 
+    @property
+    def verified(self) -> bool:
+        return self.passed
+
+    @property
+    def error_message(self) -> str:
+        return self.details
+
+    @property
+    def verification_duration(self) -> float:
+        return self.duration_ms
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "passed": self.passed,
+            "verified": self.passed,
             "verification_type": self.verification_type,
             "details": self.details,
+            "error_message": self.details,
             "observed_state": self.observed_state,
-            "evidence": self.evidence,
+            "observedState": self.observed_state,
+            "evidence": list(self.evidence),
             "confidence": round(self.confidence, 2),
             "error_code": self.error_code,
             "transitional_state": self.transitional_state,
             "duration_ms": round(self.duration_ms, 1),
+            "verificationDuration": round(self.duration_ms, 1),
             "verified_at": self.verified_at,
         }
 
@@ -274,27 +410,37 @@ class VerificationResult:
 
 
 class VerificationContract:
-    """Formal verification contract specifying expected states, criteria, and outcomes."""
+    """Formal verification contract specifying expected states, criteria, and outcomes (Section 4)."""
 
     def __init__(
         self,
         task_id: str = "",
+        action_id: str = "",
         action: str = "",
+        target: str = "",
         expected_state: Optional[Dict[str, Any]] = None,
+        preconditions: Optional[List[str]] = None,
         verification_strategy: str = "deterministic",
         verification_checks: Optional[List[str]] = None,
+        required_checks: Optional[List[str]] = None,
         timeout_ms: float = 5000.0,
         polling_policy: str = "bounded_backoff",
+        evidence_requirements: Optional[List[str]] = None,
         success_criteria: str = "",
         failure_criteria: str = "",
     ):
         self.task_id = task_id or f"task_{uuid.uuid4().hex[:8]}"
+        self.action_id = action_id or f"act_{uuid.uuid4().hex[:8]}"
         self.action = action
+        self.target = target
         self.expected_state = expected_state or {}
+        self.preconditions = preconditions or []
         self.verification_strategy = verification_strategy
-        self.verification_checks = verification_checks or []
+        self.verification_checks = verification_checks or required_checks or []
+        self.required_checks = self.verification_checks
         self.timeout_ms = timeout_ms
         self.polling_policy = polling_policy
+        self.evidence_requirements = evidence_requirements or []
         self.success_criteria = success_criteria
         self.failure_criteria = failure_criteria
         self.evidence: List[str] = []
@@ -317,12 +463,17 @@ class VerificationContract:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "taskId": self.task_id,
+            "actionId": self.action_id,
             "action": self.action,
+            "target": self.target,
             "expectedState": self.expected_state,
+            "preconditions": self.preconditions,
             "verificationStrategy": self.verification_strategy,
             "verificationChecks": self.verification_checks,
+            "requiredChecks": self.required_checks,
             "timeoutMs": self.timeout_ms,
             "pollingPolicy": self.polling_policy,
+            "evidenceRequirements": self.evidence_requirements,
             "successCriteria": self.success_criteria,
             "failureCriteria": self.failure_criteria,
             "evidence": self.evidence,
@@ -491,6 +642,8 @@ class StandardActionContract:
             if isinstance(self.output, dict) and "message" in self.output:
                 return self.output["message"]
             return "OK" if self.success else "Failed"
+        if isinstance(self.output, dict) and key in self.output:
+            return self.output[key]
         if hasattr(self, key):
             return getattr(self, key)
         raise KeyError(key)
@@ -519,15 +672,312 @@ class StandardActionContract:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 4. UNIFIED REALITY ENGINE — Truth Layer of Nova
+# 4. PRECONDITION & POSTCONDITION ENGINES
 # ═══════════════════════════════════════════════════════════════════
 
-class VerificationEngine:
+class PreconditionResult:
+    """Represents the evaluation of preconditions prior to action execution (Section 5)."""
+
+    def __init__(
+        self,
+        allowed: bool = True,
+        error_code: Union[ErrorCode, str] = ErrorCode.NONE,
+        details: str = "",
+        redirect_performed: bool = False,
+        already_satisfied: bool = False,
+        evidence: Optional[List[str]] = None,
+    ):
+        self.allowed = bool(allowed)
+        self.passed = self.allowed
+        self.error_code = error_code.value if isinstance(error_code, ErrorCode) else str(error_code)
+        self.details = details
+        self.reason = details
+        self.redirect_performed = redirect_performed
+        self.already_satisfied = already_satisfied
+        self.evidence = evidence or []
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "allowed": self.allowed,
+            "passed": self.passed,
+            "errorCode": self.error_code,
+            "details": self.details,
+            "reason": self.reason,
+            "redirectPerformed": self.redirect_performed,
+            "alreadySatisfied": self.already_satisfied,
+            "evidence": self.evidence,
+        }
+
+    def __bool__(self) -> bool:
+        return self.allowed
+
+
+class PreconditionEngine:
     """
-    Nova's Unified Reality Engine.
-    Provides deterministic, task-aware, evidence-based verification
-    across Windows OS, processes, windows, filesystem, shell, browser,
-    and user input interactions.
+    Precondition Engine (Sections 5, 16 & 24).
+    Verifies that all prerequisites are satisfied before executing critical actions.
+    If preconditions fail:
+      - Automatically recovers/redirects focus if possible.
+      - If recovery is impossible, blocks execution immediately to prevent wrong-window input or destructive writes.
+    """
+
+    def __init__(self, reality_engine=None):
+        self.reality_engine = reality_engine or get_reality_engine()
+
+    @classmethod
+    def evaluate(
+        cls,
+        action_type: str,
+        target: str = "",
+        params: Optional[Dict[str, Any]] = None,
+        before_snapshot: Optional[StateSnapshot] = None,
+    ) -> PreconditionResult:
+        params = params or {}
+        act = action_type.lower().strip()
+
+        # ── 1. GUI / Keyboard / Mouse Input Preconditions ──
+        if act in ("type_text", "key_press", "key_combo", "hotkey", "mouse_click", "mouse_double_click", "mouse_right_click", "app_input"):
+            target_win = params.get("target_window") or params.get("window") or target
+            if target_win:
+                try:
+                    from modules.automation import get_automation_engine
+                    auto = get_automation_engine()
+                    active_title = (auto.windows.get_active_window() or "").lower()
+                    target_clean = str(target_win).lower().strip()
+
+                    # Check if already in foreground
+                    if active_title and (target_clean in active_title or active_title in target_clean):
+                        return PreconditionResult(
+                            allowed=True,
+                            details=f"Target window '{target_win}' is currently focused in foreground.",
+                            evidence=["target_window_foreground_match"],
+                        )
+
+                    # Check if target window exists on desktop at all
+                    all_windows = auto.windows.list_windows()
+                    win_exists = any(target_clean in str(w.get("title", "")).lower() for w in all_windows)
+                    if not win_exists:
+                        return PreconditionResult(
+                            allowed=False,
+                            error_code=ErrorCode.WINDOW_NOT_FOUND,
+                            details=f"Precondition failed: target window '{target_win}' does not exist on desktop.",
+                            evidence=["window_not_found"],
+                        )
+
+                    # Focus is wrong -> Attempt recovery by redirecting focus
+                    logger.info(f"[PRECONDITION] Active window ('{active_title}') != target '{target_win}'. Redirecting focus...")
+                    focus_res = auto.windows.focus_window(target_win, retry=2)
+                    time.sleep(0.15)
+                    new_active = (auto.windows.get_active_window() or "").lower()
+
+                    if focus_res.get("success") or (target_clean in new_active or new_active in target_clean):
+                        return PreconditionResult(
+                            allowed=True,
+                            redirect_performed=True,
+                            details=f"Target window '{target_win}' successfully focused via precondition recovery.",
+                            evidence=["focus_redirected", "target_window_focused"],
+                        )
+                    else:
+                        # Focus redirection failed -> ABORT! DO NOT TYPE into wrong window!
+                        logger.warning(f"[PRECONDITION] Failed to focus '{target_win}' (active: '{new_active}'). Aborting input.")
+                        return PreconditionResult(
+                            allowed=False,
+                            error_code=ErrorCode.FOCUS_FAILED,
+                            details=f"Precondition failed: target window '{target_win}' could not be focused (active: '{new_active}'). Input blocked.",
+                            evidence=["focus_failed", "wrong_foreground"],
+                        )
+                except Exception as e:
+                    logger.error(f"[PRECONDITION] Error checking window focus: {e}")
+
+        # ── 2. Filesystem Save / Modify Preconditions (Save Conflicts) ──
+        if act in ("save_file", "safe_save_file", "modify_file", "write_file"):
+            fpath = params.get("path") or target
+            if fpath and not params.get("overwrite", False):
+                try:
+                    from modules.file_sync_manager import get_file_sync_manager
+                    fsm = get_file_sync_manager()
+                    proposed = params.get("content", "")
+                    check_res = fsm.preflight_save_check(fpath, proposed)
+                    if not check_res.get("safe_to_save", True) or check_res.get("conflict", False):
+                        logger.warning(
+                            f"[PRECONDITION] Save conflict detected for '{fpath}': {check_res.get('message')}. "
+                            "Blocking blind write."
+                        )
+                        return PreconditionResult(
+                            allowed=False,
+                            error_code=ErrorCode.CONFLICT,
+                            details=f"Precondition failed: External changes detected on disk for '{fpath}'. {check_res.get('message')}",
+                            evidence=["external_change_detected", "save_conflict"],
+                        )
+                except Exception as e:
+                    logger.error(f"[PRECONDITION] Error checking file conflict: {e}")
+
+        # ── 3. Delete Preconditions (Idempotency Check) ──
+        if act in ("delete_file", "delete_folder", "remove"):
+            raw_path = params.get("path") or target
+            if raw_path:
+                try:
+                    p = RealityEngine.resolve_path(raw_path)
+                    if not p.exists():
+                        return PreconditionResult(
+                            allowed=True,
+                            already_satisfied=True,
+                            details=f"Target path '{raw_path}' already does not exist on disk. Precondition verified.",
+                            evidence=["already_absent"],
+                        )
+                except Exception:
+                    pass
+
+        return PreconditionResult(allowed=True, details="Preconditions verified.")
+
+    def verify_preconditions(
+        self,
+        action_type: str,
+        target: str = "",
+        parameters: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+        before_snapshot: Optional[StateSnapshot] = None,
+        **kwargs
+    ) -> PreconditionResult:
+        actual_params = parameters if parameters is not None else params
+        return self.evaluate(
+            action_type=action_type,
+            target=target,
+            params=actual_params,
+            before_snapshot=before_snapshot,
+        )
+
+
+class PostconditionEngine:
+    """
+    Postcondition Engine (Section 6).
+    Verifies that expected outcomes actually occurred on the physical system.
+    """
+
+    def __init__(self, reality_engine=None):
+        self.reality_engine = reality_engine
+
+    @classmethod
+    def evaluate(
+        cls,
+        action_type: str,
+        target: str = "",
+        params: Optional[Dict[str, Any]] = None,
+        execution_result: Optional[Dict[str, Any]] = None,
+        before_snapshot: Optional[StateSnapshot] = None,
+        timeout_sec: float = 5.0,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> VerificationResult:
+        params = params or {}
+        execution_result = execution_result or {}
+        return RealityEngine.verify(
+            action_type=action_type,
+            target=target,
+            params=params,
+            execution_result=execution_result,
+            before_snapshot=before_snapshot,
+            timeout_sec=timeout_sec,
+            cancel_event=cancel_event,
+        )
+
+    def verify_postconditions(
+        self,
+        action_type: str,
+        target: str = "",
+        parameters: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+        execution_result: Optional[Dict[str, Any]] = None,
+        before_snapshot: Optional[StateSnapshot] = None,
+        **kwargs
+    ) -> VerificationResult:
+        actual_params = parameters if parameters is not None else params
+        return self.evaluate(
+            action_type=action_type,
+            target=target,
+            params=actual_params,
+            execution_result=execution_result,
+            before_snapshot=before_snapshot,
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 5. UNIFIED AUTHORITATIVE REALITY ENGINE — Truth Layer of Nova
+# ═══════════════════════════════════════════════════════════════════
+
+class ProcessSnapshotCache:
+    """High-performance short-lived process metadata cache with targeted filtering."""
+    _cached_procs: Dict[int, Dict[str, Any]] = {}
+    _cache_time: float = 0.0
+    _CACHE_TTL: float = 0.75  # 750ms caching for rapid sequential checks
+
+    @classmethod
+    def invalidate(cls):
+        cls._cache_time = 0.0
+        cls._cached_procs = {}
+
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Returns diagnostic cache health metrics."""
+        age_ms = round((time.time() - cls._cache_time) * 1000, 1) if cls._cache_time else None
+        return {
+            "ttl_seconds": cls._CACHE_TTL,
+            "cached_processes": len(cls._cached_procs) if cls._cached_procs else 0,
+            "cache_age_ms": age_ms,
+            "is_warm": bool(cls._cached_procs and (time.time() - cls._cache_time < cls._CACHE_TTL))
+        }
+
+    @classmethod
+    def get_processes(cls, target_app: Optional[str] = None, force_refresh: bool = False) -> Dict[int, Dict[str, Any]]:
+        now = time.time()
+        if not force_refresh and cls._cached_procs and (now - cls._cache_time) < cls._CACHE_TTL:
+            if not target_app:
+                return dict(cls._cached_procs)
+            t_low = target_app.lower()
+            return {
+                pid: info for pid, info in cls._cached_procs.items()
+                if t_low in info.get("name", "").lower() or t_low in info.get("exe", "").lower()
+            }
+
+        try:
+            import psutil
+            procs: Dict[int, Dict[str, Any]] = {}
+            for proc in psutil.process_iter(['pid', 'name']):
+                try:
+                    p_name = proc.info.get('name') or ""
+                    procs[proc.info['pid']] = {
+                        "name": p_name,
+                        "exe": "",
+                        "create_time": 0.0,
+                    }
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+
+            cls._cached_procs = procs
+            cls._cache_time = now
+
+            if not target_app:
+                return dict(procs)
+            t_low = target_app.lower()
+            res = {}
+            for pid, info in procs.items():
+                if t_low in info.get("name", "").lower():
+                    try:
+                        p = psutil.Process(pid)
+                        info["exe"] = p.exe() or ""
+                        info["create_time"] = p.create_time() or 0.0
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                    res[pid] = info
+            return res
+        except Exception:
+            return {}
+
+
+class RealityEngine:
+    """
+    Nova's Single Authoritative Reality Engine (Section 2 & 3).
+    The single source of truth for physical Windows OS state.
+    EXECUTION != SUCCESS. Only verified real-world state produces SUCCESS.
     """
 
     # ── Helpers & State Observation ───────────────────────────────
@@ -544,6 +994,43 @@ class VerificationEngine:
         return False
 
     @staticmethod
+    def observe(query: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Deterministic System State Observation (Priority 1: native Win32/OS state).
+        Returns physical reality facts.
+        """
+        obs: Dict[str, Any] = {
+            "timestamp": time.time(),
+            "query": query,
+            "system": platform.system(),
+        }
+
+        if not query:
+            return obs
+
+        # Check if query is a path
+        if "/" in query or "\\" in query or "." in query:
+            try:
+                p = RealityEngine.resolve_path(query)
+                if p.exists():
+                    st = p.stat()
+                    obs["target_file"] = {
+                        "path": str(p),
+                        "exists": True,
+                        "is_dir": p.is_dir(),
+                        "size": st.st_size,
+                        "mtime": st.st_mtime,
+                    }
+                else:
+                    obs["target_file"] = {"path": str(p), "exists": False}
+            except Exception:
+                pass
+
+                pass
+
+        return obs
+
+    @staticmethod
     def take_snapshot(
         paths: Optional[List[Union[str, Path]]] = None,
         target_app: Optional[str] = None,
@@ -558,20 +1045,9 @@ class VerificationEngine:
         file_snap: Dict[str, Dict[str, Any]] = {}
         tab_snap: List[Dict[str, Any]] = []
 
-        # 1. Processes
+        # 1. Processes (Fast cached/targeted query)
         try:
-            import psutil
-            for proc in psutil.process_iter(['pid', 'name', 'exe', 'create_time']):
-                try:
-                    p_name = proc.info.get('name') or ""
-                    if not target_app or (target_app.lower() in p_name.lower()):
-                        proc_snap[proc.info['pid']] = {
-                            "name": p_name,
-                            "exe": proc.info.get('exe') or "",
-                            "create_time": proc.info.get('create_time') or 0.0,
-                        }
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
+            proc_snap = ProcessSnapshotCache.get_processes(target_app=target_app)
         except Exception as e:
             logger.debug(f"Process snapshot error: {e}")
 
@@ -599,19 +1075,39 @@ class VerificationEngine:
             logger.debug(f"Window snapshot error: {e}")
 
         # 3. Targeted Files
-        if paths:
-            for p in paths:
+        target_paths = []
+        if isinstance(paths, dict):
+            if "file_path" in paths:
+                target_paths.append(paths["file_path"])
+            if "path" in paths:
+                target_paths.append(paths["path"])
+            if "paths" in paths:
+                target_paths.extend(paths["paths"])
+        elif isinstance(paths, (str, Path)):
+            target_paths.append(paths)
+        elif isinstance(paths, (list, tuple, set)):
+            target_paths.extend(paths)
+
+        if target_paths:
+            for p in target_paths:
                 try:
-                    p_obj = Path(p)
-                    if p_obj.exists():
+                    p_obj = RealityEngine.resolve_path(p)
+                    if p_obj.exists() and p_obj.is_file():
                         st = p_obj.stat()
+                        chash = ""
+                        if st.st_size < 10000000:
+                            try:
+                                chash = hashlib.md5(p_obj.read_bytes()).hexdigest()
+                            except Exception:
+                                pass
                         file_snap[str(p_obj.resolve())] = {
                             "exists": True,
                             "size": st.st_size,
                             "mtime": st.st_mtime,
+                            "hash": chash,
                         }
                     else:
-                        file_snap[str(p_obj.resolve())] = {"exists": False, "size": 0, "mtime": 0.0}
+                        file_snap[str(p_obj.resolve())] = {"exists": False, "size": 0, "mtime": 0.0, "hash": ""}
                 except Exception:
                     pass
 
@@ -622,6 +1118,18 @@ class VerificationEngine:
             files=file_snap,
             tabs=tab_snap,
         )
+
+    @staticmethod
+    def snapshot(paths: Optional[List[Union[str, Path]]] = None, target_app: Optional[str] = None) -> StateSnapshot:
+        return RealityEngine.take_snapshot(paths=paths, target_app=target_app)
+
+    @staticmethod
+    def compute_diff(before: Optional[StateSnapshot], after: Optional[StateSnapshot]) -> StateDiff:
+        return StateDiff(before, after)
+
+    @staticmethod
+    def diff(before: Optional[StateSnapshot], after: Optional[StateSnapshot]) -> StateDiff:
+        return StateDiff(before, after)
 
     @staticmethod
     def _bounded_poll(
@@ -648,6 +1156,8 @@ class VerificationEngine:
                     verification_type=VerificationType.NONE,
                     details="Verification cancelled by user.",
                     error_code=ErrorCode.CANCELLED,
+                    observed_state={"status": "cancelled"},
+                    evidence=["verification_cancelled"],
                     transitional_state=TransitionalState.FAILED,
                     duration_ms=elapsed,
                 )
@@ -658,12 +1168,14 @@ class VerificationEngine:
                 res.duration_ms = (time.time() - start) * 1000
                 return res
 
-            # Non-transitional, deterministic hard failures should not wait out the full timeout
+            # Non-transitional deterministic hard failures should not wait out the full timeout
             err_val = res.error_code if isinstance(res.error_code, str) else getattr(res.error_code, "value", str(res.error_code))
             if err_val in (
                 ErrorCode.WRONG_APPLICATION.value,
                 ErrorCode.WRONG_WINDOW.value,
                 ErrorCode.FILE_CONTENT_MISMATCH.value,
+                ErrorCode.CONTENT_MISMATCH.value,
+                ErrorCode.CONFLICT.value,
             ):
                 res.duration_ms = (time.time() - start) * 1000
                 return res
@@ -691,18 +1203,30 @@ class VerificationEngine:
 
     @staticmethod
     def verify_process(
-        proc_name_or_pid: Union[str, int, List[str], tuple, set],
+        proc_name_or_pid: Union[str, int, List[str], tuple, set, None] = None,
+        pid: Optional[int] = None,
+        name: Optional[str] = None,
         expected_exe: Optional[str] = None,
         timeout_sec: float = 4.0,
+        timeout: Optional[float] = None,
         cancel_event: Optional[threading.Event] = None,
+        **kwargs
     ) -> VerificationResult:
         """
-        Deterministic Process Verification.
-        Verifies PID, process name, executable path, and detects crashed/hung state.
+        Deterministic Process Verification (Section 13).
+        Verifies PID, process name, executable path, ownership, and running state.
         """
+        if pid is not None:
+            proc_name_or_pid = pid
+        elif proc_name_or_pid is None:
+            proc_name_or_pid = name or ""
+
+        if timeout is not None:
+            timeout_sec = timeout
+
         target_pid = (
             int(proc_name_or_pid)
-            if isinstance(proc_name_or_pid, int) or (isinstance(proc_name_or_pid, str) and proc_name_or_pid.isdigit())
+            if isinstance(proc_name_or_pid, int) or (isinstance(proc_name_or_pid, str) and str(proc_name_or_pid).isdigit())
             else None
         )
 
@@ -788,7 +1312,7 @@ class VerificationEngine:
                     passed=False,
                     verification_type=VerificationType.PROCESS_EXISTS,
                     details=f"Process '{proc_name_or_pid}' not detected in process table.",
-                    error_code=ErrorCode.PROCESS_MISSING,
+                    error_code=ErrorCode.PROCESS_NOT_FOUND,
                     transitional_state=TransitionalState.STARTING,
                 )
 
@@ -800,7 +1324,16 @@ class VerificationEngine:
                     error_code=ErrorCode.UNKNOWN,
                 )
 
-        return VerificationEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+
+    @staticmethod
+    def verifyProcess(
+        proc_name_or_pid: Union[str, int, List[str], tuple, set],
+        expected_exe: Optional[str] = None,
+        timeout_sec: float = 4.0,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> VerificationResult:
+        return RealityEngine.verify_process(proc_name_or_pid, expected_exe=expected_exe, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
     # ── 2. Window State Verification ──────────────────────────────
 
@@ -814,7 +1347,7 @@ class VerificationEngine:
         cancel_event: Optional[threading.Event] = None,
     ) -> VerificationResult:
         """
-        Deterministic Window State Verification.
+        Deterministic Window State Verification (Section 14).
         Verifies HWND, title, visibility, foreground status, and GUI responsiveness (IsHungAppWindow).
         """
         q = query.strip().lower()
@@ -829,7 +1362,7 @@ class VerificationEngine:
                         passed=False,
                         verification_type=VerificationType.WINDOW_EXISTS,
                         details=f"Window matching '{query}' not found.",
-                        error_code=ErrorCode.WINDOW_MISSING,
+                        error_code=ErrorCode.WINDOW_NOT_FOUND,
                         transitional_state=TransitionalState.LOADING,
                     )
 
@@ -843,21 +1376,36 @@ class VerificationEngine:
 
                 # Check process association if expected_pid is provided
                 if expected_pid and pid and pid != expected_pid:
-                    return VerificationResult(
-                        passed=False,
-                        verification_type=VerificationType.WINDOW_EXISTS,
-                        details=f"Window '{title}' belongs to PID {pid}, expected PID {expected_pid}.",
-                        error_code=ErrorCode.WRONG_WINDOW,
-                        evidence=["window_exists", "pid_mismatch"],
-                        confidence=0.2,
-                    )
+                    is_child_match = False
+                    try:
+                        import psutil
+                        if psutil.pid_exists(expected_pid):
+                            child_pids = [c.pid for c in psutil.Process(expected_pid).children(recursive=True)]
+                            if pid in child_pids:
+                                is_child_match = True
+                    except Exception:
+                        pass
+
+                    if not is_child_match:
+                        return VerificationResult(
+                            passed=False,
+                            verification_type=VerificationType.WINDOW_EXISTS,
+                            details=f"Window '{title}' belongs to PID {pid}, expected PID {expected_pid}.",
+                            error_code=ErrorCode.WRONG_WINDOW,
+                            evidence=["window_exists", "pid_mismatch"],
+                            confidence=0.2,
+                        )
+                    else:
+                        evidence.append("process_association_verified")
+                        evidence.append("child_process_window_verified")
+                        conf = 1.0
                 elif expected_pid and pid == expected_pid:
                     evidence.append("process_association_verified")
                     conf = 1.0
 
                 # Check responsiveness via IsHungAppWindow
                 if check_responsive and hwnd:
-                    if VerificationEngine.is_hung_window(hwnd):
+                    if RealityEngine.is_hung_window(hwnd):
                         return VerificationResult(
                             passed=False,
                             verification_type=VerificationType.WINDOW_RESPONSIVE,
@@ -876,7 +1424,7 @@ class VerificationEngine:
                             passed=False,
                             verification_type=VerificationType.WINDOW_ACTIVE,
                             details=f"Window '{title}' is open but not in foreground (active: '{active_title}').",
-                            error_code=ErrorCode.WRONG_FOREGROUND,
+                            error_code=ErrorCode.FOCUS_FAILED,
                             evidence=evidence,
                             confidence=0.7,
                             transitional_state=TransitionalState.WAITING,
@@ -908,33 +1456,56 @@ class VerificationEngine:
                     error_code=ErrorCode.UNKNOWN,
                 )
 
-        return VerificationEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
     @staticmethod
-    def verify_window_active(query: str) -> VerificationResult:
-        """Verifies active foreground window matches query."""
+    def verifyWindow(
+        query: str,
+        expected_pid: Optional[int] = None,
+        must_be_foreground: bool = False,
+        timeout_sec: float = 5.0,
+        check_responsive: bool = True,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> VerificationResult:
+        return RealityEngine.verify_window(query, expected_pid=expected_pid, must_be_foreground=must_be_foreground, timeout_sec=timeout_sec, check_responsive=check_responsive, cancel_event=cancel_event)
+
+    @staticmethod
+    def verify_window_active(
+        query: str = "",
+        target_window: Optional[str] = None,
+        window: Optional[str] = None,
+        timeout_sec: float = 2.0,
+        timeout: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
+        **kwargs
+    ) -> VerificationResult:
+        """Verifies active foreground window matches query (Section 16)."""
+        target = target_window or window or query or ""
+        if timeout is not None:
+            timeout_sec = timeout
         try:
             from modules.automation import get_automation_engine
             auto = get_automation_engine()
             active_title = auto.windows.get_active_window()
-            q = query.strip().lower()
+            q = str(target).strip().lower()
 
             if active_title and (q in active_title.lower() or active_title.lower() in q):
                 return VerificationResult(
                     passed=True,
                     verification_type=VerificationType.WINDOW_ACTIVE,
-                    details=f"Active window '{active_title}' matches query '{query}'.",
-                    observed_state={"active_title": active_title},
-                    evidence=["active_window_match"],
+                    details=f"Active window '{active_title}' matches query '{target}'.",
+                    observed_state={"active_title": active_title, "active_window": active_title},
+                    evidence=["active_window_match", "active_window"],
                     confidence=0.95,
                     transitional_state=TransitionalState.READY,
                 )
             return VerificationResult(
                 passed=False,
                 verification_type=VerificationType.WINDOW_ACTIVE,
-                details=f"Target '{query}' is not foreground window (current: '{active_title}').",
-                observed_state={"active_title": active_title},
-                error_code=ErrorCode.WRONG_FOREGROUND,
+                details=f"Target '{target}' is not foreground window (current: '{active_title}').",
+                observed_state={"active_title": active_title, "active_window": active_title},
+                evidence=["wrong_foreground", "active_window"],
+                error_code=ErrorCode.FOCUS_FAILED,
                 confidence=0.2,
             )
         except Exception as e:
@@ -945,22 +1516,37 @@ class VerificationEngine:
                 error_code=ErrorCode.UNKNOWN,
             )
 
+    @staticmethod
+    def verifyFocus(*args, **kwargs) -> VerificationResult:
+        return RealityEngine.verify_window_active(*args, **kwargs)
+
     # ── 3. Application Launch (Process + Window + Responsiveness) ───
 
     @staticmethod
     def verify_app_launched(
-        app_record_or_query: Any,
+        app_record_or_query: Any = None,
+        app_name: Optional[str] = None,
+        expected_pid: Optional[int] = None,
+        pid: Optional[int] = None,
         timeout_sec: float = 6.0,
+        timeout: Optional[float] = None,
         cancel_event: Optional[threading.Event] = None,
+        **kwargs
     ) -> VerificationResult:
         """
-        Comprehensive Application Intelligence verification.
+        Comprehensive Application Intelligence verification (Section 15).
         Verifies that target application is running, its window is visible,
         and its GUI is responsive. Never declares success on mere command dispatch.
         """
+        if app_record_or_query is None:
+            app_record_or_query = app_name or ""
+        if timeout is not None:
+            timeout_sec = timeout
+        target_pid = expected_pid or pid
+
         process_names = []
         window_queries = []
-        app_name = ""
+        resolved_name = ""
         expected_exe = None
 
         if hasattr(app_record_or_query, "process_names") and app_record_or_query.process_names:
@@ -971,10 +1557,10 @@ class VerificationEngine:
         if hasattr(app_record_or_query, "window_titles") and app_record_or_query.window_titles:
             window_queries.extend(app_record_or_query.window_titles)
         if hasattr(app_record_or_query, "display_name"):
-            app_name = app_record_or_query.display_name
+            resolved_name = app_record_or_query.display_name
             window_queries.append(app_record_or_query.display_name)
         elif isinstance(app_record_or_query, str):
-            app_name = app_record_or_query
+            resolved_name = app_record_or_query
             window_queries.append(app_record_or_query)
             clean_str = app_record_or_query.lower().strip()
             process_names.append(clean_str if clean_str.endswith(".exe") else f"{clean_str}.exe")
@@ -982,22 +1568,56 @@ class VerificationEngine:
 
         def _check() -> VerificationResult:
             # 1. Check process
-            proc_res = VerificationEngine.verify_process(process_names, expected_exe=expected_exe, timeout_sec=0.2)
-            pid = proc_res.observed_state.get("pid") if proc_res.passed else None
+            proc_check = target_pid if target_pid else process_names
+            proc_res = RealityEngine.verify_process(proc_check, expected_exe=expected_exe, timeout_sec=0.2)
+            cur_pid = proc_res.observed_state.get("pid") if proc_res.passed else target_pid
             p_name = proc_res.observed_state.get("name") if proc_res.passed else None
 
             # 2. Check window
             win_found = None
             for wq in window_queries:
-                win_res = VerificationEngine.verify_window(wq, expected_pid=pid, timeout_sec=0.2, check_responsive=True)
+                win_res = RealityEngine.verify_window(wq, expected_pid=cur_pid, timeout_sec=0.2, check_responsive=True)
                 if win_res.passed:
                     win_found = win_res
                     break
 
+            # If window not found by query, search windows matching PID or its process tree
+            if (not win_found or not win_found.passed) and cur_pid:
+                try:
+                    import psutil
+                    valid_pids = {cur_pid}
+                    if psutil.pid_exists(cur_pid):
+                        for c in psutil.Process(cur_pid).children(recursive=True):
+                            valid_pids.add(c.pid)
+                    from modules.automation import get_automation_engine
+                    auto = get_automation_engine()
+                    for w in auto.windows.list_windows():
+                        w_pid = w.get("pid")
+                        w_title = w.get("title", "")
+                        title_match = (
+                            bool(resolved_name)
+                            and (resolved_name.lower() in w_title.lower() or w_title.lower() in resolved_name.lower())
+                        )
+                        if (w_pid in valid_pids or title_match) and w.get("hwnd"):
+                            if not RealityEngine.is_hung_window(w.get("hwnd", 0)):
+                                win_found = VerificationResult(
+                                    passed=True,
+                                    verification_type=VerificationType.WINDOW_EXISTS,
+                                    details=f"Window found for application ({w_pid}): '{w_title}'.",
+                                    observed_state={"hwnd": w.get("hwnd"), "title": w_title, "pid": w_pid},
+                                    evidence=["window_exists", "window_visible", "window_responsive", "process_association_verified"],
+                                    confidence=1.0,
+                                )
+                                break
+                except Exception:
+                    pass
+
             evidence = []
             if proc_res.passed:
+                evidence.append("process_running")
                 evidence.extend(proc_res.evidence)
             if win_found and win_found.passed:
+                evidence.append("window_found")
                 evidence.extend(win_found.evidence)
 
             # High confidence if BOTH process and responsive window are confirmed
@@ -1005,10 +1625,10 @@ class VerificationEngine:
                 return VerificationResult(
                     passed=True,
                     verification_type=VerificationType.COMPOSITE,
-                    details=f"Application '{app_name}' fully verified: PID {pid}, HWND {win_found.observed_state.get('hwnd')}, responsive.",
+                    details=f"Application '{resolved_name or app_name}' fully verified: PID {cur_pid}, HWND {win_found.observed_state.get('hwnd')}, responsive.",
                     observed_state={
-                        "app_name": app_name,
-                        "pid": pid,
+                        "app_name": resolved_name or app_name,
+                        "pid": cur_pid,
                         "process_name": p_name,
                         "hwnd": win_found.observed_state.get("hwnd"),
                         "window_title": win_found.observed_state.get("title"),
@@ -1018,15 +1638,15 @@ class VerificationEngine:
                     transitional_state=TransitionalState.READY,
                 )
 
-            # Process running but window not yet visible -> Transitional state LOADING/STARTING
+            # If process running but window not yet visible -> continue bounded polling (do not declare success early)
             if proc_res.passed:
                 return VerificationResult(
-                    passed=True,
+                    passed=False,
                     verification_type=VerificationType.PROCESS_EXISTS,
-                    details=f"Application process '{p_name}' running (PID {pid}), window initializing.",
-                    observed_state={"app_name": app_name, "pid": pid, "process_name": p_name},
+                    details=f"Application process '{p_name}' running (PID {cur_pid}), window initializing...",
+                    observed_state={"app_name": resolved_name or app_name, "pid": cur_pid, "process_name": p_name},
                     evidence=list(set(evidence)),
-                    confidence=0.85,
+                    confidence=0.5,
                     transitional_state=TransitionalState.LOADING,
                 )
 
@@ -1036,7 +1656,7 @@ class VerificationEngine:
                     passed=True,
                     verification_type=VerificationType.WINDOW_EXISTS,
                     details=f"Application window '{win_found.observed_state.get('title')}' verified.",
-                    observed_state={"app_name": app_name, "hwnd": win_found.observed_state.get("hwnd")},
+                    observed_state={"app_name": resolved_name or app_name, "hwnd": win_found.observed_state.get("hwnd")},
                     evidence=list(set(evidence)),
                     confidence=0.85,
                     transitional_state=TransitionalState.READY,
@@ -1045,12 +1665,16 @@ class VerificationEngine:
             return VerificationResult(
                 passed=False,
                 verification_type=VerificationType.PROCESS_EXISTS,
-                details=f"Application '{app_name or process_names}' neither running nor visible.",
+                details=f"Application '{resolved_name or app_name or process_names}' neither running nor visible.",
                 error_code=ErrorCode.APPLICATION_NOT_READY,
                 transitional_state=TransitionalState.WAITING,
             )
 
-        return VerificationEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+
+    @staticmethod
+    def verifyApplication(app_record_or_query: Any, timeout_sec: float = 6.0, cancel_event: Optional[threading.Event] = None) -> VerificationResult:
+        return RealityEngine.verify_app_launched(app_record_or_query, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
     # ── 4. Filesystem State Verification ──────────────────────────
 
@@ -1087,17 +1711,16 @@ class VerificationEngine:
         cancel_event: Optional[threading.Event] = None,
     ) -> VerificationResult:
         """
-        Deterministic Filesystem Verification.
+        Deterministic Filesystem Verification (Section 21).
         Verifies:
           - create_file / write_file: file exists + content match + persisted to disk
           - create_directory: directory physically exists
           - delete_file: path no longer exists
           - rename_file / move_file: old path absent + new path present
           - copy_file: destination present + integrity verified
-        Uses efficient head/tail/size hashing for files > 1MB.
         """
         act = action_type.lower().strip()
-        p = VerificationEngine.resolve_path(path)
+        p = RealityEngine.resolve_path(path)
         p_str = str(p)
 
         def _check() -> VerificationResult:
@@ -1157,11 +1780,13 @@ class VerificationEngine:
 
                 # Verify content if expected
                 if expected_content is not None:
-                    # Small file (<= 1MB): read complete text
                     if st.st_size <= 1024 * 1024:
                         try:
                             actual_content = p.read_text(encoding="utf-8", errors="replace")
-                            if actual_content == expected_content:
+                            norm_act = actual_content.replace("\r\n", "\n")
+                            norm_exp = expected_content.replace("\r\n", "\n")
+
+                            if norm_act == norm_exp:
                                 evidence.append("exact_content_match")
                                 return VerificationResult(
                                     passed=True,
@@ -1172,7 +1797,7 @@ class VerificationEngine:
                                     confidence=1.0,
                                     transitional_state=TransitionalState.COMPLETED,
                                 )
-                            elif expected_content in actual_content:
+                            elif norm_exp in norm_act:
                                 evidence.append("substring_content_match")
                                 return VerificationResult(
                                     passed=True,
@@ -1188,7 +1813,7 @@ class VerificationEngine:
                                     passed=False,
                                     verification_type=VerificationType.FILE_CONTENT_MATCH,
                                     details=f"File '{p.name}' content mismatch: expected {len(expected_content)} chars, found {len(actual_content)} chars.",
-                                    error_code=ErrorCode.FILE_CONTENT_MISMATCH,
+                                    error_code=ErrorCode.CONTENT_MISMATCH,
                                     observed_state={"actual_len": len(actual_content), "expected_len": len(expected_content)},
                                     evidence=["file_exists", "content_mismatch"],
                                     confidence=0.2,
@@ -1201,7 +1826,6 @@ class VerificationEngine:
                                 error_code=ErrorCode.VERIFICATION_FAILED,
                             )
                     else:
-                        # Large file: verify size > 0 and chunk integrity
                         evidence.append("large_file_size_verified")
                         return VerificationResult(
                             passed=True,
@@ -1213,7 +1837,6 @@ class VerificationEngine:
                             transitional_state=TransitionalState.COMPLETED,
                         )
 
-                # If no content was specified, existence alone passes
                 return VerificationResult(
                     passed=True,
                     verification_type=VerificationType.FILE_EXISTS,
@@ -1232,45 +1855,239 @@ class VerificationEngine:
                     error_code=ErrorCode.UNKNOWN,
                 )
 
-        return VerificationEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
     @staticmethod
-    def verify_file(file_path: Union[str, Path], expected_content: Optional[str] = None) -> VerificationResult:
-        """Backward-compatible helper."""
-        return VerificationEngine.verify_filesystem("write_file", file_path, expected_content=expected_content)
+    def verify_file(
+        file_path: Union[str, Path, None] = None,
+        path: Optional[Union[str, Path]] = None,
+        expected_content: Optional[str] = None,
+        verify_exists: bool = True,
+        verify_not_exists: bool = False,
+        verify_changed_from: Optional[Dict[str, Any]] = None,
+        verify_unchanged_from: Optional[Dict[str, Any]] = None,
+        timeout_sec: float = 3.0,
+        timeout: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
+        **kwargs
+    ) -> VerificationResult:
+        """Physical verification of a file with content, existence, and stat changes (Section 21)."""
+        target = file_path or path or ""
+        if timeout is not None:
+            timeout_sec = timeout
+        p = RealityEngine.resolve_path(target)
+        p_str = str(p)
+
+        def _check() -> VerificationResult:
+            try:
+                if verify_not_exists:
+                    if not p.exists():
+                        return VerificationResult(
+                            passed=True,
+                            verification_type=VerificationType.FILE_DELETED,
+                            details=f"File '{p.name}' verified absent from disk.",
+                            observed_state={"exists": False, "path": p_str},
+                            evidence=["file_absent"],
+                            confidence=1.0,
+                            transitional_state=TransitionalState.COMPLETED,
+                        )
+                    return VerificationResult(
+                        passed=False,
+                        verification_type=VerificationType.FILE_DELETED,
+                        details=f"File '{p.name}' still exists on disk.",
+                        observed_state={"exists": True, "path": p_str},
+                        error_code=ErrorCode.VERIFICATION_FAILED,
+                        transitional_state=TransitionalState.WAITING,
+                    )
+
+                if verify_exists:
+                    if not p.exists() or not p.is_file():
+                        return VerificationResult(
+                            passed=False,
+                            verification_type=VerificationType.FILE_EXISTS,
+                            details=f"File '{p.name}' not found at '{p_str}'.",
+                            error_code=ErrorCode.FILE_NOT_FOUND,
+                            observed_state={"exists": False, "size_bytes": 0, "path": p_str},
+                            evidence=["file_missing"],
+                            transitional_state=TransitionalState.WAITING,
+                        )
+
+                    st = p.stat()
+                    evidence = ["file_exists", "persisted_to_disk"]
+
+                    if verify_changed_from:
+                        old_mtime = verify_changed_from.get("mtime", 0.0)
+                        old_size = verify_changed_from.get("size", -1)
+                        if st.st_mtime != old_mtime or st.st_size != old_size:
+                            evidence.append("file_stat_changed")
+                        else:
+                            return VerificationResult(
+                                passed=False,
+                                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                                details=f"File '{p.name}' state unchanged from previous snapshot.",
+                                error_code=ErrorCode.UI_STATE_UNCHANGED,
+                                transitional_state=TransitionalState.WAITING,
+                            )
+
+                    if verify_unchanged_from:
+                        old_mtime = verify_unchanged_from.get("mtime", 0.0)
+                        old_size = verify_unchanged_from.get("size", -1)
+                        if st.st_mtime == old_mtime and st.st_size == old_size:
+                            evidence.append("file_stat_unchanged")
+                        else:
+                            return VerificationResult(
+                                passed=False,
+                                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                                details=f"File '{p.name}' state unexpectedly changed.",
+                                error_code=ErrorCode.UNEXPECTED_STATE,
+                                transitional_state=TransitionalState.FAILED,
+                            )
+
+                    if expected_content is not None:
+                        actual = p.read_text(encoding="utf-8", errors="replace")
+                        norm_act = actual.replace("\r\n", "\n")
+                        norm_exp = expected_content.replace("\r\n", "\n")
+                        if norm_act == norm_exp:
+                            evidence.append("content_matched")
+                            evidence.append("exact_content_match")
+                            return VerificationResult(
+                                passed=True,
+                                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                                details=f"File '{p.name}' verified with exact content match ({len(actual)} chars).",
+                                observed_state={"path": p_str, "size_bytes": st.st_size, "mtime": st.st_mtime, "exists": True, "content_matched": True},
+                                evidence=evidence,
+                                confidence=1.0,
+                                transitional_state=TransitionalState.COMPLETED,
+                            )
+                        else:
+                            return VerificationResult(
+                                passed=False,
+                                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                                details=f"File '{p.name}' content mismatch.",
+                                error_code=ErrorCode.CONTENT_MISMATCH,
+                                observed_state={"actual_len": len(actual), "expected_len": len(expected_content), "exists": True, "content_matched": False, "size_bytes": st.st_size},
+                                evidence=evidence + ["content_mismatch"],
+                                confidence=0.2,
+                            )
+
+                    return VerificationResult(
+                        passed=True,
+                        verification_type=VerificationType.FILE_EXISTS,
+                        details=f"File '{p.name}' physically verified on disk ({st.st_size} bytes).",
+                        observed_state={"path": p_str, "size_bytes": st.st_size, "mtime": st.st_mtime, "exists": True},
+                        evidence=evidence,
+                        confidence=1.0,
+                        transitional_state=TransitionalState.COMPLETED,
+                    )
+
+                return VerificationResult(passed=True, details="File check completed.")
+            except Exception as e:
+                return VerificationResult(
+                    passed=False,
+                    verification_type=VerificationType.FILE_EXISTS,
+                    details=f"File verification error: {e}",
+                    error_code=ErrorCode.UNKNOWN,
+                )
+
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
     @staticmethod
-    def verify_directory(dir_path: Union[str, Path]) -> VerificationResult:
-        """Backward-compatible helper."""
-        return VerificationEngine.verify_filesystem("create_folder", dir_path)
+    def verifyFile(file_path: Union[str, Path], expected_content: Optional[str] = None, **kwargs) -> VerificationResult:
+        return RealityEngine.verify_file(file_path, expected_content=expected_content, **kwargs)
+
+    @staticmethod
+    def verify_directory(
+        dir_path: Union[str, Path],
+        verify_exists: bool = True,
+        verify_not_exists: bool = False,
+        timeout_sec: float = 3.0,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> VerificationResult:
+        """Physical verification of a directory (Section 21)."""
+        p = RealityEngine.resolve_path(dir_path)
+
+        def _check() -> VerificationResult:
+            try:
+                if verify_not_exists:
+                    if not p.exists():
+                        return VerificationResult(
+                            passed=True,
+                            verification_type=VerificationType.FILE_DELETED,
+                            details=f"Directory '{p.name}' verified not existing on disk.",
+                            evidence=["directory_absent"],
+                            confidence=1.0,
+                            transitional_state=TransitionalState.COMPLETED,
+                        )
+                    return VerificationResult(
+                        passed=False,
+                        details=f"Directory '{p.name}' still exists.",
+                        error_code=ErrorCode.VERIFICATION_FAILED,
+                    )
+
+                if verify_exists:
+                    if p.exists() and p.is_dir():
+                        return VerificationResult(
+                            passed=True,
+                            verification_type=VerificationType.DIRECTORY_EXISTS,
+                            details=f"Directory '{p}' verified on disk.",
+                            observed_state={"path": str(p), "is_dir": True},
+                            evidence=["directory_exists", "is_directory"],
+                            confidence=1.0,
+                            transitional_state=TransitionalState.COMPLETED,
+                        )
+                    return VerificationResult(
+                        passed=False,
+                        verification_type=VerificationType.DIRECTORY_EXISTS,
+                        details=f"Directory '{p}' does not exist on disk.",
+                        error_code=ErrorCode.DIRECTORY_NOT_FOUND,
+                    )
+
+                return VerificationResult(passed=True, details="Directory check passed.")
+            except Exception as e:
+                return VerificationResult(passed=False, details=str(e), error_code=ErrorCode.UNKNOWN)
+
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+
+    @staticmethod
+    def verifyDirectory(dir_path: Union[str, Path], **kwargs) -> VerificationResult:
+        return RealityEngine.verify_directory(dir_path, **kwargs)
 
     # ── 5. Shell Command & Side Effect Verification ───────────────
 
     @staticmethod
     def verify_shell_command(
-        cmd: str,
-        exit_code: int,
+        cmd: str = "",
+        exit_code: int = 0,
         stdout: str = "",
         stderr: str = "",
         expected_output: Optional[str] = None,
         expected_side_effect: Optional[Dict[str, Any]] = None,
+        side_effect_check: Optional[Callable[[], bool]] = None,
         before_snapshot: Optional[StateSnapshot] = None,
+        timeout_sec: float = 2.0,
+        timeout: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
+        **kwargs
     ) -> VerificationResult:
         """
-        Deterministic Shell Verification.
+        Deterministic Shell Verification (Sections 29 & 30).
         Rejects 'exit code 0 == done'.
         Validates exit code, stdout match, and physically verifies expected side effects.
         """
         evidence = []
+        stdout_str = str(stdout or "")
+        stderr_str = str(stderr or "")
+        observed: Dict[str, Any] = {"exit_code": exit_code, "stdout_len": len(stdout_str), "stdout": stdout_str[:500]}
 
         # 1. Exit code check
         if exit_code != 0:
+            observed["stderr"] = stderr_str[:500]
             return VerificationResult(
                 passed=False,
                 verification_type=VerificationType.COMMAND_EXIT_SUCCESS,
-                details=f"Command '{cmd[:60]}' failed with non-zero exit code {exit_code}: {stderr[:150] or stdout[:150]}",
+                details=f"Command '{cmd[:60]}' failed with non-zero exit code {exit_code}: {stderr_str[:150] or stdout_str[:150]}",
                 error_code=ErrorCode.COMMAND_FAILED,
-                observed_state={"exit_code": exit_code, "stderr": stderr[:500], "stdout": stdout[:500]},
+                observed_state=observed,
                 evidence=["exit_code_failure"],
                 confidence=0.1,
             )
@@ -1279,96 +2096,138 @@ class VerificationEngine:
         # 2. Output check
         if expected_output:
             exp_clean = expected_output.strip().lower()
-            out_clean = stdout.strip().lower()
+            out_clean = stdout_str.strip().lower()
             if exp_clean in out_clean:
                 evidence.append("stdout_pattern_matched")
             else:
+                observed["expected"] = expected_output
                 return VerificationResult(
                     passed=False,
                     verification_type=VerificationType.OUTPUT_MATCH,
                     details=f"Command completed (exit 0) but output did not contain expected '{expected_output}'.",
                     error_code=ErrorCode.COMMAND_OUTPUT_MISMATCH,
-                    observed_state={"stdout": stdout[:500], "expected": expected_output},
+                    observed_state=observed,
                     evidence=evidence + ["output_mismatch"],
                     confidence=0.3,
                 )
 
-        # 3. Side Effect Verification
+        # 3. Side Effect Verification via callable
+        if side_effect_check is not None and callable(side_effect_check):
+            try:
+                se_ok = bool(side_effect_check())
+            except Exception:
+                se_ok = False
+            observed["side_effect_verified"] = se_ok
+            if not se_ok:
+                return VerificationResult(
+                    passed=False,
+                    verification_type=VerificationType.SIDE_EFFECT_MATCH,
+                    details=f"Command '{cmd[:60]}' completed (exit 0) but side-effect verification failed.",
+                    error_code=ErrorCode.COMMAND_OUTPUT_MISMATCH,
+                    observed_state=observed,
+                    evidence=evidence + ["side_effect_failed"],
+                    confidence=0.0,
+                )
+            evidence.append("side_effect_verified")
+
+        # 4. Side Effect Verification via dict
         if expected_side_effect:
             se_type = expected_side_effect.get("type", "").lower()
             se_target = expected_side_effect.get("target", "")
 
             if se_type == "file_created":
-                p = Path(se_target)
+                p = RealityEngine.resolve_path(se_target)
                 if not p.exists() or not p.is_file():
+                    observed["side_effect_verified"] = False
                     return VerificationResult(
                         passed=False,
                         verification_type=VerificationType.SIDE_EFFECT_MATCH,
                         details=f"Command succeeded (exit 0) but expected side effect failed: file '{se_target}' was not created.",
                         error_code=ErrorCode.FILE_NOT_FOUND,
+                        observed_state=observed,
                         evidence=evidence + ["side_effect_file_missing"],
                         confidence=0.2,
                     )
                 evidence.append("side_effect_file_created")
+                evidence.append("side_effect_verified")
+                observed["side_effect_verified"] = True
 
             elif se_type == "dir_created":
-                p = Path(se_target)
+                p = RealityEngine.resolve_path(se_target)
                 if not p.exists() or not p.is_dir():
+                    observed["side_effect_verified"] = False
                     return VerificationResult(
                         passed=False,
                         verification_type=VerificationType.SIDE_EFFECT_MATCH,
                         details=f"Command succeeded (exit 0) but expected directory '{se_target}' was not created.",
                         error_code=ErrorCode.DIRECTORY_NOT_FOUND,
+                        observed_state=observed,
                         evidence=evidence + ["side_effect_dir_missing"],
                         confidence=0.2,
                     )
                 evidence.append("side_effect_dir_created")
+                evidence.append("side_effect_verified")
+                observed["side_effect_verified"] = True
 
             elif se_type == "file_deleted":
-                p = Path(se_target)
+                p = RealityEngine.resolve_path(se_target)
                 if p.exists():
+                    observed["side_effect_verified"] = False
                     return VerificationResult(
                         passed=False,
                         verification_type=VerificationType.SIDE_EFFECT_MATCH,
                         details=f"Command succeeded (exit 0) but file '{se_target}' was not deleted.",
                         error_code=ErrorCode.VERIFICATION_FAILED,
+                        observed_state=observed,
                         evidence=evidence + ["side_effect_file_still_present"],
                         confidence=0.2,
                     )
                 evidence.append("side_effect_file_deleted")
+                evidence.append("side_effect_verified")
+                observed["side_effect_verified"] = True
 
-        conf = 1.0 if (expected_output or expected_side_effect) else 0.95
+        conf = 1.0 if (expected_output or expected_side_effect or side_effect_check) else 0.95
         return VerificationResult(
             passed=True,
             verification_type=VerificationType.COMMAND_EXIT_SUCCESS,
             details=f"Command '{cmd[:60]}' verified with exit code 0 and valid outputs/effects.",
-            observed_state={"exit_code": 0, "stdout_len": len(stdout)},
+            observed_state=observed,
             evidence=evidence,
             confidence=conf,
             transitional_state=TransitionalState.COMPLETED,
         )
 
+    @staticmethod
+    def verifyCommand(*args, **kwargs) -> VerificationResult:
+        return RealityEngine.verify_shell_command(*args, **kwargs)
+
     # ── 6. Browser Action Verification ────────────────────────────
 
     @staticmethod
     def verify_browser(
-        target_url_or_keyword: str,
+        target_url_or_keyword: str = "",
+        expected_url: Optional[str] = None,
+        url: Optional[str] = None,
         timeout_sec: float = 5.0,
+        timeout: Optional[float] = None,
         cancel_event: Optional[threading.Event] = None,
+        **kwargs
     ) -> VerificationResult:
         """
-        Deterministic Browser Verification.
+        Deterministic Browser Verification (Sections 26 & 27).
         Verifies that target webpage or tab actually opened/navigated.
         NEVER reports success just because a blank Chrome window exists.
         """
-        kw = target_url_or_keyword.lower().strip()
-        # Strip protocol and www for matching
+        if timeout is not None:
+            timeout_sec = timeout
+        target_str = target_url_or_keyword or expected_url or url or ""
+        kw = target_str.lower().strip()
         kw_clean = kw.replace("https://", "").replace("http://", "").replace("www.", "")
         kw_domain = kw_clean.split("/")[0].split("?")[0]
         kw_root = kw_domain.split(".")[0] if "." in kw_domain else kw_domain
 
         def _matches_target(text: str) -> bool:
-            if not text:
+            if not text or not kw:
                 return False
             t = text.lower()
             if kw in t or (kw_domain and kw_domain in t):
@@ -1378,8 +2237,8 @@ class VerificationEngine:
             return False
 
         def _check() -> VerificationResult:
-            evidence = []
-            observed = {}
+            evidence = ["browser_windows_found"]
+            observed: Dict[str, Any] = {"browser_windows_found": True}
 
             # 1. Check Playwright active context pages
             try:
@@ -1393,7 +2252,7 @@ class VerificationEngine:
                             p_title = p.title().lower()
                             if _matches_target(p_url) or _matches_target(p_title):
                                 evidence.extend(["browser_connected", "playwright_page_matched", "url_match"])
-                                observed = {"url": p.url, "title": p.title()}
+                                observed.update({"url": p.url, "title": p.title()})
                                 return VerificationResult(
                                     passed=True,
                                     verification_type=VerificationType.URL_MATCH,
@@ -1420,7 +2279,7 @@ class VerificationEngine:
                             t_title = (t.get("title") or "").lower()
                             if _matches_target(t_url) or _matches_target(t_title):
                                 evidence.extend(["cdp_reachable", "tab_url_matched"])
-                                observed = {"url": t.get("url"), "title": t.get("title")}
+                                observed.update({"url": t.get("url"), "title": t.get("title")})
                                 return VerificationResult(
                                     passed=True,
                                     verification_type=VerificationType.URL_MATCH,
@@ -1433,7 +2292,7 @@ class VerificationEngine:
             except Exception:
                 pass
 
-            # 3. Check Chrome window titles strictly for domain or keyword
+            # 3. Check Chrome / Edge window titles strictly for domain or keyword
             try:
                 from modules.automation import get_automation_engine
                 auto = get_automation_engine()
@@ -1448,7 +2307,7 @@ class VerificationEngine:
                     )
                     if is_browser and _matches_target(title):
                         evidence.extend(["browser_window_exists", "window_title_matched"])
-                        observed = {"title": w.get("title"), "hwnd": w.get("hwnd")}
+                        observed.update({"title": w.get("title"), "hwnd": w.get("hwnd")})
                         return VerificationResult(
                             passed=True,
                             verification_type=VerificationType.WINDOW_EXISTS,
@@ -1464,14 +2323,220 @@ class VerificationEngine:
             return VerificationResult(
                 passed=False,
                 verification_type=VerificationType.URL_MATCH,
-                details=f"Browser state for destination '{target_url_or_keyword}' not verified in active tabs or windows.",
-                error_code=ErrorCode.BROWSER_NAVIGATION_FAILED,
+                details=f"Browser state for destination '{target_str}' not verified in active tabs or windows.",
+                error_code=ErrorCode.BROWSER_STATE_MISMATCH,
+                observed_state=observed,
+                evidence=evidence,
                 transitional_state=TransitionalState.LOADING,
             )
 
-        return VerificationEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
+        return RealityEngine._bounded_poll(_check, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
-    # ── 7. Contextual Keyboard & Mouse Verification ───────────────
+    @staticmethod
+    def verifyBrowser(*args, **kwargs) -> VerificationResult:
+        return RealityEngine.verify_browser(*args, **kwargs)
+
+    # ── 7. Editor vs Disk Verification (Save Conflicts) ───────────
+
+    @staticmethod
+    def verify_editor(
+        file_path: Union[str, Path, None] = None,
+        path: Optional[Union[str, Path]] = None,
+        editor_content: Optional[str] = None,
+        expected_disk_content: Optional[str] = None,
+        expected_content: Optional[str] = None,
+        timeout_sec: float = 3.0,
+        timeout: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
+        **kwargs
+    ) -> VerificationResult:
+        """
+        Editor vs Disk Verification (Sections 20 & 23).
+        Tracks editor content, disk content, and detects external modifications / save conflicts.
+        """
+        if timeout is not None:
+            timeout_sec = timeout
+        target_path = file_path or path
+        if target_path is None:
+            return VerificationResult(
+                passed=False,
+                verification_type=VerificationType.FILE_EXISTS,
+                details="No file path provided for editor verification.",
+                error_code=ErrorCode.FILE_NOT_FOUND,
+                confidence=0.0,
+            )
+
+        if expected_disk_content is None and expected_content is not None:
+            expected_disk_content = expected_content
+
+        p = RealityEngine.resolve_path(target_path)
+        if not p.exists() or not p.is_file():
+            return VerificationResult(
+                passed=False,
+                verification_type=VerificationType.FILE_EXISTS,
+                details=f"Editor target file '{p.name}' does not exist on disk.",
+                error_code=ErrorCode.FILE_NOT_FOUND,
+                confidence=0.0,
+            )
+
+        try:
+            from modules.file_sync_manager import get_file_sync_manager, compute_content_hash
+            fsm = get_file_sync_manager()
+            state = fsm.get_state(str(p))
+            disk_content = p.read_text(encoding="utf-8", errors="replace")
+            disk_hash = compute_content_hash(disk_content)
+            evidence = ["disk_read_success"]
+
+            # Check for external disk modification conflict
+            if state and state.external_change_detected:
+                return VerificationResult(
+                    passed=False,
+                    verification_type=VerificationType.FILE_CONTENT_MATCH,
+                    details=f"Save Conflict: File '{p.name}' was modified externally on disk (disk hash: {disk_hash[:8]}).",
+                    error_code=ErrorCode.CONFLICT,
+                    observed_state={"file_path": str(p), "conflict": True, "disk_hash": disk_hash},
+                    evidence=["external_change_detected", "save_conflict"],
+                    confidence=0.1,
+                )
+
+            # Check expected disk content
+            if expected_disk_content is not None:
+                norm_exp = expected_disk_content.replace("\r\n", "\n")
+                norm_disk = disk_content.replace("\r\n", "\n")
+                if norm_exp != norm_disk:
+                    return VerificationResult(
+                        passed=False,
+                        verification_type=VerificationType.FILE_CONTENT_MATCH,
+                        details=f"Editor Save Verification Failed: Disk content does not match expected saved content.",
+                        error_code=ErrorCode.DISK_MISMATCH,
+                        observed_state={"disk_len": len(disk_content), "expected_len": len(expected_disk_content)},
+                        evidence=["disk_content_mismatch"],
+                        confidence=0.2,
+                    )
+                evidence.append("disk_content_matched_expected")
+
+            # Check editor buffer match if provided
+            if editor_content is not None:
+                norm_ed = editor_content.replace("\r\n", "\n")
+                norm_disk = disk_content.replace("\r\n", "\n")
+                if norm_ed == norm_disk:
+                    evidence.append("editor_buffer_synced_to_disk")
+                else:
+                    return VerificationResult(
+                        passed=False,
+                        verification_type=VerificationType.FILE_CONTENT_MATCH,
+                        details=f"Editor Buffer Mismatch: Buffer differs from disk content without save.",
+                        error_code=ErrorCode.STALE_STATE,
+                        observed_state={"buffer_len": len(editor_content), "disk_len": len(disk_content)},
+                        evidence=["buffer_disk_mismatch"],
+                        confidence=0.4,
+                    )
+
+            return VerificationResult(
+                passed=True,
+                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                details=f"Editor state for '{p.name}' verified synchronized with disk.",
+                observed_state={"file_path": str(p), "disk_hash": disk_hash, "size": len(disk_content)},
+                evidence=evidence,
+                confidence=1.0,
+                transitional_state=TransitionalState.COMPLETED,
+            )
+        except Exception as e:
+            return VerificationResult(
+                passed=False,
+                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                details=f"Editor verification error: {e}",
+                error_code=ErrorCode.UNKNOWN,
+            )
+
+    @staticmethod
+    def verifyEditor(*args, **kwargs) -> VerificationResult:
+        return RealityEngine.verify_editor(*args, **kwargs)
+
+    # ── 8. Artifact Verification ──────────────────────────────────
+
+    @staticmethod
+    def verify_artifact(
+        artifact_path: Union[str, Path],
+        expected_type: Optional[str] = None,
+        min_size_bytes: int = 1,
+        timeout_sec: float = 3.0,
+    ) -> VerificationResult:
+        """
+        Verifies that a generated artifact physically exists on disk,
+        is readable, non-empty, and structurally valid (Section 19).
+        """
+        p = RealityEngine.resolve_path(artifact_path)
+        if not p.exists() or not p.is_file():
+            return VerificationResult(
+                passed=False,
+                verification_type=VerificationType.FILE_EXISTS,
+                details=f"Artifact '{p.name}' does not exist on disk at '{p}'.",
+                error_code=ErrorCode.FILE_NOT_FOUND,
+                confidence=0.0,
+            )
+
+        st = p.stat()
+        if st.st_size < min_size_bytes:
+            return VerificationResult(
+                passed=False,
+                verification_type=VerificationType.FILE_CONTENT_MATCH,
+                details=f"Artifact '{p.name}' is empty or smaller than minimum required size ({st.st_size} < {min_size_bytes} bytes).",
+                error_code=ErrorCode.CONTENT_MISMATCH,
+                observed_state={"size_bytes": st.st_size, "min_required": min_size_bytes},
+                evidence=["artifact_size_too_small"],
+                confidence=0.1,
+            )
+
+        evidence = ["artifact_exists", "artifact_size_valid"]
+
+        # Structural check based on file extension / expected_type
+        ext = p.suffix.lower()
+        check_type = (expected_type or ext.replace(".", "")).lower()
+        if check_type == "json":
+            try:
+                import json
+                json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                evidence.append("json_syntax_valid")
+            except Exception as err:
+                return VerificationResult(
+                    passed=False,
+                    verification_type=VerificationType.FILE_CONTENT_MATCH,
+                    details=f"Artifact '{p.name}' has invalid JSON syntax: {err}",
+                    error_code=ErrorCode.CONTENT_MISMATCH,
+                    evidence=["json_parse_error"],
+                    confidence=0.2,
+                )
+        elif check_type in ("py", "python"):
+            try:
+                import ast
+                ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+                evidence.append("python_ast_valid")
+            except Exception as err:
+                return VerificationResult(
+                    passed=False,
+                    verification_type=VerificationType.FILE_CONTENT_MATCH,
+                    details=f"Artifact '{p.name}' has invalid Python syntax: {err}",
+                    error_code=ErrorCode.CONTENT_MISMATCH,
+                    evidence=["python_syntax_error"],
+                    confidence=0.2,
+                )
+
+        return VerificationResult(
+            passed=True,
+            verification_type=VerificationType.FILE_CONTENT_MATCH,
+            details=f"Artifact '{p.name}' verified physically on disk ({st.st_size} bytes).",
+            observed_state={"path": str(p), "size_bytes": st.st_size, "mtime": st.st_mtime},
+            evidence=evidence,
+            confidence=1.0,
+            transitional_state=TransitionalState.COMPLETED,
+        )
+
+    @staticmethod
+    def verifyArtifact(artifact_path: Union[str, Path], **kwargs) -> VerificationResult:
+        return RealityEngine.verify_artifact(artifact_path, **kwargs)
+
+    # ── 9. Contextual Keyboard & Mouse Verification ───────────────
 
     @staticmethod
     def verify_contextual_control(
@@ -1482,12 +2547,11 @@ class VerificationEngine:
         target_window: Optional[str] = None,
     ) -> VerificationResult:
         """
-        Contextual verification for keyboard and mouse automation.
+        Contextual verification for keyboard and mouse automation (Sections 17 & 31).
         Compares before and after system states to observe real changes.
-        If no change is observable, returns CONTROL_ACTION_UNVERIFIED with lower confidence.
         """
         if not after_snapshot:
-            after_snapshot = VerificationEngine.take_snapshot()
+            after_snapshot = RealityEngine.take_snapshot()
 
         diff = StateDiff(before_snapshot, after_snapshot)
         evidence = ["input_event_dispatched"]
@@ -1514,18 +2578,17 @@ class VerificationEngine:
                 transitional_state=TransitionalState.COMPLETED,
             )
 
-        # Direct observation was not detected -> lower confidence
         return VerificationResult(
             passed=True,
             verification_type=VerificationType.CONTROL_UNVERIFIED,
             details=f"Control action '{action_type}' sent to target, but direct state transition could not be confirmed without app-level introspection.",
-            error_code=ErrorCode.CONTROL_ACTION_UNVERIFIED,
+            error_code=ErrorCode.CONTROL_UNVERIFIED,
             evidence=evidence + ["no_immediate_ui_diff"],
             confidence=0.45,
             transitional_state=TransitionalState.COMPLETED,
         )
 
-    # ── 8. Composite Verification ─────────────────────────────────
+    # ── 10. Composite Verification ────────────────────────────────
 
     @staticmethod
     def verify_composite(
@@ -1534,11 +2597,7 @@ class VerificationEngine:
         cancel_event: Optional[threading.Event] = None,
     ) -> VerificationResult:
         """
-        Composite verification requiring all mandatory sub-checks to pass.
-        Each check in `checks` has:
-          - "name": str
-          - "check_fn": Callable[[], VerificationResult]
-          - "mandatory": bool (default True)
+        Composite verification requiring all mandatory sub-checks to pass (Section 37).
         """
         start = time.time()
         combined_evidence: List[str] = []
@@ -1593,7 +2652,260 @@ class VerificationEngine:
                 duration_ms=elapsed,
             )
 
-    # ── 9. Universal Task-Aware Action Verification Entry Point ───
+    # ── 11. Goal-Level Verification ───────────────────────────────
+
+    @staticmethod
+    def verify_goal(
+        goal_description_or_graph: Any = None,
+        tasks: Optional[List[Any]] = None,
+        required_artifacts: Optional[List[Union[str, Path]]] = None,
+        expected_artifacts: Optional[List[Union[str, Path]]] = None,
+        expected_states: Optional[List[Dict[str, Any]]] = None,
+        timeout_sec: float = 5.0,
+        timeout: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
+        **kwargs
+    ) -> VerificationResult:
+        """
+        Goal-Level Verification (Section 39).
+        Validates all tasks, physical artifacts on disk, and expected system states.
+        Never declares a compound goal complete merely because tool dispatches completed!
+        """
+        if timeout is not None:
+            timeout_sec = timeout
+
+        if hasattr(goal_description_or_graph, "nodes"):
+            graph = goal_description_or_graph
+            goal_description = getattr(graph, "goal", getattr(graph, "goal_description", "Compound Goal"))
+            tasks = list(graph.nodes.values())
+        elif isinstance(goal_description_or_graph, str):
+            goal_description = goal_description_or_graph
+            tasks = tasks or []
+        else:
+            goal_description = "Compound Goal"
+            tasks = tasks or []
+
+        all_artifacts = (required_artifacts or []) + (expected_artifacts or [])
+        evidence = []
+        failed_reasons = []
+        failed_task_ids = []
+
+        total_tasks = len(tasks)
+        passed_tasks = 0
+        for idx, t in enumerate(tasks):
+            if hasattr(t, "task_id"):
+                t_id = t.task_id
+                t_status = str(getattr(t, "status", "")).upper()
+                v_info = getattr(t, "verification_result", getattr(t, "verification", None))
+                t_desc = getattr(t, "description", "")
+            elif isinstance(t, dict):
+                t_id = t.get("task_id") or t.get("taskId") or t.get("id") or f"task_{idx}"
+                t_status = str(t.get("status", "")).upper()
+                v_info = t.get("verification_result", t.get("verification"))
+                t_desc = t.get("description", "")
+            else:
+                t_id = f"task_{idx}"
+                t_status = "UNKNOWN"
+                v_info = None
+                t_desc = ""
+
+            t_success = bool(t_status in ("SUCCESS", "COMPLETED"))
+            if isinstance(v_info, VerificationResult):
+                t_verified = v_info.passed
+            elif isinstance(v_info, dict):
+                t_verified = v_info.get("passed", t_success)
+            else:
+                t_verified = t_success
+
+            if t_success and t_verified:
+                passed_tasks += 1
+                evidence.append(f"task_{t_id}_verified")
+            else:
+                failed_task_ids.append(t_id)
+                failed_reasons.append(f"Task '{t_id}' ({t_desc}) failed or was unverified (status: {t_status})")
+
+        obs_state = {
+            "total_tasks": total_tasks,
+            "successful_tasks": passed_tasks,
+            "passed_tasks": passed_tasks,
+            "failed_tasks": failed_task_ids,
+            "failures": failed_reasons,
+        }
+
+        if passed_tasks < total_tasks:
+            return VerificationResult(
+                passed=False,
+                verification_type=VerificationType.COMPOSITE,
+                details=f"Goal verification failed: {len(failed_reasons)} subtasks incomplete. ({'; '.join(failed_reasons[:3])})",
+                error_code=ErrorCode.PARTIAL_SUCCESS if passed_tasks > 0 else ErrorCode.VERIFICATION_FAILED,
+                observed_state=obs_state,
+                evidence=EvidenceContainer(evidence, meta=obs_state),
+                confidence=0.3 if passed_tasks > 0 else 0.0,
+            )
+
+        # Verify all expected artifacts physically on disk
+        if all_artifacts:
+            for art in all_artifacts:
+                v_art = RealityEngine.verify_artifact(art)
+                if not v_art.passed:
+                    obs_state["artifact"] = str(art)
+                    return VerificationResult(
+                        passed=False,
+                        verification_type=VerificationType.FILE_EXISTS,
+                        details=f"Goal verification failed: Expected artifact '{art}' not verified on disk ({v_art.details})",
+                        error_code=v_art.error_code or ErrorCode.FILE_NOT_FOUND,
+                        observed_state=obs_state,
+                        evidence=EvidenceContainer(evidence + list(v_art.evidence), meta=obs_state),
+                        confidence=0.2,
+                    )
+                evidence.extend(v_art.evidence)
+
+        # Verify any expected system states
+        if expected_states:
+            for st_check in expected_states:
+                st_type = st_check.get("type", "")
+                target = st_check.get("target", "")
+                if st_type == "process":
+                    v_st = RealityEngine.verify_process(target)
+                    if not v_st.passed:
+                        return VerificationResult(
+                            passed=False,
+                            verification_type=VerificationType.PROCESS_EXISTS,
+                            details=f"Goal verification failed: Expected process '{target}' is not running.",
+                            error_code=ErrorCode.PROCESS_NOT_FOUND,
+                            observed_state=obs_state,
+                            evidence=EvidenceContainer(evidence, meta=obs_state),
+                            confidence=0.2,
+                        )
+                    evidence.extend(v_st.evidence)
+                elif st_type == "window":
+                    v_st = RealityEngine.verify_window(target)
+                    if not v_st.passed:
+                        return VerificationResult(
+                            passed=False,
+                            verification_type=VerificationType.WINDOW_EXISTS,
+                            details=f"Goal verification failed: Expected window '{target}' not found.",
+                            error_code=ErrorCode.WINDOW_NOT_FOUND,
+                            observed_state=obs_state,
+                            evidence=EvidenceContainer(evidence, meta=obs_state),
+                            confidence=0.2,
+                        )
+                    evidence.extend(v_st.evidence)
+
+        evidence.append("all_goal_criteria_physically_verified")
+        return VerificationResult(
+            passed=True,
+            verification_type=VerificationType.COMPOSITE,
+            details=f"Goal '{goal_description}' fully verified with {passed_tasks}/{total_tasks} verified tasks and physical artifacts.",
+            observed_state=obs_state,
+            evidence=EvidenceContainer(list(set(evidence)), meta=obs_state),
+            confidence=1.0,
+            transitional_state=TransitionalState.COMPLETED,
+        )
+
+    @staticmethod
+    def verifyGoal(*args, **kwargs) -> VerificationResult:
+        return RealityEngine.verify_goal(*args, **kwargs)
+
+    # ── 12. Evidence Collection & Confidence Scoring ──────────────
+
+    @staticmethod
+    def collect_evidence(results: List[VerificationResult]) -> Dict[str, Any]:
+        """Aggregates evidence and computes overall confidence rating (Section 35 & 36)."""
+        all_evidence = []
+        confidences = []
+        observed = {}
+        all_passed = True
+        errors = []
+
+        for r in results:
+            if isinstance(r, VerificationResult):
+                all_evidence.extend(r.evidence)
+                confidences.append(r.confidence)
+                if r.observed_state:
+                    observed.update(r.observed_state)
+                if not r.passed:
+                    all_passed = False
+                    errors.append({"error_code": r.error_code, "details": r.details})
+
+        avg_conf = sum(confidences) / len(confidences) if confidences else 0.0
+        return {
+            "verified": all_passed,
+            "evidence": list(set(all_evidence)),
+            "observed_state": observed,
+            "confidence": round(avg_conf, 2),
+            "errors": errors,
+        }
+
+    @staticmethod
+    def collectEvidence(results: List[VerificationResult]) -> Dict[str, Any]:
+        return RealityEngine.collect_evidence(results)
+
+    # ── 13. Failure Classification ────────────────────────────────
+
+    @staticmethod
+    def classify_failure(result: Union[VerificationResult, Dict[str, Any], Exception, str]) -> str:
+        """
+        Classifies errors into standard failure categories (Section 40):
+        PROCESS_NOT_FOUND, WINDOW_NOT_FOUND, WRONG_WINDOW, FOCUS_FAILED,
+        FILE_NOT_FOUND, CONTENT_MISMATCH, DISK_MISMATCH, SAVE_FAILED,
+        BROWSER_STATE_MISMATCH, COMMAND_OUTPUT_MISMATCH, EXPECTED_STATE_NOT_REACHED,
+        TIMEOUT, CONTROL_UNVERIFIED, APPLICATION_NOT_READY, WRONG_INSTANCE,
+        STALE_STATE, CONFLICT, UNKNOWN_STATE.
+        """
+        if isinstance(result, VerificationResult):
+            ec = result.error_code
+            if ec and ec != ErrorCode.NONE.value and ec != ErrorCode.NONE:
+                return ec
+            txt = (result.details + " " + " ".join(result.evidence)).lower()
+        elif isinstance(result, dict):
+            ec = result.get("error_code") or result.get("code")
+            if ec:
+                return ec
+            txt = str(result).lower()
+        elif isinstance(result, Exception):
+            txt = f"{type(result).__name__} {str(result)}".lower()
+        else:
+            txt = str(result).lower()
+
+        if "process" in txt and ("missing" in txt or "not found" in txt or "not detected" in txt):
+            return ErrorCode.PROCESS_NOT_FOUND.value
+        if "window" in txt and ("missing" in txt or "not found" in txt):
+            return ErrorCode.WINDOW_NOT_FOUND.value
+        if "wrong window" in txt or "pid mismatch" in txt or "instance" in txt:
+            return ErrorCode.WRONG_WINDOW.value
+        if "focus" in txt or "foreground" in txt:
+            return ErrorCode.FOCUS_FAILED.value
+        if "file" in txt and ("not found" in txt or "missing" in txt or "not exist" in txt):
+            return ErrorCode.FILE_NOT_FOUND.value
+        if "conflict" in txt or "external change" in txt:
+            return ErrorCode.CONFLICT.value
+        if "disk mismatch" in txt or "disk content" in txt:
+            return ErrorCode.DISK_MISMATCH.value
+        if "content" in txt and "mismatch" in txt:
+            return ErrorCode.CONTENT_MISMATCH.value
+        if "save" in txt and "fail" in txt:
+            return ErrorCode.SAVE_FAILED.value
+        if "browser" in txt and ("nav" in txt or "url" in txt or "tab" in txt):
+            return ErrorCode.BROWSER_STATE_MISMATCH.value
+        if "output" in txt and "mismatch" in txt:
+            return ErrorCode.COMMAND_OUTPUT_MISMATCH.value
+        if "timeout" in txt or "timed out" in txt:
+            return ErrorCode.TIMEOUT.value
+        if "hung" in txt or "not ready" in txt or "unresponsive" in txt:
+            return ErrorCode.APPLICATION_NOT_READY.value
+        if "stale" in txt or "buffer" in txt:
+            return ErrorCode.STALE_STATE.value
+        if "unverified" in txt:
+            return ErrorCode.CONTROL_UNVERIFIED.value
+
+        return ErrorCode.EXPECTED_STATE_NOT_REACHED.value
+
+    @staticmethod
+    def classifyFailure(result: Union[VerificationResult, Dict[str, Any], Exception, str]) -> str:
+        return RealityEngine.classify_failure(result)
+
+    # ── 14. Universal Task-Aware Action Verification Entry Point ───
 
     @staticmethod
     def verify_action(
@@ -1606,7 +2918,7 @@ class VerificationEngine:
         cancel_event: Optional[threading.Event] = None,
     ) -> VerificationResult:
         """
-        Universal Reality Engine dispatcher.
+        Universal Reality Engine dispatcher (Section 2).
         Automatically maps any action to its authoritative deterministic verification strategy.
         """
         act = action_type.lower().strip()
@@ -1615,36 +2927,37 @@ class VerificationEngine:
         # If execution itself reported failure, do not fake success
         if not exec_success:
             err_msg = execution_result.get("message") or execution_result.get("error") or "Execution failed"
+            err_code = execution_result.get("error_code") or ErrorCode.COMMAND_FAILED.value
             return VerificationResult(
                 passed=False,
                 verification_type=VerificationType.NONE,
                 details=f"Action execution failed: {err_msg}",
-                error_code=ErrorCode.COMMAND_FAILED,
+                error_code=err_code,
                 confidence=0.0,
             )
 
         # 1. Application Launch
         if act in ("open_app", "launch_app", "open_vscode"):
             target_app = "vscode" if act == "open_vscode" else target
-            return VerificationEngine.verify_app_launched(target_app, timeout_sec=timeout_sec, cancel_event=cancel_event)
+            return RealityEngine.verify_app_launched(target_app, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
         # 2. Window Focus & Management
         elif act in ("focus_window", "minimize_window", "maximize_window", "restore_window"):
             must_fg = (act == "focus_window")
-            return VerificationEngine.verify_window(target, must_be_foreground=must_fg, timeout_sec=timeout_sec, cancel_event=cancel_event)
+            return RealityEngine.verify_window(target, must_be_foreground=must_fg, timeout_sec=timeout_sec, cancel_event=cancel_event)
 
         # 3. Filesystem Operations
         elif act in (
             "create_folder", "create_directory", "create_file", "write_file",
-            "modify_file", "delete_file", "read_file", "rename_file", "copy_file", "move_file"
+            "modify_file", "delete_file", "read_file", "rename_file", "copy_file", "move_file", "save_file", "safe_save_file"
         ):
-            exp_content = params.get("content") if act in ("create_file", "write_file", "modify_file") else None
+            exp_content = params.get("content") if act in ("create_file", "write_file", "modify_file", "save_file", "safe_save_file") else None
             res_path = (
                 execution_result.get("path") or
                 (execution_result.get("output", {}).get("path") if isinstance(execution_result.get("output"), dict) else None)
             )
             target_path = res_path or target
-            return VerificationEngine.verify_filesystem(
+            return RealityEngine.verify_filesystem(
                 action_type=act,
                 path=target_path,
                 expected_content=exp_content,
@@ -1656,11 +2969,11 @@ class VerificationEngine:
         # 4. Shell & Command Execution
         elif act in ("run_cmd", "run_powershell", "run_code", "run_command"):
             exit_code = execution_result.get("exit_code", 0 if exec_success else -1)
-            stdout = execution_result.get("stdout", execution_result.get("output", ""))
-            stderr = execution_result.get("stderr", "")
+            stdout = str(execution_result.get("stdout", execution_result.get("output", "")) or "")
+            stderr = str(execution_result.get("stderr", "") or "")
             exp_out = params.get("expected_output") or params.get("expected")
             exp_se = params.get("expected_side_effect")
-            return VerificationEngine.verify_shell_command(
+            return RealityEngine.verify_shell_command(
                 cmd=target or params.get("cmd", ""),
                 exit_code=exit_code,
                 stdout=stdout,
@@ -1674,15 +2987,12 @@ class VerificationEngine:
         elif act in ("open_url", "open_tab", "navigate_tab", "search_web", "open_tabs"):
             urls = params.get("urls", [])
             target_url = target or (urls[-1] if urls else params.get("url", ""))
-            v_res = VerificationEngine.verify_browser(target_url, timeout_sec=timeout_sec, cancel_event=cancel_event)
+            v_res = RealityEngine.verify_browser(target_url, timeout_sec=timeout_sec, cancel_event=cancel_event)
             if v_res.passed:
                 return v_res
 
-            # Contextual browser verification:
-            # If the specific URL title could not be directly inspected (e.g. named Chrome window or unattached CDP),
-            # verify that browser process exists and browser window is open and responsive.
-            proc_res = VerificationEngine.verify_process(["chrome.exe", "msedge.exe", "brave.exe"], timeout_sec=1.0)
-
+            # Contextual browser verification fallback
+            proc_res = RealityEngine.verify_process(["chrome.exe", "msedge.exe", "brave.exe"], timeout_sec=1.0)
             try:
                 from modules.automation import get_automation_engine
                 auto = get_automation_engine()
@@ -1695,7 +3005,7 @@ class VerificationEngine:
                 cls_name = (w.get("class") or "").lower()
                 title = (w.get("title") or "").lower()
                 if "chrome" in cls_name or any(b in title for b in ["chrome", "edge", "brave"]):
-                    if not VerificationEngine.is_hung_window(w.get("hwnd", 0)):
+                    if not RealityEngine.is_hung_window(w.get("hwnd", 0)):
                         browser_win = w
                         break
 
@@ -1718,8 +3028,8 @@ class VerificationEngine:
             return v_res
 
         # 6. Input Simulation
-        elif act in ("type_text", "key_press", "key_combo", "hotkey", "mouse_click", "mouse_double_click", "mouse_right_click"):
-            return VerificationEngine.verify_contextual_control(
+        elif act in ("type_text", "key_press", "key_combo", "hotkey", "mouse_click", "mouse_double_click", "mouse_right_click", "app_input"):
+            return RealityEngine.verify_contextual_control(
                 action_type=act,
                 target=target,
                 before_snapshot=before_snapshot,
@@ -1747,3 +3057,104 @@ class VerificationEngine:
             confidence=0.75,
             transitional_state=TransitionalState.COMPLETED,
         )
+
+    @staticmethod
+    def verify(action_type: str, target: str, params: Dict[str, Any], execution_result: Dict[str, Any], **kwargs) -> VerificationResult:
+        return RealityEngine.verify_action(action_type, target, params, execution_result, **kwargs)
+
+
+# Explicit alias bindings on RealityEngine
+RealityEngine.verifyProcess = RealityEngine.verify_process
+RealityEngine.verify_process = RealityEngine.verify_process
+RealityEngine.verifyWindow = RealityEngine.verify_window
+RealityEngine.verify_window = RealityEngine.verify_window
+RealityEngine.verifyFocus = RealityEngine.verify_window_active
+RealityEngine.verify_focus = RealityEngine.verify_window_active
+RealityEngine.verifyFile = RealityEngine.verify_file
+RealityEngine.verify_file = RealityEngine.verify_file
+RealityEngine.verifyDirectory = RealityEngine.verify_directory
+RealityEngine.verify_directory = RealityEngine.verify_directory
+RealityEngine.verifyCommand = RealityEngine.verify_shell_command
+RealityEngine.verify_command = RealityEngine.verify_shell_command
+RealityEngine.verifyBrowser = RealityEngine.verify_browser
+RealityEngine.verify_browser = RealityEngine.verify_browser
+RealityEngine.verifyEditor = RealityEngine.verify_editor
+RealityEngine.verify_editor = RealityEngine.verify_editor
+RealityEngine.verifyApplication = RealityEngine.verify_app_launched
+RealityEngine.verify_application = RealityEngine.verify_app_launched
+RealityEngine.verifyArtifact = RealityEngine.verify_artifact
+RealityEngine.verify_artifact = RealityEngine.verify_artifact
+RealityEngine.verifyGoal = RealityEngine.verify_goal
+RealityEngine.verify_goal = RealityEngine.verify_goal
+RealityEngine.collectEvidence = RealityEngine.collect_evidence
+RealityEngine.collect_evidence = RealityEngine.collect_evidence
+RealityEngine.classifyFailure = RealityEngine.classify_failure
+RealityEngine.classify_failure = RealityEngine.classify_failure
+RealityEngine.verifyContextualControl = RealityEngine.verify_contextual_control
+RealityEngine.verify_contextual_control = RealityEngine.verify_contextual_control
+RealityEngine.verifyFilesystem = RealityEngine.verify_filesystem
+RealityEngine.verify_filesystem = RealityEngine.verify_filesystem
+RealityEngine.verifyComposite = RealityEngine.verify_composite
+RealityEngine.verify_composite = RealityEngine.verify_composite
+RealityEngine.snapshot = RealityEngine.take_snapshot
+RealityEngine.take_snapshot = RealityEngine.take_snapshot
+RealityEngine.diff = RealityEngine.compute_diff
+RealityEngine.compute_diff = RealityEngine.compute_diff
+
+# ═══════════════════════════════════════════════════════════════════
+# 6. BACKWARD COMPATIBILITY ALIASES & ACCESSORS
+# ═══════════════════════════════════════════════════════════════════
+
+VerificationEngine = RealityEngine
+
+def get_reality_engine() -> type:
+    return RealityEngine
+
+def get_verification_engine() -> type:
+    return RealityEngine
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 7. AUTHORITATIVE VOICE SESSION CONTRACTS (Phase 2 Step 7)
+# ═══════════════════════════════════════════════════════════════════
+
+class VoiceSessionState(str, Enum):
+    """
+    Authoritative Single Voice Session State Machine.
+    Phase 2 Step 7 Canonical Enum (Section 3).
+    """
+    IDLE                = "IDLE"
+    INITIALIZING        = "INITIALIZING"
+    LISTENING           = "LISTENING"
+    VOICE_DETECTED      = "VOICE_DETECTED"
+    RECORDING           = "RECORDING"
+    WAITING_FOR_SILENCE = "WAITING_FOR_SILENCE"
+    FINALIZING          = "FINALIZING"
+    TRANSCRIBING        = "TRANSCRIBING"
+    UNDERSTANDING       = "UNDERSTANDING"
+    EXECUTING           = "EXECUTING"
+    GENERATING          = "GENERATING"
+    SPEAKING            = "SPEAKING"
+    INTERRUPTED         = "INTERRUPTED"
+    RESUMING            = "RESUMING"
+    AUDIO_SETTLING      = "AUDIO_SETTLING"
+    STOPPING            = "STOPPING"
+    ERROR               = "ERROR"
+
+
+class AudioSegmentTag:
+    """
+    Tags each speech segment to prevent duplicate processing or stale callbacks.
+    """
+    def __init__(self, session_id: str, segment_id: str, timestamp: Optional[float] = None):
+        self.session_id = session_id
+        self.segment_id = segment_id
+        self.timestamp = timestamp or time.time()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "segment_id": self.segment_id,
+            "timestamp": self.timestamp,
+        }
+

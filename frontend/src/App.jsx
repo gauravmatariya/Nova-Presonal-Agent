@@ -468,14 +468,16 @@ function NovaMainApp() {
 
   // ── Sync with Electron IPC for Floating Mode & Voice Pause ─────────
   useEffect(() => {
+    const cleanups = [];
+
     if (window.novaDesktop?.onFloatingModeChanged) {
-      window.novaDesktop.onFloatingModeChanged((isFloating) => {
+      cleanups.push(window.novaDesktop.onFloatingModeChanged((isFloating) => {
         setIsFloatingMode(isFloating);
-      });
+      }));
     }
 
     if (window.novaDesktop?.onVoicePause) {
-      window.novaDesktop.onVoicePause((isPaused) => {
+      cleanups.push(window.novaDesktop.onVoicePause((isPaused) => {
         if (isPaused) {
           if (isDesktop) {
             voiceController.setLiveMode(false);
@@ -490,20 +492,20 @@ function NovaMainApp() {
             engineRef.current?.start();
           }
         }
-      });
+      }));
     }
 
     if (window.novaDesktop?.onOpenChat) {
-      window.novaDesktop.onOpenChat(() => {
+      cleanups.push(window.novaDesktop.onOpenChat(() => {
         setIsChatOpen(true);
         if (window.novaDesktop?.wakeUp) {
           window.novaDesktop.wakeUp();
         }
-      });
+      }));
     }
 
     if (window.novaDesktop?.onStartLiveVoice) {
-      window.novaDesktop.onStartLiveVoice(() => {
+      cleanups.push(window.novaDesktop.onStartLiveVoice(() => {
         if (isDesktop) {
           voiceController.setLiveMode(true);
         } else {
@@ -512,11 +514,11 @@ function NovaMainApp() {
         setStatus('listening');
         showSub('🟢 Live Mode Active');
         setTimeout(() => hideSub(), 2000);
-      });
+      }));
     }
 
     if (window.novaDesktop?.onStopLiveVoice) {
-      window.novaDesktop.onStopLiveVoice(() => {
+      cleanups.push(window.novaDesktop.onStopLiveVoice(() => {
         if (isDesktop) {
           voiceController.setLiveMode(false);
         } else {
@@ -525,27 +527,35 @@ function NovaMainApp() {
         setStatus('idle');
         showSub('Live Mode Paused');
         setTimeout(() => hideSub(), 1500);
-      });
+      }));
     }
 
     if (window.novaDesktop?.onRestartVoiceEngine) {
-      window.novaDesktop.onRestartVoiceEngine(() => {
+      cleanups.push(window.novaDesktop.onRestartVoiceEngine(() => {
         if (isDesktop) {
           voiceController.setLiveMode(false);
           setTimeout(() => voiceController.setLiveMode(true), 400);
         }
         showSub('Voice Engine Restarted');
         setTimeout(() => hideSub(), 1500);
-      });
+      }));
     }
 
     if (window.novaDesktop?.onTriggerWake) {
-      window.novaDesktop.onTriggerWake(() => {
+      cleanups.push(window.novaDesktop.onTriggerWake(() => {
         if (isDesktop) {
           voiceController.setLiveMode(true);
         }
-      });
+      }));
     }
+
+    return () => {
+      cleanups.forEach((fn) => {
+        if (typeof fn === 'function') {
+          try { fn(); } catch (_) {}
+        }
+      });
+    };
   }, [showSub, hideSub]);
 
 

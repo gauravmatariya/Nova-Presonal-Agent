@@ -39,7 +39,7 @@
     "value": "Chrome",
     "data_type": "general",
     "source": "user",
-    "updated_at": "2026-09-04T15:50:22.263759+00:00"
+    "updated_at": "2026-09-05T08:33:30.823161+00:00"
   },
   "developer": {
     "key": "developer",
@@ -200,7 +200,7 @@
     "value": "VS Code",
     "data_type": "general",
     "source": "user",
-    "updated_at": "2026-09-04T15:50:22.219865+00:00"
+    "updated_at": "2026-09-05T07:56:29.870638+00:00"
   },
   "projects_0": {
     "key": "projects_0",
@@ -257,6 +257,13 @@
     "data_type": "general",
     "source": "nova_agent",
     "updated_at": "2026-08-29T07:14:54.972950+00:00"
+  },
+  "user_favorite_theme": {
+    "key": "user_favorite_theme",
+    "value": "dark_slate",
+    "data_type": "general",
+    "source": "user",
+    "updated_at": "2026-09-05T08:33:30.204628+00:00"
   },
   "user_goals": {
     "key": "user_goals",

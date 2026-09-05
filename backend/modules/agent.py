@@ -45,7 +45,8 @@ import threading
 import time
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 try:
     import winreg
@@ -69,12 +70,324 @@ CACHE_FILE = CACHE_DIR / "app_cache.json"
 
 
 # ═══════════════════════════════════════════════════════════════════
-# NORMALIZED APPLICATION RECORD
+# RESOLUTION RESULT CONTRACT
+# ═══════════════════════════════════════════════════════════════════
+
+class ResolutionResult(tuple):
+    """
+    Authoritative resolution result contract.
+    Subclasses 3-item tuple: `(record, confidence, resolution_type)` to guarantee 100% backward
+    compatibility with legacy callers `rec, conf, method = resolve_application_intent(q)`,
+    while exposing rich ambiguity indicators and candidate lists for smart routing.
+    """
+    def __new__(
+        cls,
+        record: Optional["AppRecord"],
+        confidence: float,
+        resolution_type: str,
+        is_ambiguous: bool = False,
+        candidates: Optional[List["AppRecord"]] = None,
+    ):
+        return super().__new__(cls, (record, confidence, resolution_type))
+
+    def __init__(
+        self,
+        record: Optional["AppRecord"],
+        confidence: float,
+        resolution_type: str,
+        is_ambiguous: bool = False,
+        candidates: Optional[List["AppRecord"]] = None,
+    ):
+        self.record = record
+        self.confidence = float(confidence)
+        self.resolution_type = resolution_type
+        self.is_ambiguous = is_ambiguous
+        self.candidates = candidates or ([] if not record else [record])
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "appId": self.record.app_id if self.record else None,
+            "name": self.record.display_name if self.record else None,
+            "confidence": self.confidence,
+            "resolutionType": self.resolution_type,
+            "isAmbiguous": self.is_ambiguous,
+            "candidates": [c.app_id for c in self.candidates],
+        }
+
+
+# ═══════════════════════════════════════════════════════════════════
+# CAPABILITY MODEL & CAPABILITY REGISTRY (Authoritative Singleton)
+# ═══════════════════════════════════════════════════════════════════
+
+@dataclass
+class CapabilityModel:
+    """
+    Rich capability and control-method descriptor for an application.
+    Conceptually: { appId, capabilities, controlMethods, confidence, limitations, lastVerified }
+    """
+    app_id: str
+    capabilities: List[str] = field(default_factory=list)
+    control_methods: List[str] = field(default_factory=list)
+    confidence: float = 1.0
+    limitations: List[str] = field(default_factory=list)
+    last_verified: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "appId": self.app_id,
+            "capabilities": list(self.capabilities),
+            "controlMethods": list(self.control_methods),
+            "confidence": self.confidence,
+            "limitations": list(self.limitations),
+            "lastVerified": self.last_verified,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "CapabilityModel":
+        return cls(
+            app_id=str(data.get("appId") or data.get("app_id") or ""),
+            capabilities=list(data.get("capabilities") or []),
+            control_methods=list(data.get("controlMethods") or data.get("control_methods") or []),
+            confidence=float(data.get("confidence") or 1.0),
+            limitations=list(data.get("limitations") or []),
+            last_verified=float(data.get("lastVerified") or data.get("last_verified") or 0.0),
+        )
+
+
+class CapabilityRegistry:
+    """
+    Authoritative registry and negotiation engine for application capabilities.
+    Only advertises verified, working capabilities across:
+      launch, focus, activate, minimize, maximize, restore, close,
+      keyboardInput, mouseInput, clipboard, windowInspection,
+      fileOpen, fileSave, filesystem, browserNavigation, newTab, browserAutomation,
+      shellExecution, terminal, codeExecution, screenshot, accessibilityControl.
+    """
+    # Deterministic control priority
+    CONTROL_PRIORITY = [
+        "native_api",
+        "structured_automation",
+        "accessibility",
+        "browser_automation",
+        "keyboard_mouse",
+        "visual_fallback",
+    ]
+
+    def __init__(self):
+        self._models: Dict[str, CapabilityModel] = {}
+        self._lock = threading.RLock()
+        self._init_defaults()
+
+    @classmethod
+    def get_instance(cls) -> "CapabilityRegistry":
+        return _global_capability_registry
+
+    def _init_defaults(self):
+        defaults = [
+            (
+                "chrome",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "keyboardInput", "mouseInput", "clipboard", "windowInspection", "browserNavigation", "newTab", "browserAutomation", "screenshot"],
+                ["browser_automation", "structured_automation", "native_api", "keyboard_mouse"],
+                0.99, []
+            ),
+            (
+                "edge",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "keyboardInput", "mouseInput", "clipboard", "windowInspection", "browserNavigation", "newTab", "browserAutomation", "screenshot"],
+                ["browser_automation", "structured_automation", "native_api", "keyboard_mouse"],
+                0.98, []
+            ),
+            (
+                "vscode",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "keyboardInput", "mouseInput", "clipboard", "windowInspection", "fileOpen", "fileSave", "filesystem", "terminal", "codeExecution", "screenshot"],
+                ["structured_automation", "native_api", "keyboard_mouse"],
+                0.99, []
+            ),
+            (
+                "notepad",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "keyboardInput", "clipboard", "fileOpen", "fileSave", "windowInspection"],
+                ["native_api", "keyboard_mouse"],
+                0.99, ["no_rich_formatting", "single_document"]
+            ),
+            (
+                "calculator",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "keyboardInput", "clipboard", "windowInspection"],
+                ["native_api", "keyboard_mouse"],
+                0.99, ["no_file_io"]
+            ),
+            (
+                "cmd",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "shellExecution", "terminal", "keyboardInput", "clipboard"],
+                ["native_api", "keyboard_mouse"],
+                0.99, ["legacy_conhost"]
+            ),
+            (
+                "powershell",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "shellExecution", "terminal", "keyboardInput", "clipboard", "codeExecution"],
+                ["native_api", "keyboard_mouse"],
+                0.99, []
+            ),
+            (
+                "windows_terminal",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "shellExecution", "terminal", "keyboardInput", "clipboard"],
+                ["native_api", "keyboard_mouse"],
+                0.99, []
+            ),
+            (
+                "explorer",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "filesystem", "fileOpen", "windowInspection"],
+                ["native_api", "structured_automation"],
+                0.99, []
+            ),
+            (
+                "taskmgr",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "windowInspection"],
+                ["native_api"],
+                0.95, ["elevated_ui"]
+            ),
+            (
+                "settings",
+                ["launch", "focus", "activate", "minimize", "maximize", "restore", "close", "windowInspection"],
+                ["native_api"],
+                0.95, ["uwp_protocol"]
+            ),
+        ]
+        for aid, caps, methods, conf, lims in defaults:
+            self._models[aid] = CapabilityModel(
+                app_id=aid,
+                capabilities=caps,
+                control_methods=methods,
+                confidence=conf,
+                limitations=lims,
+                last_verified=time.time(),
+            )
+
+    def get(self, app_id: str) -> Optional[CapabilityModel]:
+        aid = app_id.lower().strip()
+        with self._lock:
+            return self._models.get(aid)
+
+    def get_capabilities(self, app_id: str) -> Optional[CapabilityModel]:
+        return self.get(app_id)
+
+    def register(self, app_id: str, model: CapabilityModel):
+        aid = app_id.lower().strip()
+        with self._lock:
+            self._models[aid] = model
+
+    def has_capability(self, app_id: str, capability: str) -> bool:
+        cap_clean = capability.strip().lower()
+        model = self.get(app_id)
+        if not model:
+            return False
+        return any(c.lower() == cap_clean for c in model.capabilities)
+
+    def negotiate(self, app_id: str, desired_capability: str) -> Tuple[bool, List[str], Optional[str]]:
+        """
+        Negotiates capability support for an application.
+        Returns: (is_supported, ordered_control_methods, error_code_if_unsupported)
+        """
+        model = self.get(app_id)
+        if not model:
+            # Check basic default capabilities
+            return False, [], "APP_NOT_FOUND"
+
+        if not self.has_capability(app_id, desired_capability):
+            logger.warning(f"[CAPABILITY] App '{app_id}' does not support '{desired_capability}' (supported: {model.capabilities})")
+            return False, [], "CAPABILITY_UNSUPPORTED"
+
+        # Return methods ordered by priority
+        ordered = [m for m in self.CONTROL_PRIORITY if m in model.control_methods]
+        if not ordered:
+            ordered = model.control_methods
+        return True, ordered, None
+
+    def verify_capability(self, app_id: str, capability: str, target_instance: Optional[Dict[str, Any]] = None) -> bool:
+        """
+        Dynamically tests or verifies capability against live operating system state.
+        Zero fake assumptions!
+        """
+        cap = capability.lower().strip()
+        model = self.get(app_id)
+        if not model or not self.has_capability(app_id, cap):
+            return False
+
+        if cap in ("focus", "activate", "minimize", "maximize", "close"):
+            # Requires existing window or process
+            if target_instance and target_instance.get("hwnd"):
+                return True
+            instances = get_running_instances(app_id)
+            return len(instances) > 0 and any(i.get("hwnd") for i in instances)
+
+        if cap == "keyboardinput":
+            if target_instance:
+                return bool(target_instance.get("is_responsive", True))
+            instances = get_running_instances(app_id)
+            return len(instances) > 0 and any(i.get("is_responsive", True) for i in instances)
+
+        if cap == "browsernavigation":
+            return app_id in ("chrome", "edge", "firefox", "brave")
+
+        if cap in ("terminal", "shellexecution"):
+            return app_id in ("cmd", "powershell", "windows_terminal", "vscode")
+
+        return True
+
+    def infer_capabilities_for_record(self, record: "AppRecord") -> CapabilityModel:
+        """Derives clean, non-fabricated CapabilityModel for a discovered AppRecord."""
+        aid = record.app_id.lower().strip()
+        existing = self.get(aid)
+        if existing:
+            return existing
+
+        name_lower = record.display_name.lower()
+        caps = ["launch", "focus", "activate", "minimize", "maximize", "restore", "close"]
+        methods = ["native_api", "keyboard_mouse"]
+        lims = []
+
+        if "browser" in record.aliases or "chrome" in name_lower or "edge" in name_lower or "firefox" in name_lower:
+            caps.extend(["keyboardInput", "mouseInput", "clipboard", "windowInspection", "browserNavigation", "newTab", "browserAutomation", "screenshot"])
+            methods = ["browser_automation", "structured_automation", "native_api", "keyboard_mouse"]
+        elif "code" in name_lower or "studio" in name_lower or "editor" in record.aliases:
+            caps.extend(["keyboardInput", "mouseInput", "clipboard", "windowInspection", "fileOpen", "fileSave", "filesystem", "terminal", "codeExecution", "screenshot"])
+            methods = ["structured_automation", "native_api", "keyboard_mouse"]
+        elif "calc" in name_lower:
+            caps.extend(["keyboardInput", "clipboard", "windowInspection"])
+            lims.append("no_file_io")
+        elif "terminal" in name_lower or "cmd" in name_lower or "powershell" in name_lower:
+            caps.extend(["shellExecution", "terminal", "keyboardInput", "clipboard"])
+        elif "explorer" in name_lower:
+            caps.extend(["filesystem", "fileOpen", "windowInspection"])
+            methods = ["native_api", "structured_automation"]
+        else:
+            caps.extend(["keyboardInput", "mouseInput", "clipboard", "windowInspection"])
+
+        model = CapabilityModel(
+            app_id=aid,
+            capabilities=caps,
+            control_methods=methods,
+            confidence=0.90,
+            limitations=lims,
+            last_verified=time.time(),
+        )
+        self.register(aid, model)
+        return model
+
+
+_global_capability_registry = CapabilityRegistry()
+
+def get_capability_registry() -> CapabilityRegistry:
+    return _global_capability_registry
+
+
+# ═══════════════════════════════════════════════════════════════════
+# NORMALIZED APPLICATION RECORD (Prompt Section 3 & 5 Architecture)
 # ═══════════════════════════════════════════════════════════════════
 
 class AppRecord:
     """
     Rich, normalized descriptor for an installed or system Windows application.
+    Enforces separation between:
+      INSTALLED vs RUNNING vs FOREGROUND vs RESPONSIVE vs AVAILABLE_FOR_CONTROL.
     """
     def __init__(
         self,
@@ -87,16 +400,28 @@ class AppRecord:
         publisher: str = "",
         version: str = "",
         install_location: str = "",
+        launch_command: str = "",
+        working_directory: str = "",
+        process_ids: Optional[List[int]] = None,
+        windows: Optional[List[Dict[str, Any]]] = None,
         aliases: Optional[List[str]] = None,
         capabilities: Optional[List[str]] = None,
         launch_method: str = "executable",  # "executable", "protocol", "lnk", "shell"
         control_methods: Optional[List[str]] = None,
         app_type: str = "win32",  # "win32", "uwp", "system", "protocol"
         source: str = "registry",
+        confidence: float = 1.0,
+        limitations: Optional[List[str]] = None,
         is_valid: bool = True,
+        is_installed: bool = True,
+        is_running: bool = False,
+        is_foreground: bool = False,
+        is_responsive: bool = True,
+        is_available_for_control: bool = True,
     ):
         self.app_id = app_id.lower().strip()
         self.display_name = display_name.strip()
+        self.name = self.display_name
         self.normalized_name = self.display_name.lower().strip()
         self.executable_path = executable_path.strip()
         
@@ -121,19 +446,34 @@ class AppRecord:
         self.publisher = publisher
         self.version = version
         self.install_location = install_location
+        self.launch_command = launch_command or self.executable_path
+        self.working_directory = working_directory or (install_location if os.path.isdir(install_location) else "")
+        self.process_ids = process_ids or []
+        self.windows = windows or []
         self.aliases = aliases or []
         self.capabilities = capabilities or ["launch", "focus", "close"]
         self.launch_method = launch_method
         self.control_methods = control_methods or ["window", "process"]
         self.app_type = app_type
         self.source = source
+        self.confidence = float(confidence)
+        self.limitations = limitations or []
         self.last_verified: float = time.time()
         self.is_valid: bool = is_valid
+
+        # Explicit Runtime State Separation (Prompt Sec 5)
+        self.is_installed: bool = is_installed
+        self.is_running: bool = is_running
+        self.is_foreground: bool = is_foreground
+        self.is_responsive: bool = is_responsive
+        self.is_available_for_control: bool = is_available_for_control
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.app_id,
+            "appId": self.app_id,
             "displayName": self.display_name,
+            "name": self.display_name,
             "normalizedName": self.normalized_name,
             "executablePath": self.executable_path,
             "executableName": self.executable_name,
@@ -142,37 +482,59 @@ class AppRecord:
             "publisher": self.publisher,
             "version": self.version,
             "installLocation": self.install_location,
+            "launchCommand": self.launch_command,
+            "workingDirectory": self.working_directory,
+            "processIds": self.process_ids,
+            "windows": self.windows,
             "aliases": self.aliases,
             "capabilities": self.capabilities,
             "launchMethod": self.launch_method,
             "controlMethods": self.control_methods,
             "appType": self.app_type,
             "source": self.source,
+            "confidence": self.confidence,
+            "limitations": self.limitations,
             "lastVerified": self.last_verified,
             "isValid": self.is_valid,
+            "isInstalled": self.is_installed,
+            "isRunning": self.is_running,
+            "isForeground": self.is_foreground,
+            "isResponsive": self.is_responsive,
+            "isAvailableForControl": self.is_available_for_control,
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AppRecord":
         rec = cls(
-            app_id=data.get("id", ""),
-            display_name=data.get("displayName", ""),
-            executable_path=data.get("executablePath", ""),
-            executable_name=data.get("executableName", ""),
-            process_names=data.get("processNames", []),
-            window_titles=data.get("windowTitles", []),
-            publisher=data.get("publisher", ""),
-            version=data.get("version", ""),
-            install_location=data.get("installLocation", ""),
-            aliases=data.get("aliases", []),
-            capabilities=data.get("capabilities", []),
-            launch_method=data.get("launchMethod", "executable"),
-            control_methods=data.get("controlMethods", []),
-            app_type=data.get("appType", "win32"),
-            source=data.get("source", "cache"),
-            is_valid=data.get("isValid", True),
+            app_id=str(data.get("appId") or data.get("id") or ""),
+            display_name=str(data.get("name") or data.get("displayName") or ""),
+            executable_path=str(data.get("executablePath") or ""),
+            executable_name=str(data.get("executableName") or ""),
+            process_names=list(data.get("processNames") or []),
+            window_titles=list(data.get("windowTitles") or []),
+            publisher=str(data.get("publisher") or ""),
+            version=str(data.get("version") or ""),
+            install_location=str(data.get("installLocation") or ""),
+            launch_command=str(data.get("launchCommand") or ""),
+            working_directory=str(data.get("workingDirectory") or ""),
+            process_ids=list(data.get("processIds") or []),
+            windows=list(data.get("windows") or []),
+            aliases=list(data.get("aliases") or []),
+            capabilities=list(data.get("capabilities") or []),
+            launch_method=str(data.get("launchMethod") or "executable"),
+            control_methods=list(data.get("controlMethods") or []),
+            app_type=str(data.get("appType") or "win32"),
+            source=str(data.get("source") or "cache"),
+            confidence=float(data.get("confidence") or 1.0),
+            limitations=list(data.get("limitations") or []),
+            is_valid=bool(data.get("isValid", True)),
+            is_installed=bool(data.get("isInstalled", True)),
+            is_running=bool(data.get("isRunning", False)),
+            is_foreground=bool(data.get("isForeground", False)),
+            is_responsive=bool(data.get("isResponsive", True)),
+            is_available_for_control=bool(data.get("isAvailableForControl", True)),
         )
-        rec.last_verified = data.get("lastVerified", time.time())
+        rec.last_verified = float(data.get("lastVerified") or time.time())
         return rec
 
 
@@ -190,6 +552,20 @@ class ApplicationRegistry:
         self._cache_time: float = 0.0
         self._lock = threading.RLock()
         self._initialized = False
+
+    @property
+    def _cache(self) -> Dict[str, AppRecord]:
+        self._ensure_initialized()
+        return self._apps
+
+    @property
+    def _alias_index(self) -> Dict[str, str]:
+        self._ensure_initialized()
+        index: Dict[str, str] = {}
+        for aid, rec in self._apps.items():
+            for al in rec.aliases:
+                index[al.lower()] = aid
+        return index
 
     @classmethod
     def get_instance(cls) -> "ApplicationRegistry":
@@ -277,6 +653,173 @@ class ApplicationRegistry:
         logger.info(f"[APP_REGISTRY] Scanned and cached {len(self._apps)} applications")
         return dict(self._apps)
 
+    def discover(self, force_refresh: bool = False) -> Dict[str, AppRecord]:
+        """Multi-source dynamic discovery of installed Windows applications."""
+        if not force_refresh:
+            self._ensure_initialized()
+            if self._apps:
+                return dict(self._apps)
+        fresh = self._scan_all()
+        with self._lock:
+            self._apps = fresh
+            self._cache_time = time.time()
+            self._save_disk_cache()
+        cap_reg = CapabilityRegistry.get_instance()
+        for rec in fresh.values():
+            cap_reg.infer_capabilities_for_record(rec)
+        return dict(self._apps)
+
+    def refresh(self, force: bool = True) -> Dict[str, AppRecord]:
+        """Refreshes the application registry from disk and system sources."""
+        return self.discover(force_refresh=force)
+
+    def search(self, query: str, limit: int = 10) -> List[AppRecord]:
+        """Searches installed applications by name, alias, executable, or publisher."""
+        self._ensure_initialized()
+        q = query.strip().lower()
+        if not q:
+            return list(self._apps.values())[:limit]
+
+        scored: List[Tuple[float, AppRecord]] = []
+        for rec in self._apps.values():
+            score = 0.0
+            if q == rec.app_id or q == rec.normalized_name:
+                score = 1.0
+            elif q in [a.lower() for a in rec.aliases]:
+                score = 0.95
+            elif rec.normalized_name.startswith(q):
+                score = 0.85
+            elif any(a.lower().startswith(q) for a in rec.aliases):
+                score = 0.80
+            elif q in rec.normalized_name or any(q in a.lower() for a in rec.aliases):
+                score = 0.70
+            elif rec.executable_name and q in rec.executable_name.lower():
+                score = 0.65
+            else:
+                sim = max([_similarity(q, rec.normalized_name)] + [_similarity(q, a) for a in rec.aliases] + [0.0])
+                if sim >= 0.50:
+                    score = sim * 0.60
+
+            if score > 0.30:
+                scored.append((score, rec))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [item[1] for item in scored[:limit]]
+
+    def resolve(self, query: str, context: Optional[Dict[str, Any]] = None) -> ResolutionResult:
+        """Resolves natural language or technical query into an AppRecord with ambiguity checking."""
+        return resolve_application_intent(query, context=context)
+
+    def get(self, app_id: str) -> Optional[AppRecord]:
+        """Direct lookup of application by canonical app ID."""
+        self._ensure_initialized()
+        aid = app_id.lower().strip()
+        with self._lock:
+            if aid in self._apps:
+                return self._apps[aid]
+            # Try normalized name or alias
+            for rec in self._apps.values():
+                if aid == rec.normalized_name or aid in [a.lower() for a in rec.aliases]:
+                    return rec
+        return None
+
+    def getInstalled(self) -> List[AppRecord]:
+        """Returns all discovered installed applications."""
+        self._ensure_initialized()
+        with self._lock:
+            return [rec for rec in self._apps.values() if rec.is_installed and rec.is_valid]
+
+    def getRunning(self) -> List[Dict[str, Any]]:
+        """Returns all currently active running application instances."""
+        return list_running_applications()
+
+    def getProcess(self, app_id_or_pid: Union[str, int]) -> Optional[Dict[str, Any]]:
+        """Finds active process details for an application ID or PID."""
+        running = self.getRunning()
+        if isinstance(app_id_or_pid, int):
+            for item in running:
+                if item.get("pid") == app_id_or_pid:
+                    return item
+        else:
+            q = str(app_id_or_pid).lower().strip()
+            for item in running:
+                if item.get("app_id") == q or q in (item.get("process_name") or "").lower():
+                    return item
+        return None
+
+    def getWindows(self, app_id_or_pid: Union[str, int]) -> List[Dict[str, Any]]:
+        """Finds all visible windows for an application ID or PID."""
+        running = self.getRunning()
+        results = []
+        if isinstance(app_id_or_pid, int):
+            for item in running:
+                if item.get("pid") == app_id_or_pid:
+                    results.append(item)
+        else:
+            q = str(app_id_or_pid).lower().strip()
+            for item in running:
+                if item.get("app_id") == q or q in (item.get("process_name") or "").lower():
+                    results.append(item)
+        return results
+
+    def getCapabilities(self, app_id: str) -> Optional[CapabilityModel]:
+        """Returns the capability model for a given application ID."""
+        return CapabilityRegistry.get_instance().get(app_id)
+
+    def invalidate(self, app_id: Optional[str] = None) -> Dict[str, AppRecord]:
+        """Invalidates cache for a specific app or entire registry and performs rediscovery."""
+        with self._lock:
+            if app_id:
+                aid = app_id.lower().strip()
+                if aid in self._apps:
+                    del self._apps[aid]
+                    self._save_disk_cache()
+                return dict(self._apps)
+            else:
+                self._cache_time = 0.0
+                if CACHE_FILE.exists():
+                    try:
+                        CACHE_FILE.unlink()
+                    except Exception:
+                        pass
+        return self.refresh(force=True)
+
+    def updateRuntimeState(self) -> List[Dict[str, Any]]:
+        """
+        Polls active processes and windows and updates the runtime state
+        (processIds, windows, isRunning, isForeground, isResponsive, isAvailableForControl)
+        on discovered AppRecords.
+        """
+        self._ensure_initialized()
+        running = list_running_applications()
+
+        # Build app_id to instances map
+        app_instances: Dict[str, List[Dict[str, Any]]] = {}
+        for inst in running:
+            aid = inst.get("app_id", "")
+            if aid:
+                app_instances.setdefault(aid, []).append(inst)
+
+        with self._lock:
+            for aid, rec in self._apps.items():
+                insts = app_instances.get(aid, [])
+                if insts:
+                    rec.is_running = True
+                    rec.process_ids = list({i["pid"] for i in insts if i.get("pid")})
+                    rec.windows = insts
+                    rec.is_foreground = any(i.get("is_foreground", False) for i in insts)
+                    rec.is_responsive = any(i.get("is_responsive", True) for i in insts)
+                    rec.is_available_for_control = rec.is_running and rec.is_responsive
+                else:
+                    rec.is_running = False
+                    rec.process_ids = []
+                    rec.windows = []
+                    rec.is_foreground = False
+                    rec.is_responsive = True
+                    rec.is_available_for_control = rec.is_installed
+
+        return running
+
     def get_all_apps(self, force: bool = False) -> Dict[str, AppRecord]:
         return self.get_all(force=force)
 
@@ -287,17 +830,15 @@ class ApplicationRegistry:
         return None
 
     def refresh(self, force: bool = True) -> Dict[str, AppRecord]:
-        return self.get_all(force=True)
+        res = self.get_all(force=True)
+        try:
+            self.updateRuntimeState()
+        except Exception:
+            pass
+        return res
 
     def invalidate_cache(self) -> Dict[str, AppRecord]:
-        with self._lock:
-            self._cache_time = 0.0
-            if CACHE_FILE.exists():
-                try:
-                    CACHE_FILE.unlink()
-                except Exception:
-                    pass
-        return self.refresh(force=True)
+        return self.invalidate()
 
     def prune_stale(self):
         with self._lock:
@@ -313,6 +854,12 @@ class ApplicationRegistry:
             if stale_ids:
                 self._save_disk_cache()
                 logger.info(f"[APP_REGISTRY] Pruned {len(stale_ids)} stale app records")
+
+    get_installed = getInstalled
+    get_running = getRunning
+    get_process = getProcess
+    get_windows = getWindows
+    get_capabilities = getCapabilities
 
     # ─────────────────────────────────────────────────────────────
     # MULTI-SOURCE DYNAMIC SCANNERS
@@ -796,12 +1343,14 @@ def list_installed_applications(force: bool = False) -> List[Dict[str, Any]]:
 def list_running_applications() -> List[Dict[str, Any]]:
     """
     Bidirectionally inspects running processes and visible windows on Windows,
-    linking HWNDs and PIDs directly to canonical AppRecords.
+    linking HWNDs and PIDs directly to canonical AppRecords, with strict ownership,
+    responsiveness (IsHungAppWindow), and foreground state tracking.
     """
-    from modules.automation import get_automation_engine
+    from modules.automation import get_automation_engine, ProcessManager
     auto = get_automation_engine()
     windows = auto.windows.get_running_windows_with_pids()
     registry = get_app_registry()
+    pm = ProcessManager()
 
     running_apps: List[Dict[str, Any]] = []
     seen_hwnds = set()
@@ -848,6 +1397,16 @@ def list_running_applications() -> List[Dict[str, Any]]:
         app_id = matched_rec.app_id if matched_rec else (proc_name.replace(".exe", "") if proc_name else "unknown")
         d_name = matched_rec.display_name if matched_rec else title
 
+        is_fg = bool(w.get("is_foreground", False))
+        is_resp = bool(w.get("is_responsive", True))
+        is_owned = bool(pid and pid in pm._owned_processes)
+
+        # Health categorization
+        if not is_resp:
+            health = "unresponsive"
+        else:
+            health = "running"
+
         running_apps.append({
             "app_id": app_id,
             "display_name": d_name,
@@ -858,6 +1417,11 @@ def list_running_applications() -> List[Dict[str, Any]]:
             "executable_path": exe_path or (matched_rec.executable_path if matched_rec else ""),
             "is_visible": w.get("visible", True),
             "is_minimized": w.get("minimized", False),
+            "is_foreground": is_fg,
+            "is_responsive": is_resp,
+            "is_owned_by_nova": is_owned,
+            "health": health,
+            "available_for_control": is_resp and bool(w.get("visible", True)),
             "capabilities": matched_rec.capabilities if matched_rec else ["focus", "close"],
         })
 
@@ -933,25 +1497,28 @@ def _similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, a.lower(), b.lower()).ratio()
 
 
-def resolve_application_intent(query: str) -> Tuple[Optional[AppRecord], float, str]:
+def resolve_application_intent(query: str, context: Optional[Dict[str, Any]] = None) -> ResolutionResult:
     """
     Multi-tier intelligent resolver with role abstraction, Hinglish parsing,
-    running-app bias, and confidence scoring.
-    Returns: (AppRecord, confidence, resolution_type)
+    context disambiguation, running-app bias, confidence scoring, and ambiguity detection.
+    Returns: ResolutionResult (tuple of: record, confidence, resolution_type, with .is_ambiguous and .candidates)
     """
     apps = get_app_registry()
     if not apps:
-        return None, 0.0, "EMPTY_REGISTRY"
+        return ResolutionResult(None, 0.0, "EMPTY_REGISTRY", is_ambiguous=False, candidates=[])
 
     q = _clean_query(query)
     if not q:
-        return None, 0.0, "EMPTY_QUERY"
+        return ResolutionResult(None, 0.0, "EMPTY_QUERY", is_ambiguous=False, candidates=[])
+
+    ctx = context or {}
 
     # ── Role / Category mappings ──────────────────────────────────
     ROLE_MAPPINGS = {
         "editor": ["vscode", "notepad"],
         "code editor": ["vscode", "notepad"],
         "ide": ["vscode"],
+        "code": ["vscode"],
         "browser": ["chrome", "edge"],
         "web browser": ["chrome", "edge"],
         "internet": ["chrome", "edge"],
@@ -959,21 +1526,61 @@ def resolve_application_intent(query: str) -> Tuple[Optional[AppRecord], float, 
         "console": ["windows_terminal", "powershell", "cmd"],
         "shell": ["windows_terminal", "powershell", "cmd"],
         "calculator": ["calculator"],
+        "calc": ["calculator"],
         "hisaab": ["calculator"],
         "file manager": ["explorer"],
         "files": ["explorer"],
     }
     if q in ROLE_MAPPINGS:
-        for pref_id in ROLE_MAPPINGS[q]:
-            if pref_id in apps and apps[pref_id].is_valid:
-                return apps[pref_id], 0.95, f"ROLE_MATCH:{q}"
+        candidate_ids = ROLE_MAPPINGS[q]
+        valid_candidates = [apps[cid] for cid in candidate_ids if cid in apps and apps[cid].is_valid]
 
-    # ── Tier 1: Exact App ID or Alias match (confidence 1.0) ──────
+        # 1. Context disambiguation
+        if ctx:
+            c_app = str(ctx.get("current_application") or ctx.get("last_app") or "").lower()
+            for cand in valid_candidates:
+                if cand.app_id == c_app or c_app in cand.normalized_name:
+                    return ResolutionResult(cand, 0.98, f"ROLE_CONTEXT:{q}", is_ambiguous=False, candidates=valid_candidates)
+
+        # 2. Running instance preference
+        running = list_running_applications()
+        is_generic_role = len(valid_candidates) > 1 and q in ("editor", "browser", "code", "terminal")
+        for cand in valid_candidates:
+            for r in running:
+                if r.get("app_id") == cand.app_id:
+                    conf = 0.80 if is_generic_role else 0.95
+                    return ResolutionResult(cand, conf, f"ROLE_RUNNING_PRIORITY:{q}", is_ambiguous=is_generic_role, candidates=valid_candidates)
+
+        if valid_candidates:
+            is_ambig = len(valid_candidates) > 1
+            conf = 0.75 if is_ambig else 0.90
+            return ResolutionResult(valid_candidates[0], conf, f"ROLE_MATCH:{q}", is_ambiguous=is_ambig, candidates=valid_candidates)
+
+    # ── Tier 1: Exact App ID or Alias match ────────────────────────
+    exact_candidates: List[AppRecord] = []
     for record in apps.values():
         if q == record.app_id or q == record.normalized_name:
-            return record, 1.0, "EXACT_ID"
-        if q in [a.lower() for a in record.aliases]:
-            return record, 1.0, "EXACT_ALIAS"
+            exact_candidates.append(record)
+        elif q in [a.lower() for a in record.aliases]:
+            exact_candidates.append(record)
+
+    if len(exact_candidates) == 1:
+        return ResolutionResult(exact_candidates[0], 1.0, "EXACT_MATCH", is_ambiguous=False, candidates=exact_candidates)
+    elif len(exact_candidates) > 1:
+        # Disambiguate using task context
+        if ctx:
+            c_app = str(ctx.get("current_application") or ctx.get("last_app") or "").lower()
+            for cand in exact_candidates:
+                if cand.app_id == c_app:
+                    return ResolutionResult(cand, 1.0, "EXACT_CONTEXT", is_ambiguous=False, candidates=exact_candidates)
+        running = list_running_applications()
+        is_generic_query = q in ("browser", "editor", "code", "terminal")
+        for cand in exact_candidates:
+            for r in running:
+                if r.get("app_id") == cand.app_id:
+                    conf = 0.80 if is_generic_query else 0.98
+                    return ResolutionResult(cand, conf, "EXACT_RUNNING", is_ambiguous=is_generic_query, candidates=exact_candidates)
+        return ResolutionResult(exact_candidates[0], 0.80 if is_generic_query else 0.95, "EXACT_AMBIGUOUS", is_ambiguous=True, candidates=exact_candidates)
 
     # ── Tier 2: Priority to Already Running Apps ──────────────────
     running = list_running_applications()
@@ -982,22 +1589,23 @@ def resolve_application_intent(query: str) -> Tuple[Optional[AppRecord], float, 
         if aid in apps:
             rec = apps[aid]
             if q in [a.lower() for a in rec.aliases] or q in rec.normalized_name:
-                return rec, 0.92, "RUNNING_APP_PRIORITY"
+                return ResolutionResult(rec, 0.92, "RUNNING_APP_PRIORITY", is_ambiguous=False, candidates=[rec])
 
     # ── Tier 3: Prefix Match ──────────────────────────────────────
-    prefix_candidates = []
+    prefix_candidates: List[AppRecord] = []
     for record in apps.values():
         if record.normalized_name.startswith(q) or any(a.lower().startswith(q) for a in record.aliases):
             prefix_candidates.append(record)
     if len(prefix_candidates) == 1:
-        return prefix_candidates[0], 0.88, "PREFIX_MATCH"
-    if len(prefix_candidates) > 1:
+        return ResolutionResult(prefix_candidates[0], 0.88, "PREFIX_MATCH", is_ambiguous=False, candidates=prefix_candidates)
+    elif len(prefix_candidates) > 1:
         best = min(prefix_candidates, key=lambda r: len(r.normalized_name))
-        return best, 0.85, "PREFIX_BEST"
+        is_ambig = len(prefix_candidates) > 1 and len(prefix_candidates[0].normalized_name) == len(prefix_candidates[1].normalized_name)
+        return ResolutionResult(best, 0.85, "PREFIX_BEST", is_ambiguous=is_ambig, candidates=prefix_candidates[:3])
 
     # ── Tier 4: Token Overlap ─────────────────────────────────────
     words = [w for w in q.split() if len(w) > 1]
-    scored = []
+    scored: List[Tuple[float, AppRecord]] = []
     for record in apps.values():
         all_terms = [record.normalized_name] + [a.lower() for a in record.aliases]
         matches = sum(1 for w in words if any(w in t for t in all_terms))
@@ -1007,28 +1615,91 @@ def resolve_application_intent(query: str) -> Tuple[Optional[AppRecord], float, 
                 scored.append((score, record))
     if scored:
         scored.sort(key=lambda x: x[0], reverse=True)
-        return scored[0][1], round(scored[0][0] * 0.8, 2), "TOKEN_OVERLAP"
+        top_rec = scored[0][1]
+        top_score = round(scored[0][0] * 0.8, 2)
+        is_ambig = len(scored) > 1 and abs(scored[0][0] - scored[1][0]) < 0.15
+        return ResolutionResult(top_rec, top_score, "TOKEN_OVERLAP", is_ambiguous=is_ambig, candidates=[s[1] for s in scored[:3]])
 
     # ── Tier 5: Fuzzy Ratio Fallback ──────────────────────────────
-    fuzzy = []
+    fuzzy: List[Tuple[float, AppRecord]] = []
     for record in apps.values():
         scores = [_similarity(q, record.normalized_name)] + [_similarity(q, a) for a in record.aliases]
         top = max(scores)
-        if top >= 0.55:
+        if top >= 0.50:
             fuzzy.append((top, record))
     if fuzzy:
         fuzzy.sort(key=lambda x: x[0], reverse=True)
-        return fuzzy[0][1], round(fuzzy[0][0] * 0.75, 2), "FUZZY_MATCH"
+        top_rec = fuzzy[0][1]
+        top_score = round(fuzzy[0][0] * 0.75, 2)
+        is_ambig = len(fuzzy) > 1 and abs(fuzzy[0][0] - fuzzy[1][0]) < 0.12
+        return ResolutionResult(top_rec, top_score, "FUZZY_MATCH", is_ambiguous=is_ambig, candidates=[s[1] for s in fuzzy[:3]])
 
-    return None, 0.0, "NOT_FOUND"
+    return ResolutionResult(None, 0.0, "NOT_FOUND", is_ambiguous=False, candidates=[])
 
 
 def find_best_app_match(query: str, threshold: float = 0.50) -> Optional[Tuple[str, str, AppRecord]]:
     """Backwards-compatible API returning (display_name, executable_path, AppRecord)."""
-    record, conf, _ = resolve_application_intent(query)
-    if record and conf >= threshold:
-        return record.display_name, record.executable_path, record
+    res = resolve_application_intent(query)
+    if res.record and res.confidence >= threshold:
+        return res.record.display_name, res.record.executable_path, res.record
     return None
+
+
+def select_target_instance(instances: List[Dict[str, Any]], context: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Selects the most appropriate window/process instance among multiple running instances
+    using task context: workspace path, current file, current URL, foreground state, and responsiveness.
+    """
+    if not instances:
+        return None
+    if len(instances) == 1:
+        return instances[0]
+
+    ctx = context or {}
+    curr_ws = str(ctx.get("current_workspace") or ctx.get("workspace") or "").lower()
+    curr_file = str(ctx.get("current_file") or ctx.get("file") or "").lower()
+    curr_url = str(ctx.get("current_url") or ctx.get("url") or "").lower()
+
+    file_basename = os.path.basename(curr_file).lower() if curr_file else ""
+
+    scored: List[Tuple[int, Dict[str, Any]]] = []
+
+    for inst in instances:
+        score = 0
+        title = (inst.get("window_title") or inst.get("title") or "").lower()
+
+        # Workspace match (e.g. VS Code workspace folder in title)
+        if curr_ws and (os.path.basename(curr_ws).lower() in title or curr_ws in title):
+            score += 100
+
+        # File match (e.g. file.py in window title)
+        if file_basename and file_basename in title:
+            score += 90
+
+        # URL / Domain match (e.g. youtube.com or github.com in browser title)
+        if curr_url:
+            domain = curr_url.replace("https://", "").replace("http://", "").split("/")[0]
+            if domain and domain in title:
+                score += 80
+
+        # Foreground window bonus
+        if inst.get("is_foreground"):
+            score += 40
+
+        # Responsive window bonus
+        if inst.get("is_responsive", True):
+            score += 20
+        else:
+            score -= 50
+
+        # Visible window bonus
+        if inst.get("is_visible", True):
+            score += 10
+
+        scored.append((score, inst))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored[0][1]
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1040,47 +1711,81 @@ def smart_open_app(
     wait_for_verification: bool = True,
     args: Optional[List[str]] = None,
     cwd: Optional[str] = None,
+    new_instance: bool = False,
+    context: Optional[Dict[str, Any]] = None,
 ) -> StandardActionContract:
     """
     Authoritative single-point app launcher with verified lifecycle:
     REQUESTED → VALIDATED → EXECUTING → OBSERVED → VERIFYING → SUCCESS / FAILED.
 
-    Ensures ZERO fake successes: If an app cannot be verified, it cleanly fails with
-    ErrorCode.APP_NOT_FOUND or ErrorCode.LAUNCH_FAILED.
+    Step 3 Enhancements:
+      • Explicit new window detection ("another window", "new window", "naya window", new_instance=True)
+      • Smart multi-instance targeting via context (workspace, active file, URL)
+      • Self-healing stale path invalidation & targeted rediscovery
+      • Process ownership registration in ProcessManager (zero blind killing)
+      • ZERO fake success: Real process or window verification
     """
     contract = StandardActionContract(action_type="LAUNCH_APP", target=query)
     contract.set_lifecycle(ActionLifecycle.VALIDATED)
 
-    q = query.strip()
-    if not q:
+    raw_q = query.strip()
+    if not raw_q:
         contract.mark_failure(ErrorCode.APP_NOT_FOUND, "Target application query cannot be empty.")
         return contract
 
+    # Detect explicit request for a new instance / window
+    is_explicit_new = new_instance or bool(
+        re.search(r"\b(another|second|ek\s+aur|naya)\b|\bnew\b.*?\b(window|instance|khidki)\b", raw_q, re.IGNORECASE)
+    )
+    clean_q = re.sub(
+        r"\b(another|second|ek\s+aur|naya)\b|\b(new\s+window|new\s+instance)\b", "", raw_q, flags=re.IGNORECASE
+    )
+    clean_q = re.sub(r"\b(window|instance|khidki)\b", "", clean_q, flags=re.IGNORECASE).strip()
+    if not clean_q:
+        clean_q = raw_q
+
     # 1. Resolve application from Application Intelligence
-    record, confidence, resolution_method = resolve_application_intent(q)
+    res_record = resolve_application_intent(clean_q, context=context)
+    record = res_record.record
+
     if not record:
         # Check if direct executable in PATH
-        w_path = shutil.which(q)
+        w_path = shutil.which(clean_q)
         if w_path:
-            record = AppRecord(q, q.title(), w_path, source="system_path")
+            record = AppRecord(clean_q, clean_q.title(), w_path, source="system_path")
         else:
             contract.mark_failure(
                 ErrorCode.APP_NOT_FOUND,
-                f"Application '{q}' not found. Discovered applications did not match query.",
+                f"Application '{clean_q}' not found. Discovered applications did not match query.",
             )
             return contract
 
-    # 2. Check if already running (Single-Instance Protection)
-    # If app is already running with an active window and no specific files/args are requested, bring it to front!
-    if not args:
+    # Stale cache recovery: If path moved or uninstalled, invalidate and rediscover
+    if record.executable_path and not record.executable_path.startswith("ms-"):
+        if not os.path.exists(record.executable_path) and not shutil.which(record.executable_path):
+            logger.info(f"[APP_INTELLIGENCE] Stale executable path '{record.executable_path}' for '{record.display_name}'. Invalidating cache and rediscovering...")
+            _global_registry.invalidate(record.app_id)
+            _global_registry.discover()
+            res_record = resolve_application_intent(clean_q, context=context)
+            record = res_record.record
+            if not record or (record.executable_path and not os.path.exists(record.executable_path) and not shutil.which(record.executable_path)):
+                contract.mark_failure(
+                    ErrorCode.APP_NOT_FOUND,
+                    f"Application '{clean_q}' executable path is invalid or missing on disk.",
+                )
+                return contract
+
+    # 2. Check if already running (Single-Instance Protection vs Explicit New Instance)
+    if not is_explicit_new and not args:
         running_instances = get_running_instances(record.app_id)
-        if running_instances and (running_instances[0].get("hwnd") or running_instances[0].get("window_title")):
-            inst = running_instances[0]
-            logger.info(f"[APP_INTELLIGENCE] '{record.display_name}' already running (PID: {inst.get('pid')}) -> focusing existing window")
+        if running_instances:
+            inst = select_target_instance(running_instances, context=context) or running_instances[0]
+            win_title = str(inst.get("window_title") or record.display_name)
+            logger.info(f"[APP_INTELLIGENCE] '{record.display_name}' already running (PID: {inst.get('pid')}) -> focusing existing window '{win_title}'")
             contract.set_lifecycle(ActionLifecycle.EXECUTING)
             from modules.automation import get_automation_engine
             auto = get_automation_engine()
-            focus_res = auto.windows.focus_window(inst.get("window_title", record.display_name))
+            auto.windows.focus_window(win_title)
             
             contract.set_lifecycle(ActionLifecycle.SUCCESS)
             contract.mark_success(
@@ -1090,8 +1795,9 @@ def smart_open_app(
                     "path": record.executable_path,
                     "pid": inst.get("pid"),
                     "hwnd": inst.get("hwnd"),
-                    "window_title": inst.get("window_title"),
+                    "window_title": win_title,
                     "already_running": True,
+                    "action_taken": "focused_existing",
                     "message": f"Activated existing window for {record.display_name}.",
                 },
                 verification=VerificationResult(
@@ -1180,6 +1886,14 @@ def smart_open_app(
             )
             return contract
 
+        # Track Nova Process Ownership
+        if proc_pid:
+            try:
+                from modules.automation import ProcessManager
+                ProcessManager().register(proc_pid, record.display_name, command=path)
+            except Exception as pe:
+                logger.debug(f"[PROCESS_MGR] Ownership registration error: {pe}")
+
     except PermissionError as pe:
         contract.mark_failure(
             ErrorCode.PERMISSION_DENIED,
@@ -1215,16 +1929,24 @@ def smart_open_app(
         try:
             from modules.automation import get_automation_engine
             auto = get_automation_engine()
-            auto.windows.focus_window(record.display_name)
+            target_win_name = str(v_res.observed_state.get("window_title") or record.display_name)
+            auto.windows.focus_window(target_win_name)
         except Exception:
             pass
+
+        # Update record runtime state
+        verified_pid = v_res.observed_state.get("pid") or proc_pid
+        if verified_pid and verified_pid not in record.process_ids:
+            record.process_ids.append(verified_pid)
+        record.is_running = True
+        record.is_foreground = True
 
         contract.mark_success(
             output={
                 "app": record.display_name,
                 "app_id": record.app_id,
                 "path": path,
-                "pid": v_res.observed_state.get("pid") or proc_pid,
+                "pid": verified_pid,
                 "hwnd": v_res.observed_state.get("hwnd"),
                 "window_title": v_res.observed_state.get("window_title"),
                 "capabilities": record.capabilities,

@@ -34,6 +34,26 @@ export const HINGLISH_TECH_PROMPT =
 
 // ── 1. Authoritative State Enum ─────────────────────────────────────
 export const LIVE_STATE = {
+  // Authoritative Canonical Names (Phase 2 Step 7 Spec):
+  IDLE:                     'LIVE_OFF',
+  INITIALIZING:             'LIVE_STARTING',
+  LISTENING:                'LIVE_LISTENING',
+  VOICE_DETECTED:           'LIVE_USER_SPEAKING',
+  RECORDING:                'LIVE_USER_SPEAKING',
+  WAITING_FOR_SILENCE:      'LIVE_WAITING_FOR_SILENCE',
+  FINALIZING:               'LIVE_PROCESSING',
+  TRANSCRIBING:             'LIVE_PROCESSING',
+  UNDERSTANDING:            'LIVE_PROCESSING',
+  EXECUTING:                'LIVE_PROCESSING',
+  GENERATING:               'LIVE_PROCESSING',
+  SPEAKING:                 'LIVE_NOVA_SPEAKING',
+  AUDIO_SETTLING:           'LIVE_AUDIO_SETTLING',
+  INTERRUPTED:              'LIVE_INTERRUPTED',
+  RESUMING:                 'LIVE_STARTING',
+  STOPPING:                 'LIVE_STOPPING',
+  ERROR:                    'LIVE_ERROR',
+
+  // Legacy / Existing Keys (100% Backward Compatible):
   LIVE_OFF:                 'LIVE_OFF',
   LIVE_STARTING:            'LIVE_STARTING',
   LIVE_LISTENING:           'LIVE_LISTENING',
@@ -251,6 +271,66 @@ class DesktopVoiceController {
     return this._state;
   }
 
+  get voiceSessionId() {
+    return this._currentSessionId;
+  }
+
+  get voiceSessionState() {
+    return this.getAuthoritativeState();
+  }
+
+  getAuthoritativeState() {
+    switch (this._state) {
+      case 'LIVE_OFF':
+      case 'IDLE':
+        return 'IDLE';
+      case 'LIVE_STARTING':
+      case 'INITIALIZING':
+        return 'INITIALIZING';
+      case 'LIVE_LISTENING':
+      case 'LISTENING':
+        return 'LISTENING';
+      case 'VOICE_DETECTED':
+        return 'VOICE_DETECTED';
+      case 'LIVE_USER_SPEAKING':
+      case 'RECORDING':
+        return 'RECORDING';
+      case 'LIVE_WAITING_FOR_SILENCE':
+      case 'WAITING_FOR_SILENCE':
+        return 'WAITING_FOR_SILENCE';
+      case 'FINALIZING':
+        return 'FINALIZING';
+      case 'LIVE_PROCESSING':
+      case 'TRANSCRIBING':
+        return 'TRANSCRIBING';
+      case 'UNDERSTANDING':
+        return 'UNDERSTANDING';
+      case 'EXECUTING':
+        return 'EXECUTING';
+      case 'GENERATING':
+        return 'GENERATING';
+      case 'LIVE_NOVA_SPEAKING':
+      case 'SPEAKING':
+        return 'SPEAKING';
+      case 'LIVE_AUDIO_SETTLING':
+      case 'AUDIO_SETTLING':
+        return 'AUDIO_SETTLING';
+      case 'LIVE_INTERRUPTED':
+      case 'INTERRUPTED':
+        return 'INTERRUPTED';
+      case 'RESUMING':
+        return 'RESUMING';
+      case 'LIVE_STOPPING':
+      case 'STOPPING':
+        return 'STOPPING';
+      case 'LIVE_ERROR':
+      case 'ERROR':
+        return 'ERROR';
+      default:
+        return this._state;
+    }
+  }
+
   isLiveMode() {
     return this._state !== LIVE_STATE.LIVE_OFF && this._state !== LIVE_STATE.LIVE_STOPPING;
   }
@@ -262,6 +342,24 @@ class DesktopVoiceController {
   isRecording() {
     return this._state === LIVE_STATE.LIVE_USER_SPEAKING ||
            this._state === LIVE_STATE.LIVE_WAITING_FOR_SILENCE;
+  }
+
+  getPerformanceMetrics() {
+    return {
+      lastTurn: this._lastMetrics || {
+        speechDurationMs: 0,
+        silenceWaitMs: 0,
+        sttDurationMs: 0,
+        totalVoiceTurnLatencyMs: 0,
+        segmentId: null,
+        timestamp: null,
+      },
+      activeSessionId: this._currentSessionId,
+      state: this._state,
+      authoritativeState: this.getAuthoritativeState(),
+      isLive: this.isLiveMode(),
+      preRollBlocks: this._preRollBuffers?.length || 0,
+    };
   }
 
   // ── Hardware Verification ─────────────────────────────────────────
@@ -795,11 +893,13 @@ class DesktopVoiceController {
     this._listeners.onInterim?.('🧠 Transcribing...');
 
     let rawTranscript = '';
+    const sttStartTime = Date.now();
     try {
       rawTranscript = await this._transcribeAudio(audioBlob, currentSession);
     } catch (err) {
       console.error('[VOICE_ERROR] Transcription error:', err);
     }
+    const sttEndTime = Date.now();
 
     // Ignore stale responses from earlier sessions or segments (Requirement 14 & 56)
     if (this._currentSessionId !== currentSession || this._currentSegmentId !== activeSegmentId || !this.isLiveMode()) {
@@ -839,7 +939,19 @@ class DesktopVoiceController {
       this._lastProcessedCommand = cleanCommand;
       this._lastProcessedTime = now;
 
-      console.log(`[VOICE_DISPATCH] "${cleanCommand}" (segment=${activeSegmentId})`);
+      // Telemetry: Record stage latency without exposing user speech content
+      const totalTurnLatency = Date.now() - this._utteranceStartTime;
+      const silenceWait = this._silenceStartTime > 0 ? (now - this._silenceStartTime) : this.config.silenceTimeoutMs;
+      this._lastMetrics = {
+        speechDurationMs: duration,
+        silenceWaitMs: silenceWait,
+        sttDurationMs: sttEndTime - sttStartTime,
+        totalVoiceTurnLatencyMs: totalTurnLatency,
+        segmentId: activeSegmentId,
+        timestamp: now,
+      };
+
+      console.log(`[VOICE_DISPATCH] "${cleanCommand}" (segment=${activeSegmentId}, stt=${sttEndTime - sttStartTime}ms, total=${totalTurnLatency}ms)`);
       this._listeners.onInterim?.(`🗣️ "${cleanCommand}"`);
 
       try {
@@ -994,6 +1106,19 @@ class DesktopVoiceController {
     text = text.replace(/\b(calcy|calculater)\b/gi, 'calculator');
     text = text.replace(/\b(google|goggle|googal)\b/gi, 'Google');
 
+    // Spoken filename patterns
+    text = text.replace(/\bagent\s*(dot|\.)\s*p\s*y\b/gi, 'agent.py');
+    text = text.replace(/\bagent\s*(dot|\.)\s*py\b/gi, 'agent.py');
+    text = text.replace(/\bagent\s+py\b/gi, 'agent.py');
+    text = text.replace(/\bpackage\s*(dot|\.)\s*j\s*s\s*o\s*n\b/gi, 'package.json');
+    text = text.replace(/\bpackage\s*(dot|\.)\s*json\b/gi, 'package.json');
+    text = text.replace(/\bpackage\s+json\b/gi, 'package.json');
+    text = text.replace(/\bserver\s*(dot|\.)\s*j\s*s\b/gi, 'server.js');
+    text = text.replace(/\bserver\s*(dot|\.)\s*js\b/gi, 'server.js');
+    text = text.replace(/\bserver\s+js\b/gi, 'server.js');
+    text = text.replace(/\bmain\s*(dot|\.)\s*py\b/gi, 'main.py');
+    text = text.replace(/\btest\s*(dot|\.)\s*py\b/gi, 'test.py');
+
     // Standardize known technical vocabulary
     const technicalKeywords = [
       { regex: /\bvs\s*code\b/gi, rep: 'VS Code' },
@@ -1038,6 +1163,8 @@ class DesktopVoiceController {
       { regex: /इसको/g, rep: 'isko' },
       { regex: /पर/g, rep: 'par' },
       { regex: /एक/g, rep: 'ek' },
+      { regex: /रन/g, rep: 'run' },
+      { regex: /फाइल/g, rep: 'file' },
     ];
     for (const { regex, rep } of devanagariActionMap) {
       text = text.replace(regex, rep);
@@ -1253,6 +1380,10 @@ export function notifyOutputRms(rms) {
 
 export function registerNovaUtterance(text) {
   voiceController.registerNovaUtterance(text);
+}
+
+export function getVoicePerformanceMetrics() {
+  return voiceController.getPerformanceMetrics ? voiceController.getPerformanceMetrics() : {};
 }
 
 export default voiceController;

@@ -362,10 +362,29 @@ function setExpression(vrm, name, weight) {
 
 // ══════════════════════════════════════════════════════════════════
 // ANIMATION LOOP
-// ══════════════════════════════════════════════════════════════════
+let _isRenderingActive = true;
+
+function _setVisibility(visible) {
+  _isRenderingActive = visible;
+  if (!visible) {
+    if (ENG.rafId) {
+      cancelAnimationFrame(ENG.rafId);
+      ENG.rafId = null;
+    }
+  } else {
+    if (!ENG.rafId && _engineReady && ENG.renderer && ENG.scene && ENG.camera) {
+      startLoop();
+    }
+  }
+}
 
 function startLoop() {
+  if (ENG.rafId) cancelAnimationFrame(ENG.rafId);
   function tick() {
+    if (!_isRenderingActive) {
+      ENG.rafId = null;
+      return;
+    }
     ENG.rafId = requestAnimationFrame(tick);
     if (document.hidden) return; // Pause rendering while window is hidden
 
@@ -785,6 +804,7 @@ const NovaCompanion = forwardRef(function NovaCompanion(
     zoomOut:          () => zoomCamera(1.15),
     resetCamera:      () => resetCamera(),
     setEmotion:       (key)       => _setEmotion(key),
+    setVisibility:    (visible)   => _setVisibility(visible),
     playBase64Audio:  (b64, emo)  => _playBase64Audio(b64, emo),
     stopAudio:        ()          => _stopAudio(),
     sendMessage:      (_msg)      => Promise.resolve(null),

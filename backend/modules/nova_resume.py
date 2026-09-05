@@ -119,49 +119,101 @@ class TaskStore:
 
     def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            conn = self._get_conn()
             try:
-                row = conn.execute("SELECT * FROM persistent_tasks WHERE task_id = ?", (task_id,)).fetchone()
-                if not row:
-                    return None
-                return {
-                    "task_id":      row["task_id"],
-                    "goal":         row["goal"],
-                    "status":       row["status"],
-                    "graph":        json.loads(row["graph_json"]),
-                    "created_at":   row["created_at"],
-                    "updated_at":   row["updated_at"],
-                    "completed_at": row["completed_at"],
-                }
-            finally:
-                conn.close()
+                conn = self._get_conn()
+                try:
+                    row = conn.execute("SELECT * FROM persistent_tasks WHERE task_id = ?", (task_id,)).fetchone()
+                    if not row:
+                        return None
+                    return {
+                        "task_id":      row["task_id"],
+                        "goal":         row["goal"],
+                        "status":       row["status"],
+                        "graph":        json.loads(row["graph_json"]),
+                        "created_at":   row["created_at"],
+                        "updated_at":   row["updated_at"],
+                        "completed_at": row["completed_at"],
+                    }
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.error(f"[MEMORY_PERSISTENCE_ERROR] Failed to query task {task_id} from SQLite: {e}")
+                return self._get_task_from_json(task_id)
+
+    def _get_task_from_json(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Fallback to read task from JSON backup if SQLite is corrupted or unavailable."""
+        try:
+            if self._json_path.exists():
+                with open(self._json_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    for t in data.get("tasks", []):
+                        if t.get("task_id") == task_id:
+                            return {
+                                "task_id": t["task_id"],
+                                "goal": t.get("goal", ""),
+                                "status": t.get("status", "INTERRUPTED"),
+                                "graph": t.get("graph", {"nodes": {}, "order": []}),
+                                "created_at": t.get("created_at", time.time()),
+                                "updated_at": t.get("updated_at", time.time()),
+                                "completed_at": t.get("completed_at"),
+                            }
+        except Exception as err:
+            logger.error(f"[MEMORY_PERSISTENCE_ERROR] JSON fallback read failed for {task_id}: {err}")
+        return None
 
     def get_active_tasks(self) -> List[Dict[str, Any]]:
         with self._lock:
-            conn = self._get_conn()
             try:
-                rows = conn.execute("SELECT * FROM persistent_tasks WHERE status = 'ACTIVE' ORDER BY updated_at DESC").fetchall()
-                return [{
-                    "task_id": r["task_id"], "goal": r["goal"], "status": r["status"],
-                    "graph": json.loads(r["graph_json"]), "updated_at": r["updated_at"]
-                } for r in rows]
-            finally:
-                conn.close()
+                conn = self._get_conn()
+                try:
+                    rows = conn.execute("SELECT * FROM persistent_tasks WHERE status = 'ACTIVE' ORDER BY updated_at DESC").fetchall()
+                    return [{
+                        "task_id": r["task_id"], "goal": r["goal"], "status": r["status"],
+                        "graph": json.loads(r["graph_json"]), "updated_at": r["updated_at"]
+                    } for r in rows]
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.error(f"[MEMORY_PERSISTENCE_ERROR] Failed to get active tasks from SQLite: {e}")
+                return self._get_tasks_from_json(status_filter=["ACTIVE"])
 
     def get_interrupted_tasks(self) -> List[Dict[str, Any]]:
         """Returns tasks that were left running or marked INTERRUPTED."""
         with self._lock:
-            conn = self._get_conn()
             try:
-                rows = conn.execute(
-                    "SELECT * FROM persistent_tasks WHERE status IN ('ACTIVE', 'INTERRUPTED', 'RUNNING') ORDER BY updated_at DESC"
-                ).fetchall()
-                return [{
-                    "task_id": r["task_id"], "goal": r["goal"], "status": r["status"],
-                    "graph": json.loads(r["graph_json"]), "updated_at": r["updated_at"]
-                } for r in rows]
-            finally:
-                conn.close()
+                conn = self._get_conn()
+                try:
+                    rows = conn.execute(
+                        "SELECT * FROM persistent_tasks WHERE status IN ('ACTIVE', 'INTERRUPTED', 'RUNNING') ORDER BY updated_at DESC"
+                    ).fetchall()
+                    return [{
+                        "task_id": r["task_id"], "goal": r["goal"], "status": r["status"],
+                        "graph": json.loads(r["graph_json"]), "updated_at": r["updated_at"]
+                    } for r in rows]
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.error(f"[MEMORY_PERSISTENCE_ERROR] Failed to get interrupted tasks from SQLite: {e}")
+                return self._get_tasks_from_json(status_filter=["ACTIVE", "INTERRUPTED", "RUNNING"])
+
+    def _get_tasks_from_json(self, status_filter: List[str]) -> List[Dict[str, Any]]:
+        try:
+            if self._json_path.exists():
+                with open(self._json_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    return [
+                        {
+                            "task_id": t["task_id"], "goal": t.get("goal", ""),
+                            "status": t.get("status", "INTERRUPTED"),
+                            "graph": t.get("graph", {"nodes": {}, "order": []}),
+                            "updated_at": t.get("updated_at", time.time())
+                        }
+                        for t in data.get("tasks", [])
+                        if t.get("status") in status_filter
+                    ]
+        except Exception as err:
+            logger.error(f"[MEMORY_PERSISTENCE_ERROR] Failed to read tasks from JSON backup: {err}")
+        return []
 
     def save_checkpoint(self, task_id: str, name: str, snapshot_dict: Dict[str, Any]) -> str:
         now = time.time()
@@ -460,6 +512,64 @@ class ResumeManager:
         if interrupted:
             logger.info(f"[RESUME] Found {len(interrupted)} interrupted tasks on startup")
         return interrupted
+
+
+    def classify_resume_safety(self, task_id: str) -> Dict[str, Any]:
+        """
+        Section 50 Startup Resume Policy:
+        Distinguishes SAFE TO RESUME tasks from tasks that REQUIRE USER confirmation.
+        Safe: file analysis, code test, read-only operations, queries.
+        Requires User: sending emails/messages, deletion, purchasing, mass filesystem mutations.
+        """
+        task_data = self.task_store.get_task(task_id)
+        if not task_data:
+            return {"task_id": task_id, "is_safe": False, "policy": "REQUIRES_USER", "reason": "Task data not found"}
+
+        goal = task_data.get("goal", "").lower()
+        graph = task_data.get("graph", {})
+        nodes = graph.get("nodes", {})
+
+        high_impact_keywords = ["delete", "remove", "wipe", "format", "erase", "send", "submit", "pay", "buy", "purchase", "transfer", "destroy"]
+
+        if any(hk in goal for hk in high_impact_keywords):
+            return {
+                "task_id": task_id,
+                "is_safe": False,
+                "policy": "REQUIRES_USER",
+                "reason": f"Goal contains high-impact operation: '{goal}'"
+            }
+
+        for nid, node in nodes.items():
+            tool = (node.get("tool") or "").lower()
+            desc = (node.get("description") or "").lower()
+            params = json.dumps(node.get("params") or node.get("arguments") or {}).lower()
+            status = node.get("status")
+
+            if status not in ("SUCCESS", "COMPLETED", "SKIPPED"):
+                if any(hk in tool or hk in desc or hk in params for hk in high_impact_keywords):
+                    return {
+                        "task_id": task_id,
+                        "is_safe": False,
+                        "policy": "REQUIRES_USER",
+                        "reason": f"Pending node '{nid}' involves high-impact action ({tool or desc})"
+                    }
+
+        return {
+            "task_id": task_id,
+            "is_safe": True,
+            "policy": "SAFE_TO_RESUME",
+            "reason": "Task contains only safe, idempotent or read-only operations"
+        }
+
+    # Canonical aliases
+    saveCheckpoint = save_checkpoint
+    loadTask = load_task
+    restoreContext = restore_context
+    validateCheckpoint = validate_checkpoint
+    determineResumePoint = determine_resume_point
+    findResumePoint = determine_resume_point
+    resumeTask = resume_task
+    abandonTask = abandon_task
 
 
 # ── Global Singleton Access ────────────────────────────────────────

@@ -2,627 +2,520 @@
   "version": "2.0",
   "tasks": [
     {
-      "task_id": "task_f08957b5",
-      "goal": "Pause Test",
+      "task_id": "graph_b",
+      "goal": "Graph B Independent",
+      "status": "SUCCESS",
+      "created_at": 1788594169.9963756,
+      "updated_at": 1788597219.2647886,
+      "completed_at": 1788597219.2647886,
+      "checkpoints": []
+    },
+    {
+      "task_id": "graph_a",
+      "goal": "Graph A Failure",
+      "status": "FAILED",
+      "created_at": 1788594169.220505,
+      "updated_at": 1788597219.195345,
+      "completed_at": 1788597219.195345,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t20_large",
+      "goal": "Large graph scalability",
+      "status": "SUCCESS",
+      "created_at": 1788594168.1238317,
+      "updated_at": 1788597218.5214622,
+      "completed_at": 1788597218.5214622,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t17_cancel",
+      "goal": "Cancel recovery test",
+      "status": "FAILED",
+      "created_at": 1788594167.7170565,
+      "updated_at": 1788597217.4337966,
+      "completed_at": 1788597217.4337966,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t16_cp",
+      "goal": "Checkpoint test",
       "status": "ACTIVE",
-      "created_at": 1788588110.564623,
-      "updated_at": 1788588110.564623,
+      "created_at": 1788594167.7023191,
+      "updated_at": 1788597217.1558096,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CP_VALID",
+          "created_at": 1788594167.6910837
+        },
+        {
+          "name": "CP_VALID",
+          "created_at": 1788594207.8381689
+        },
+        {
+          "name": "CP_VALID",
+          "created_at": 1788594225.7441158
+        },
+        {
+          "name": "CP_VALID",
+          "created_at": 1788595001.2128494
+        },
+        {
+          "name": "CP_VALID",
+          "created_at": 1788595942.3147812
+        },
+        {
+          "name": "CP_VALID",
+          "created_at": 1788597217.1469069
+        }
+      ]
+    },
+    {
+      "task_id": "t10_partial",
+      "goal": "Partial success test",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1788594166.932653,
+      "updated_at": 1788597217.1161776,
       "completed_at": null,
       "checkpoints": []
     },
     {
-      "task_id": "task_7422ee61",
+      "task_id": "t1_3d80b5",
+      "goal": "Normal execution test",
+      "status": "SUCCESS",
+      "created_at": 1788597216.2595835,
+      "updated_at": 1788597216.4339094,
+      "completed_at": 1788597216.4339094,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t1_91e1a8",
+      "goal": "Normal execution test",
+      "status": "SUCCESS",
+      "created_at": 1788595940.923694,
+      "updated_at": 1788595941.4857094,
+      "completed_at": 1788595941.4857094,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ecf9c9fb",
+      "goal": "Final Goal Verification",
+      "status": "SUCCESS",
+      "created_at": 1788595887.4207609,
+      "updated_at": 1788595887.545984,
+      "completed_at": 1788595887.545984,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_b213c0bd",
+      "goal": "25 Task Pipeline",
+      "status": "SUCCESS",
+      "created_at": 1788595886.8494053,
+      "updated_at": 1788595887.4000123,
+      "completed_at": 1788595887.4000123,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_41e6b5e4",
+      "goal": "Cancel Test",
+      "status": "ACTIVE",
+      "created_at": 1788595886.8396032,
+      "updated_at": 1788595886.8396032,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_0e8c321f",
+      "goal": "Pause Test",
+      "status": "SUCCESS",
+      "created_at": 1788595886.4700484,
+      "updated_at": 1788595886.8018024,
+      "completed_at": 1788595886.8018024,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_dd2db25b",
       "goal": "Cycle Test",
       "status": "ACTIVE",
-      "created_at": 1788588110.522623,
-      "updated_at": 1788588110.5572724,
-      "completed_at": 1788588110.530071,
+      "created_at": 1788595886.4157646,
+      "updated_at": 1788595886.4636776,
+      "completed_at": 1788595886.4352405,
       "checkpoints": [
         {
           "name": "checkpoint_paused",
-          "created_at": 1788588110.550511
+          "created_at": 1788595886.447818
         }
       ]
     },
     {
-      "task_id": "task_ee238fc7",
+      "task_id": "task_1c9f38a7",
       "goal": "Parallel Execution Test",
       "status": "SUCCESS",
-      "created_at": 1788588110.4948559,
-      "updated_at": 1788588110.501368,
-      "completed_at": 1788588110.501368,
+      "created_at": 1788595886.3931808,
+      "updated_at": 1788595886.400123,
+      "completed_at": 1788595886.400123,
       "checkpoints": []
     },
     {
-      "task_id": "task_b4e01fa5",
+      "task_id": "task_f5783281",
       "goal": "Interpolation Test",
       "status": "SUCCESS",
-      "created_at": 1788588109.9742556,
-      "updated_at": 1788588110.4739728,
-      "completed_at": 1788588110.4739728,
+      "created_at": 1788595885.8238115,
+      "updated_at": 1788595886.3724003,
+      "completed_at": 1788595886.3724003,
       "checkpoints": []
     },
     {
-      "task_id": "task_7e9e585c",
+      "task_id": "task_ea4db4c2",
+      "goal": "Final Goal Verification",
+      "status": "SUCCESS",
+      "created_at": 1788595100.864144,
+      "updated_at": 1788595100.9684467,
+      "completed_at": 1788595100.9684467,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ccb643de",
+      "goal": "25 Task Pipeline",
+      "status": "SUCCESS",
+      "created_at": 1788595100.2937016,
+      "updated_at": 1788595100.8433623,
+      "completed_at": 1788595100.8433623,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ead5cc1c",
+      "goal": "Cancel Test",
+      "status": "ACTIVE",
+      "created_at": 1788595100.2779684,
+      "updated_at": 1788595100.2779684,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_223c16ac",
+      "goal": "Pause Test",
+      "status": "SUCCESS",
+      "created_at": 1788595099.91905,
+      "updated_at": 1788595100.2432082,
+      "completed_at": 1788595100.2432082,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ffa66050",
+      "goal": "Cycle Test",
+      "status": "ACTIVE",
+      "created_at": 1788595099.8762681,
+      "updated_at": 1788595099.9122608,
+      "completed_at": 1788595099.887104,
+      "checkpoints": [
+        {
+          "name": "checkpoint_paused",
+          "created_at": 1788595099.899076
+        }
+      ]
+    },
+    {
+      "task_id": "task_d93648ca",
+      "goal": "Parallel Execution Test",
+      "status": "SUCCESS",
+      "created_at": 1788595099.8461335,
+      "updated_at": 1788595099.855482,
+      "completed_at": 1788595099.855482,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_f0032121",
       "goal": "Interpolation Test",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788587987.1353238,
-      "updated_at": 1788587988.1712673,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_963aac0e",
-      "goal": "Cancelable task sequence",
-      "status": "FAILED",
-      "created_at": 1788586801.0403185,
-      "updated_at": 1788586801.3796878,
-      "completed_at": 1788586801.3796878,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_e6116bfe",
-      "goal": "Execute 28-step stress pipeline",
       "status": "SUCCESS",
-      "created_at": 1788586799.6970851,
-      "updated_at": 1788586801.022615,
-      "completed_at": 1788586801.022615,
-      "checkpoints": [
-        {
-          "name": "checkpoint_step_7",
-          "created_at": 1788586800.0115392
-        },
-        {
-          "name": "checkpoint_step_14",
-          "created_at": 1788586800.3389633
-        },
-        {
-          "name": "checkpoint_step_21",
-          "created_at": 1788586800.667605
-        },
-        {
-          "name": "checkpoint_step_28",
-          "created_at": 1788586800.9765966
-        }
-      ]
-    },
-    {
-      "task_id": "task_0e7f25fd",
-      "goal": "Create project AutoDevTest, write main.py with print('Hello Nova'), and run it.",
-      "status": "SUCCESS",
-      "created_at": 1788586792.02099,
-      "updated_at": 1788586794.0678523,
-      "completed_at": 1788586794.0678523,
-      "checkpoints": [
-        {
-          "name": "checkpoint_folder_created",
-          "created_at": 1788586792.0346048
-        },
-        {
-          "name": "checkpoint_project_opened",
-          "created_at": 1788586793.5900116
-        },
-        {
-          "name": "checkpoint_file_written",
-          "created_at": 1788586793.6525095
-        },
-        {
-          "name": "checkpoint_code_run",
-          "created_at": 1788586793.803641
-        }
-      ]
-    },
-    {
-      "task_id": "task_56e63392",
-      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
-      "status": "SUCCESS",
-      "created_at": 1788586779.523814,
-      "updated_at": 1788586791.9998794,
-      "completed_at": 1788586791.9998794,
+      "created_at": 1788595099.2734492,
+      "updated_at": 1788595099.830281,
+      "completed_at": 1788595099.830281,
       "checkpoints": []
     },
     {
-      "task_id": "task_296ade56",
-      "goal": "Open PowerShell and run dir",
-      "status": "SUCCESS",
-      "created_at": 1788586774.6882312,
-      "updated_at": 1788586779.5080833,
-      "completed_at": 1788586779.5080833,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_8cfd17da",
-      "goal": "CMD kholo aur current directory list karo.",
-      "status": "SUCCESS",
-      "created_at": 1788586766.18667,
-      "updated_at": 1788586774.6674337,
-      "completed_at": 1788586774.6674337,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_d3fb99c3",
-      "goal": "Notepad kholo, \"Hello Nova\" type karo aur file Desktop par save karo.",
-      "status": "SUCCESS",
-      "created_at": 1788586759.5903263,
-      "updated_at": 1788586762.9319916,
-      "completed_at": 1788586762.9319916,
-      "checkpoints": [
-        {
-          "name": "checkpoint_notepad_file_saved",
-          "created_at": 1788586762.7661912
-        }
-      ]
-    },
-    {
-      "task_id": "task_8cbb04c4",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "SUCCESS",
-      "created_at": 1788586753.4145947,
-      "updated_at": 1788586759.5430763,
-      "completed_at": 1788586759.5430763,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_4981b7fc",
-      "goal": "Cancelable task sequence",
-      "status": "FAILED",
-      "created_at": 1788586427.7973518,
-      "updated_at": 1788586428.140397,
-      "completed_at": 1788586428.140397,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_20aca05a",
-      "goal": "Execute 28-step stress pipeline",
-      "status": "SUCCESS",
-      "created_at": 1788586426.4659033,
-      "updated_at": 1788586427.7836487,
-      "completed_at": 1788586427.7836487,
-      "checkpoints": [
-        {
-          "name": "checkpoint_step_7",
-          "created_at": 1788586426.783971
-        },
-        {
-          "name": "checkpoint_step_14",
-          "created_at": 1788586427.0987394
-        },
-        {
-          "name": "checkpoint_step_21",
-          "created_at": 1788586427.4110587
-        },
-        {
-          "name": "checkpoint_step_28",
-          "created_at": 1788586427.7411828
-        }
-      ]
-    },
-    {
-      "task_id": "task_d62224b3",
-      "goal": "Create project AutoDevTest, write main.py with print('Hello Nova'), and run it.",
-      "status": "SUCCESS",
-      "created_at": 1788586415.0934317,
-      "updated_at": 1788586419.214844,
-      "completed_at": 1788586419.214844,
-      "checkpoints": [
-        {
-          "name": "checkpoint_folder_created",
-          "created_at": 1788586415.1230233
-        },
-        {
-          "name": "checkpoint_project_opened",
-          "created_at": 1788586418.3717725
-        },
-        {
-          "name": "checkpoint_file_written",
-          "created_at": 1788586418.4462495
-        },
-        {
-          "name": "checkpoint_code_run",
-          "created_at": 1788586418.7333217
-        }
-      ]
-    },
-    {
-      "task_id": "task_15f5e586",
-      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
-      "status": "SUCCESS",
-      "created_at": 1788586402.8809092,
-      "updated_at": 1788586415.0693667,
-      "completed_at": 1788586415.0693667,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_d1e76f4b",
-      "goal": "Open PowerShell and run dir",
-      "status": "SUCCESS",
-      "created_at": 1788586398.1806877,
-      "updated_at": 1788586402.861674,
-      "completed_at": 1788586402.861674,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_64b5afcb",
-      "goal": "CMD kholo aur current directory list karo.",
-      "status": "SUCCESS",
-      "created_at": 1788586390.1092227,
-      "updated_at": 1788586398.160303,
-      "completed_at": 1788586398.160303,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_c864e897",
-      "goal": "Notepad kholo, \"Hello Nova\" type karo aur file Desktop par save karo.",
-      "status": "SUCCESS",
-      "created_at": 1788586376.9124224,
-      "updated_at": 1788586384.0549917,
-      "completed_at": 1788586384.0549917,
-      "checkpoints": [
-        {
-          "name": "checkpoint_notepad_file_saved",
-          "created_at": 1788586383.8939896
-        }
-      ]
-    },
-    {
-      "task_id": "task_3a07798c",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "SUCCESS",
-      "created_at": 1788586372.5796504,
-      "updated_at": 1788586376.8916917,
-      "completed_at": 1788586376.8916917,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_fda85949",
-      "goal": "Create project AutoDevTest, write main.py with print(Hello Nova), and run it.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788586191.0593183,
-      "updated_at": 1788586195.5761054,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_folder_created",
-          "created_at": 1788586191.4967432
-        },
-        {
-          "name": "checkpoint_project_opened",
-          "created_at": 1788586194.461726
-        },
-        {
-          "name": "checkpoint_file_written",
-          "created_at": 1788586194.560887
-        }
-      ]
-    },
-    {
-      "task_id": "task_168d8d8a",
-      "goal": "Cancelable task sequence",
-      "status": "FAILED",
-      "created_at": 1788585917.5279515,
-      "updated_at": 1788585917.8683338,
-      "completed_at": 1788585917.8683338,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_340bd862",
-      "goal": "Execute 28-step stress pipeline",
-      "status": "SUCCESS",
-      "created_at": 1788585916.1890993,
-      "updated_at": 1788585917.507172,
-      "completed_at": 1788585917.507172,
-      "checkpoints": [
-        {
-          "name": "checkpoint_step_7",
-          "created_at": 1788585916.509921
-        },
-        {
-          "name": "checkpoint_step_14",
-          "created_at": 1788585916.8146656
-        },
-        {
-          "name": "checkpoint_step_21",
-          "created_at": 1788585917.1406353
-        },
-        {
-          "name": "checkpoint_step_28",
-          "created_at": 1788585917.4694278
-        }
-      ]
-    },
-    {
-      "task_id": "task_20f7c170",
-      "goal": "Create project AutoDevTest, write main.py with print('Hello Nova'), and run it.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585910.59872,
-      "updated_at": 1788585914.844889,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_folder_created",
-          "created_at": 1788585910.6125696
-        },
-        {
-          "name": "checkpoint_project_opened",
-          "created_at": 1788585913.6998682
-        },
-        {
-          "name": "checkpoint_file_written",
-          "created_at": 1788585913.7735853
-        }
-      ]
-    },
-    {
-      "task_id": "task_566544f9",
-      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
-      "status": "SUCCESS",
-      "created_at": 1788585897.9980655,
-      "updated_at": 1788585910.570941,
-      "completed_at": 1788585910.570941,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_f724bf85",
-      "goal": "Open PowerShell and run dir",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585890.6066256,
-      "updated_at": 1788585897.9840288,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_3239a398",
-      "goal": "CMD kholo aur current directory list karo.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585879.7405095,
-      "updated_at": 1788585890.5901961,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_366e2602",
-      "goal": "Notepad kholo, \"Hello Nova\" type karo aur file Desktop par save karo.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585870.384644,
-      "updated_at": 1788585878.1012793,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_80effa93",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "SUCCESS",
-      "created_at": 1788585865.2424738,
-      "updated_at": 1788585870.3529053,
-      "completed_at": 1788585870.3529053,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_8eaad0dd",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "SUCCESS",
-      "created_at": 1788585679.0578272,
-      "updated_at": 1788585682.479638,
-      "completed_at": 1788585682.479638,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_04e601a1",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "ACTIVE",
-      "created_at": 1788585654.3659627,
-      "updated_at": 1788585654.3659627,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_fa55e968",
-      "goal": "Cancelable task sequence",
-      "status": "FAILED",
-      "created_at": 1788585623.390987,
-      "updated_at": 1788585623.7312355,
-      "completed_at": 1788585623.7312355,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_0dc721b8",
-      "goal": "Execute 28-step stress pipeline",
-      "status": "SUCCESS",
-      "created_at": 1788585622.0654554,
-      "updated_at": 1788585623.3737864,
-      "completed_at": 1788585623.3737864,
-      "checkpoints": [
-        {
-          "name": "checkpoint_step_7",
-          "created_at": 1788585622.3724
-        },
-        {
-          "name": "checkpoint_step_14",
-          "created_at": 1788585622.6901808
-        },
-        {
-          "name": "checkpoint_step_21",
-          "created_at": 1788585623.0167935
-        },
-        {
-          "name": "checkpoint_step_28",
-          "created_at": 1788585623.3471189
-        }
-      ]
-    },
-    {
-      "task_id": "task_c516fcaa",
-      "goal": "Create project AutoDevTest, write main.py with print('Hello Nova'), and run it.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585616.3803267,
-      "updated_at": 1788585620.7269373,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_folder_created",
-          "created_at": 1788585616.396385
-        },
-        {
-          "name": "checkpoint_project_opened",
-          "created_at": 1788585619.575419
-        },
-        {
-          "name": "checkpoint_file_written",
-          "created_at": 1788585619.64811
-        }
-      ]
-    },
-    {
-      "task_id": "task_79a05ddc",
-      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
-      "status": "SUCCESS",
-      "created_at": 1788585604.3578827,
-      "updated_at": 1788585616.3606431,
-      "completed_at": 1788585616.3606431,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_4c30684c",
-      "goal": "Open PowerShell and run dir",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585597.0418956,
-      "updated_at": 1788585604.3459735,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_84551006",
-      "goal": "CMD kholo aur current directory list karo.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585585.946169,
-      "updated_at": 1788585597.0261896,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_3eec6cc1",
-      "goal": "Notepad kholo, \"Hello Nova\" type karo aur file Desktop par save karo.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788585576.802226,
-      "updated_at": 1788585584.313177,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_ca85edc1",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "ACTIVE",
-      "created_at": 1788585571.398503,
-      "updated_at": 1788585571.398503,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_90bba5fb",
+      "task_id": "task_1cb23e21",
       "goal": "Execute 50 Subtasks Scalability Graph",
       "status": "SUCCESS",
-      "created_at": 1788537031.7388866,
-      "updated_at": 1788537033.8231227,
-      "completed_at": 1788537033.8231227,
+      "created_at": 1788595016.7819078,
+      "updated_at": 1788595018.8684933,
+      "completed_at": 1788595018.8684933,
       "checkpoints": []
     },
     {
-      "task_id": "task_7ddbfec4",
+      "task_id": "task_eb2c0d97",
       "goal": "Checkpoint validation test",
       "status": "ACTIVE",
-      "created_at": 1788537031.696117,
-      "updated_at": 1788537031.7177694,
+      "created_at": 1788595016.7432604,
+      "updated_at": 1788595016.760618,
       "completed_at": null,
       "checkpoints": [
         {
           "name": "CP_STAGE_1",
-          "created_at": 1788537031.685102
+          "created_at": 1788595016.7326007
         },
         {
           "name": "CP_INVALID",
-          "created_at": 1788537031.7081816
+          "created_at": 1788595016.7567296
         }
       ]
     },
     {
-      "task_id": "task_bbc9c7a3",
+      "task_id": "task_14d855d7",
       "goal": "Cancellation Test",
       "status": "FAILED",
-      "created_at": 1788537031.486815,
-      "updated_at": 1788537031.6588671,
-      "completed_at": 1788537031.6588671,
+      "created_at": 1788595016.5310464,
+      "updated_at": 1788595016.7052407,
+      "completed_at": 1788595016.7052407,
       "checkpoints": []
     },
     {
-      "task_id": "task_7a770949",
+      "task_id": "task_3cf6e6ba",
       "goal": "Create project, write file, and run nonexistent command",
       "status": "PARTIAL_SUCCESS",
-      "created_at": 1788537031.2930665,
-      "updated_at": 1788537031.4599628,
+      "created_at": 1788595016.364661,
+      "updated_at": 1788595016.5043805,
       "completed_at": null,
       "checkpoints": []
     },
     {
-      "task_id": "task_9d6672cd",
+      "task_id": "task_1ba71d83",
       "goal": "Nonexistent App Launch",
       "status": "FAILED",
-      "created_at": 1788537030.550365,
-      "updated_at": 1788537031.2710319,
-      "completed_at": 1788537031.2710319,
+      "created_at": 1788595015.6468832,
+      "updated_at": 1788595016.3368611,
+      "completed_at": 1788595016.3368611,
       "checkpoints": []
     },
     {
-      "task_id": "task_fc920941",
+      "task_id": "task_606184c4",
       "goal": "App Startup Delay Recovery",
       "status": "SUCCESS",
-      "created_at": 1788537030.1851635,
-      "updated_at": 1788537030.5064628,
-      "completed_at": 1788537030.5064628,
+      "created_at": 1788595015.2887747,
+      "updated_at": 1788595015.6076365,
+      "completed_at": 1788595015.6076365,
       "checkpoints": []
     },
     {
-      "task_id": "task_140fa3d8",
+      "task_id": "task_6b57a556",
       "goal": "Normal App Launch",
       "status": "SUCCESS",
-      "created_at": 1788537027.1558537,
-      "updated_at": 1788537030.158718,
-      "completed_at": 1788537030.158718,
+      "created_at": 1788595012.9033582,
+      "updated_at": 1788595015.2568796,
+      "completed_at": 1788595015.2568796,
       "checkpoints": []
     },
     {
-      "task_id": "task_dbbe7ae1",
-      "goal": "Execute 50 Subtasks Scalability Graph",
+      "task_id": "t1_4af203",
+      "goal": "Normal execution test",
       "status": "SUCCESS",
-      "created_at": 1788536263.715456,
-      "updated_at": 1788536265.8121672,
-      "completed_at": 1788536265.8121672,
+      "created_at": 1788594999.7774203,
+      "updated_at": 1788595000.4162269,
+      "completed_at": 1788595000.4162269,
       "checkpoints": []
     },
     {
-      "task_id": "task_0b082b63",
-      "goal": "Checkpoint validation test",
+      "task_id": "task_9484a09f",
+      "goal": "Final Goal Verification",
+      "status": "SUCCESS",
+      "created_at": 1788594269.9760005,
+      "updated_at": 1788594270.1008642,
+      "completed_at": 1788594270.1008642,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_49f4692f",
+      "goal": "25 Task Pipeline",
+      "status": "SUCCESS",
+      "created_at": 1788594269.3670874,
+      "updated_at": 1788594269.9480886,
+      "completed_at": 1788594269.9480886,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_f20453b5",
+      "goal": "Cancel Test",
       "status": "ACTIVE",
-      "created_at": 1788536263.6280391,
-      "updated_at": 1788536263.6662989,
+      "created_at": 1788594269.3510966,
+      "updated_at": 1788594269.3510966,
       "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_b5e9929e",
+      "goal": "Pause Test",
+      "status": "SUCCESS",
+      "created_at": 1788594269.0107253,
+      "updated_at": 1788594269.3334603,
+      "completed_at": 1788594269.3334603,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_3844ac95",
+      "goal": "Cycle Test",
+      "status": "ACTIVE",
+      "created_at": 1788594268.9691174,
+      "updated_at": 1788594269.0063913,
+      "completed_at": 1788594268.9691174,
       "checkpoints": [
         {
-          "name": "CP_STAGE_1",
-          "created_at": 1788536263.610755
-        },
-        {
-          "name": "CP_INVALID",
-          "created_at": 1788536263.6472602
+          "name": "checkpoint_paused",
+          "created_at": 1788594268.9849083
         }
       ]
     },
     {
-      "task_id": "task_9df8db50",
+      "task_id": "task_dc8c98a1",
+      "goal": "Parallel Execution Test",
+      "status": "SUCCESS",
+      "created_at": 1788594268.9343626,
+      "updated_at": 1788594268.95524,
+      "completed_at": 1788594268.95524,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ba94fbec",
+      "goal": "Interpolation Test",
+      "status": "SUCCESS",
+      "created_at": 1788594268.3801365,
+      "updated_at": 1788594268.9205158,
+      "completed_at": 1788594268.9205158,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_971e1527",
+      "goal": "Execute 50 Subtasks Scalability Graph",
+      "status": "SUCCESS",
+      "created_at": 1788594236.5182047,
+      "updated_at": 1788594238.604539,
+      "completed_at": 1788594238.604539,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_474abeba",
+      "goal": "Checkpoint validation test",
+      "status": "ACTIVE",
+      "created_at": 1788594236.4811466,
+      "updated_at": 1788594236.5037534,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CP_STAGE_1",
+          "created_at": 1788594236.4707353
+        },
+        {
+          "name": "CP_INVALID",
+          "created_at": 1788594236.4868922
+        }
+      ]
+    },
+    {
+      "task_id": "task_5b6fd742",
       "goal": "Cancellation Test",
       "status": "FAILED",
-      "created_at": 1788536263.4067008,
-      "updated_at": 1788536263.5842593,
-      "completed_at": 1788536263.5842593,
+      "created_at": 1788594236.2806108,
+      "updated_at": 1788594236.452442,
+      "completed_at": 1788594236.452442,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_028c20b1",
+      "goal": "Create project, write file, and run nonexistent command",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1788594236.1102035,
+      "updated_at": 1788594236.2576935,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_94a5391f",
+      "goal": "Nonexistent App Launch",
+      "status": "FAILED",
+      "created_at": 1788594235.4018714,
+      "updated_at": 1788594236.0835252,
+      "completed_at": 1788594236.0835252,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_641b7eac",
+      "goal": "App Startup Delay Recovery",
+      "status": "SUCCESS",
+      "created_at": 1788594235.037054,
+      "updated_at": 1788594235.3737657,
+      "completed_at": 1788594235.3737657,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_f86db6f6",
+      "goal": "Normal App Launch",
+      "status": "SUCCESS",
+      "created_at": 1788594231.306916,
+      "updated_at": 1788594235.0010037,
+      "completed_at": 1788594235.0010037,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t1_3c31ec",
+      "goal": "Normal execution test",
+      "status": "SUCCESS",
+      "created_at": 1788594224.424005,
+      "updated_at": 1788594224.954117,
+      "completed_at": 1788594224.954117,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t1_41071b",
+      "goal": "Normal execution test",
+      "status": "SUCCESS",
+      "created_at": 1788594206.5309443,
+      "updated_at": 1788594207.0680118,
+      "completed_at": 1788594207.0680118,
+      "checkpoints": []
+    },
+    {
+      "task_id": "t1_f1ee19",
+      "goal": "Normal execution test",
+      "status": "SUCCESS",
+      "created_at": 1788594166.1937704,
+      "updated_at": 1788594166.8722456,
+      "completed_at": 1788594166.8722456,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_24e4f0fc",
+      "goal": "Execute 50 Subtasks Scalability Graph",
+      "status": "SUCCESS",
+      "created_at": 1788594098.1359105,
+      "updated_at": 1788594100.2204642,
+      "completed_at": 1788594100.2204642,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_2aef3975",
+      "goal": "Checkpoint validation test",
+      "status": "ACTIVE",
+      "created_at": 1788594098.1040397,
+      "updated_at": 1788594098.1244683,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "CP_STAGE_1",
+          "created_at": 1788594098.0945017
+        },
+        {
+          "name": "CP_INVALID",
+          "created_at": 1788594098.1063015
+        }
+      ]
+    },
+    {
+      "task_id": "task_bf297c75",
+      "goal": "Cancellation Test",
+      "status": "FAILED",
+      "created_at": 1788594097.8920834,
+      "updated_at": 1788594098.0698628,
+      "completed_at": 1788594098.0698628,
       "checkpoints": []
     }
   ]

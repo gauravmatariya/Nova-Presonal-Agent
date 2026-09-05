@@ -6,15 +6,29 @@ contextBridge.exposeInMainWorld('novaDesktop', {
   maximize: () => ipcRenderer.send('window-maximize'),
   close: () => ipcRenderer.send('window-close'),
   onFloatingModeChanged: (callback) => {
-    ipcRenderer.on('set-floating-mode', (event, isFloating) => callback(isFloating));
+    const handler = (event, isFloating) => callback(isFloating);
+    ipcRenderer.on('set-floating-mode', handler);
+    return () => ipcRenderer.removeListener('set-floating-mode', handler);
   },
   onWindowHidden: (callback) => {
-    ipcRenderer.on('window-hidden', () => callback(true));
-    ipcRenderer.on('window-shown', () => callback(false));
+    const onHide = () => callback(true);
+    const onShow = () => callback(false);
+    ipcRenderer.on('window-hidden', onHide);
+    ipcRenderer.on('window-shown', onShow);
+    return () => {
+      ipcRenderer.removeListener('window-hidden', onHide);
+      ipcRenderer.removeListener('window-shown', onShow);
+    };
   },
   onVoicePause: (callback) => {
-    ipcRenderer.on('pause-voice', () => callback(true));
-    ipcRenderer.on('resume-voice', () => callback(false));
+    const onPause = () => callback(true);
+    const onResume = () => callback(false);
+    ipcRenderer.on('pause-voice', onPause);
+    ipcRenderer.on('resume-voice', onResume);
+    return () => {
+      ipcRenderer.removeListener('pause-voice', onPause);
+      ipcRenderer.removeListener('resume-voice', onResume);
+    };
   },
   getSettings: () => ipcRenderer.invoke('get-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
@@ -23,21 +37,35 @@ contextBridge.exposeInMainWorld('novaDesktop', {
   exitApp: () => ipcRenderer.send('app-exit'),
   notifyStateChange: (stateData) => ipcRenderer.send('runtime:stateChange', stateData),
   onOpenChat: (callback) => {
-    ipcRenderer.on('open-chat', () => callback());
+    const handler = () => callback();
+    ipcRenderer.on('open-chat', handler);
+    return () => ipcRenderer.removeListener('open-chat', handler);
   },
   onStartLiveVoice: (callback) => {
-    ipcRenderer.on('start-live-voice', () => callback());
+    const handler = () => callback();
+    ipcRenderer.on('start-live-voice', handler);
+    return () => ipcRenderer.removeListener('start-live-voice', handler);
   },
   onStopLiveVoice: (callback) => {
-    ipcRenderer.on('stop-live-voice', () => callback());
+    const handler = () => callback();
+    ipcRenderer.on('stop-live-voice', handler);
+    return () => ipcRenderer.removeListener('stop-live-voice', handler);
   },
   onRestartVoiceEngine: (callback) => {
-    ipcRenderer.on('restart-voice-engine', () => callback());
+    const handler = () => callback();
+    ipcRenderer.on('restart-voice-engine', handler);
+    return () => ipcRenderer.removeListener('restart-voice-engine', handler);
   },
   onTriggerWake: (callback) => {
-    ipcRenderer.on('trigger-wake', () => callback());
+    const handler = () => callback();
+    ipcRenderer.on('trigger-wake', handler);
+    return () => ipcRenderer.removeListener('trigger-wake', handler);
   },
-  onSystemResume: (callback) => ipcRenderer.on('system-resume', () => callback()),
+  onSystemResume: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('system-resume', handler);
+    return () => ipcRenderer.removeListener('system-resume', handler);
+  },
 
   // ── Step 9: Hologram Presentation Layer APIs ──────────────────────
   showHologram: () => ipcRenderer.invoke('hologram:show'),
@@ -45,7 +73,14 @@ contextBridge.exposeInMainWorld('novaDesktop', {
   toggleHologram: () => ipcRenderer.invoke('hologram:toggle'),
   getHologramState: () => ipcRenderer.invoke('hologram:getState'),
   onHologramStateChanged: (callback) => {
-    ipcRenderer.on('hologram:stateChanged', (event, visible) => callback(visible));
+    const handler = (event, visible) => callback(visible);
+    ipcRenderer.on('hologram:stateChanged', handler);
+    return () => ipcRenderer.removeListener('hologram:stateChanged', handler);
+  },
+  onHologramVisibilityChanged: (callback) => {
+    const handler = (event, visible) => callback(visible);
+    ipcRenderer.on('hologram:visibilityChanged', handler);
+    return () => ipcRenderer.removeListener('hologram:visibilityChanged', handler);
   },
   setHologramAlwaysOnTop: (flag) => ipcRenderer.send('hologram:setAlwaysOnTop', flag),
   getHologramBounds: () => ipcRenderer.invoke('hologram:getBounds'),
@@ -57,9 +92,21 @@ contextBridge.exposeInMainWorld('novaDesktop', {
   sendAvatarState: (state) => ipcRenderer.send('avatar:syncState', state),
   sendAvatarEmotion: (emotion) => ipcRenderer.send('avatar:syncEmotion', emotion),
   sendAvatarMouth: (val) => ipcRenderer.send('avatar:syncMouth', val),
-  onAvatarState: (callback) => ipcRenderer.on('avatar:setState', (e, state) => callback(state)),
-  onAvatarEmotion: (callback) => ipcRenderer.on('avatar:setEmotion', (e, emotion) => callback(emotion)),
-  onAvatarMouth: (callback) => ipcRenderer.on('avatar:setMouth', (e, val) => callback(val))
+  onAvatarState: (callback) => {
+    const handler = (e, state) => callback(state);
+    ipcRenderer.on('avatar:setState', handler);
+    return () => ipcRenderer.removeListener('avatar:setState', handler);
+  },
+  onAvatarEmotion: (callback) => {
+    const handler = (e, emotion) => callback(emotion);
+    ipcRenderer.on('avatar:setEmotion', handler);
+    return () => ipcRenderer.removeListener('avatar:setEmotion', handler);
+  },
+  onAvatarMouth: (callback) => {
+    const handler = (e, val) => callback(val);
+    ipcRenderer.on('avatar:setMouth', handler);
+    return () => ipcRenderer.removeListener('avatar:setMouth', handler);
+  }
 });
 
 

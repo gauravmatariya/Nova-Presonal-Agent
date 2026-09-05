@@ -41,11 +41,18 @@ export default function HologramView() {
       window.__novaMouth = mouthVal;
     });
 
+    const removeVisibilityListener = window.novaDesktop?.onHologramVisibilityChanged?.((visible) => {
+      if (companionRef.current?.setVisibility) {
+        companionRef.current.setVisibility(visible);
+      }
+    });
+
     return () => {
       document.body.classList.remove('hologram-mode');
       if (typeof removeStateListener === 'function') removeStateListener();
       if (typeof removeEmotionListener === 'function') removeEmotionListener();
       if (typeof removeMouthListener === 'function') removeMouthListener();
+      if (typeof removeVisibilityListener === 'function') removeVisibilityListener();
     };
   }, []);
 

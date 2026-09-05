@@ -85,9 +85,6 @@ def _send_win32_unicode_char(ch: str) -> bool:
         return False
     try:
         user32 = ctypes.windll.user32
-        hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
-        if hdesk:
-            user32.SetThreadDesktop(hdesk)
 
         # Newline maps to Enter key (VK_RETURN = 0x0D)
         if ch == "\n":
@@ -199,6 +196,25 @@ class WindowManager:
         except ImportError:
             pass
 
+        self._window_cache: List[Dict[str, Any]] = []
+        self._cache_time: float = 0.0
+        self._CACHE_TTL: float = 0.75  # 750ms caching for rapid sequential checks
+
+    def invalidate_cache(self):
+        """Explicitly invalidates the window list cache when windows change state."""
+        self._cache_time = 0.0
+        self._window_cache = []
+
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """Returns diagnostic cache health metrics."""
+        age_ms = round((time.time() - self._cache_time) * 1000, 1) if self._cache_time else None
+        return {
+            "ttl_seconds": self._CACHE_TTL,
+            "cached_windows": len(self._window_cache) if self._window_cache else 0,
+            "cache_age_ms": age_ms,
+            "is_warm": bool(self._window_cache and (time.time() - self._cache_time < self._CACHE_TTL))
+        }
+
     def _get_user32(self):
         if platform.system() == "Windows":
             import ctypes
@@ -206,29 +222,26 @@ class WindowManager:
         return None
 
     def _ensure_desktop(self):
-        """Attach current thread to interactive desktop if running in background thread/process."""
-        if platform.system() == "Windows":
-            try:
-                import ctypes
-                user32 = ctypes.windll.user32
-                hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
-                if hdesk:
-                    user32.SetThreadDesktop(hdesk)
-                    return hdesk
-            except Exception:
-                pass
+        """Preserve interactive Windows desktop session context for modern XAML/UWP windows."""
         return None
 
-    def list_windows(self) -> List[Dict]:
-        """List all visible application windows with HWND, PID, and title."""
+    def list_windows(self, force_refresh: bool = False) -> List[Dict]:
+        """List all visible application windows with HWND, PID, and title with fast caching."""
+        now = time.time()
+        if not force_refresh and self._window_cache and (now - self._cache_time) < self._CACHE_TTL:
+            return [dict(w) for w in self._window_cache]
+
         results = []
         if platform.system() == "Windows":
             try:
                 import ctypes
                 user32 = ctypes.windll.user32
-                hdesk = self._ensure_desktop()
+                seen_hwnds = set()
 
                 def callback(hwnd, _):
+                    if hwnd in seen_hwnds:
+                        return True
+                    seen_hwnds.add(hwnd)
                     cls_buf = ctypes.create_unicode_buffer(256)
                     user32.GetClassNameW(hwnd, cls_buf, 256)
                     is_cabinet = "CabinetWClass" in cls_buf.value
@@ -243,6 +256,9 @@ class WindowManager:
                             pid = ctypes.c_ulong()
                             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                             is_iconic = bool(user32.IsIconic(hwnd))
+                            fg_hwnd = user32.GetForegroundWindow()
+                            is_fg = (hwnd == fg_hwnd)
+                            is_hung = bool(user32.IsHungAppWindow(hwnd)) if hasattr(user32, "IsHungAppWindow") else False
                             results.append({
                                 "hwnd": hwnd,
                                 "title": title,
@@ -250,19 +266,27 @@ class WindowManager:
                                 "pid": pid.value,
                                 "minimized": is_iconic,
                                 "visible": True,
+                                "is_foreground": is_fg,
+                                "is_responsive": not is_hung,
                             })
                     return True
 
                 from ctypes import wintypes
                 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+                user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+                user32.EnumWindows.restype = wintypes.BOOL
+                proc_cb = WNDENUMPROC(callback)
+                user32.EnumWindows(proc_cb, 0)
+
+                hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
                 if hdesk:
-                    user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, WNDENUMPROC, wintypes.LPARAM]
-                    user32.EnumDesktopWindows.restype = wintypes.BOOL
-                    user32.EnumDesktopWindows(hdesk, WNDENUMPROC(callback), 0)
-                else:
-                    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
-                    user32.EnumWindows.restype = wintypes.BOOL
-                    user32.EnumWindows(WNDENUMPROC(callback), 0)
+                    try:
+                        user32.EnumDesktopWindows(hdesk, proc_cb, 0)
+                    finally:
+                        user32.CloseDesktop(hdesk)
+
+                self._window_cache = results
+                self._cache_time = now
                 return results
             except Exception as e:
                 logger.warning(f"EnumWindows list error: {e}")
@@ -291,14 +315,20 @@ class WindowManager:
         try:
             import psutil
             proc_map = {}
-            for proc in psutil.process_iter(['pid', 'name', 'exe']):
-                try:
-                    proc_map[proc.info['pid']] = {
-                        "name": proc.info.get('name') or "",
-                        "exe": proc.info.get('exe') or "",
-                    }
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
+            for w in windows:
+                pid = w.get("pid")
+                if pid and pid not in proc_map:
+                    try:
+                        p = psutil.Process(pid)
+                        proc_map[pid] = {
+                            "name": p.name() or "",
+                            "exe": p.exe() or "",
+                        }
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
+                        proc_map[pid] = {
+                            "name": "",
+                            "exe": "",
+                        }
 
             for w in windows:
                 pid = w.get("pid")
@@ -361,10 +391,13 @@ class WindowManager:
                         ctypes.windll.user32.SetForegroundWindow(self._hWnd)
 
                 user32 = ctypes.windll.user32
-                hdesk = self._ensure_desktop()
                 candidates = []
+                seen_hwnds = set()
 
                 def callback(hwnd, _):
+                    if hwnd in seen_hwnds:
+                        return True
+                    seen_hwnds.add(hwnd)
                     cls_buf = ctypes.create_unicode_buffer(256)
                     user32.GetClassNameW(hwnd, cls_buf, 256)
                     is_cabinet = "CabinetWClass" in cls_buf.value
@@ -407,14 +440,17 @@ class WindowManager:
 
                 from ctypes import wintypes
                 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+                user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+                user32.EnumWindows.restype = wintypes.BOOL
+                proc_cb = WNDENUMPROC(callback)
+                user32.EnumWindows(proc_cb, 0)
+
+                hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
                 if hdesk:
-                    user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, WNDENUMPROC, wintypes.LPARAM]
-                    user32.EnumDesktopWindows.restype = wintypes.BOOL
-                    user32.EnumDesktopWindows(hdesk, WNDENUMPROC(callback), 0)
-                else:
-                    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
-                    user32.EnumWindows.restype = wintypes.BOOL
-                    user32.EnumWindows(WNDENUMPROC(callback), 0)
+                    try:
+                        user32.EnumDesktopWindows(hdesk, proc_cb, 0)
+                    finally:
+                        user32.CloseDesktop(hdesk)
 
                 if candidates:
                     candidates.sort(key=lambda x: x[0])
@@ -588,6 +624,19 @@ class WindowManager:
                 return {"success": True, "message": f"Window '{query}' appeared", "waited": round(time.time() - start, 1)}
             time.sleep(0.4)
         return {"success": False, "message": f"Window '{query}' not found after {timeout}s"}
+
+
+_window_manager = WindowManager()
+
+def get_window_manager() -> WindowManager:
+    global _window_manager
+    return _window_manager
+
+def list_windows(visible_only: bool = True, force_refresh: bool = False) -> List[Dict]:
+    return get_window_manager().list_windows(force_refresh=force_refresh)
+
+def focus_window(query: str, retry: int = 3) -> Dict:
+    return get_window_manager().focus_window(query, retry=retry)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -897,10 +946,24 @@ class ProcessManager:
     Manages process lifecycles with strict ownership tracking.
     Never terminates by generic process name — only manages Nova-owned PIDs.
     """
+    _instance = None
+    _shared_owned_processes: Dict[int, Dict[str, Any]] = {}
+    _shared_lock = threading.Lock()
+
+    def __new__(cls, *args, **kwargs):
+        if cls._instance is None:
+            cls._instance = super(ProcessManager, cls).__new__(cls)
+        return cls._instance
 
     def __init__(self):
-        self._owned_processes: Dict[int, Dict[str, Any]] = {}
-        self._lock = threading.Lock()
+        self._owned_processes = ProcessManager._shared_owned_processes
+        self._lock = ProcessManager._shared_lock
+
+    @classmethod
+    def get_instance(cls) -> "ProcessManager":
+        if cls._instance is None:
+            cls._instance = ProcessManager()
+        return cls._instance
 
     def register(self, pid: int, name: str, task_id: Optional[str] = None, command: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
@@ -965,11 +1028,24 @@ class ProcessManager:
         """Alias to register() for ownership tracking."""
         return self.register(pid=pid, name=name, task_id=task_id, command=command)
 
+    def register_owned_process(self, pid: int, name: str, command: Optional[str] = None) -> Dict[str, Any]:
+        return self.register(pid=pid, name=name, command=command)
+
+    def unregister(self, pid: int) -> bool:
+        with self._lock:
+            if pid in self._owned_processes:
+                del self._owned_processes[pid]
+                return True
+            return False
+
+    def unregister_process(self, pid: int) -> bool:
+        return self.unregister(pid)
+
     def get_spawned(self, pid: int) -> Dict[str, Any]:
         """Alias to get_status()."""
         return self.get_status(pid)
 
-    def terminate_process(self, pid: int) -> Dict[str, Any]:
+    def terminate_process(self, pid: int, force: bool = False) -> Dict[str, Any]:
         """Alias to kill_process()."""
         return self.kill_process(pid)
 
@@ -996,6 +1072,13 @@ class ProcessManager:
         except Exception as e:
             logger.warning(f"Process inspection error: {e}")
         return results
+
+_process_manager = ProcessManager()
+
+def get_process_manager() -> ProcessManager:
+    global _process_manager
+    return _process_manager
+
 # ═══════════════════════════════════════════════════════════════════
 
 class StepExecutor:
@@ -1019,7 +1102,7 @@ class StepExecutor:
             delay = step.get("delay_after", 0.5)
 
             # Execute with retry
-            result = None
+            result: Dict[str, Any] = {"success": False, "message": "Execution failed"}
             for attempt in range(retry_count + 1):
                 t0 = time.time()
                 result = self._run_step(action, target, params)

@@ -20,7 +20,15 @@ const saveSettings = (settings) => {
     console.error('[Nova] Failed to save settings:', e);
   }
 };
+
+let _ipcHandlersRegistered = false;
+
 const registerIpcHandlers = (mainWindow) => {
+  if (_ipcHandlersRegistered) {
+    console.log('[Nova IPC] IPC handlers already registered; skipping duplicate registration.');
+    return;
+  }
+  _ipcHandlersRegistered = true;
   // Toggle Hologram click-through
   ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -177,6 +185,10 @@ const registerIpcHandlers = (mainWindow) => {
   });
 
   ipcMain.on('avatar:syncMouth', (event, mouthValue) => {
+    // PERF: Skip dispatching IPC lip-sync frames if hologram window is hidden
+    if (app.__novaHologram && !app.__novaHologram.getState()?.visible) {
+      return;
+    }
     const hw = app.__novaHologram?.getWindow();
     if (hw && !hw.isDestroyed()) {
       hw.webContents.send('avatar:setMouth', mouthValue);

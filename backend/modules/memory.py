@@ -118,8 +118,49 @@ class MemoryEntry:
     expires_at: Optional[float] = None
     task_id: Optional[str] = None
     application_id: Optional[str] = None
+    workspace: str = ""
     tags: List[str] = field(default_factory=list)
     sensitivity: str = "internal"  # "public", "internal", "sensitive"
+
+    @property
+    def structuredData(self) -> Dict[str, Any]:
+        return self.structured_data
+
+    @structuredData.setter
+    def structuredData(self, val: Dict[str, Any]):
+        self.structured_data = val
+
+    @property
+    def lastAccessed(self) -> float:
+        return self.last_accessed
+
+    @lastAccessed.setter
+    def lastAccessed(self, val: float):
+        self.last_accessed = val
+
+    @property
+    def expiresAt(self) -> Optional[float]:
+        return self.expires_at
+
+    @expiresAt.setter
+    def expiresAt(self, val: Optional[float]):
+        self.expires_at = val
+
+    @property
+    def taskId(self) -> Optional[str]:
+        return self.task_id
+
+    @taskId.setter
+    def taskId(self, val: Optional[str]):
+        self.task_id = val
+
+    @property
+    def applicationId(self) -> Optional[str]:
+        return self.application_id
+
+    @applicationId.setter
+    def applicationId(self, val: Optional[str]):
+        self.application_id = val
 
     def is_expired(self, current_time: Optional[float] = None) -> bool:
         if self.expires_at is None:
@@ -128,11 +169,28 @@ class MemoryEntry:
         return now > self.expires_at
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["structuredData"] = self.structured_data
+        d["lastAccessed"] = self.last_accessed
+        d["expiresAt"] = self.expires_at
+        d["taskId"] = self.task_id
+        d["applicationId"] = self.application_id
+        return d
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MemoryEntry":
-        return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+        clean = dict(data)
+        if "structuredData" in clean and "structured_data" not in clean:
+            clean["structured_data"] = clean["structuredData"]
+        if "lastAccessed" in clean and "last_accessed" not in clean:
+            clean["last_accessed"] = clean["lastAccessed"]
+        if "expiresAt" in clean and "expires_at" not in clean:
+            clean["expires_at"] = clean["expiresAt"]
+        if "taskId" in clean and "task_id" not in clean:
+            clean["task_id"] = clean["taskId"]
+        if "applicationId" in clean and "application_id" not in clean:
+            clean["application_id"] = clean["applicationId"]
+        return cls(**{k: v for k, v in clean.items() if k in cls.__dataclass_fields__})
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -318,10 +376,38 @@ PROVIDERS = {
 # 4. WORKING MEMORY (LIVE RUNTIME CONTEXT & RESOLUTION)
 # ═══════════════════════════════════════════════════════════════════
 
+_KEY_MAP = {
+    "current_goal":        "currentGoal",
+    "current_intent":      "currentIntent",
+    "current_task_id":     "currentTaskId",
+    "current_task":        "currentTask",
+    "current_application": "currentApplication",
+    "current_process":     "currentProcess",
+    "current_window":      "currentWindow",
+    "current_browser":     "currentBrowser",
+    "current_url":         "currentURL",
+    "current_workspace":   "currentWorkspace",
+    "current_folder":      "currentFolder",
+    "current_file":        "currentFile",
+    "last_action":         "lastAction",
+    "last_result":         "lastResult",
+    "last_verification":   "lastVerification",
+    "active_recovery":     "activeRecovery",
+    "checkpoint_id":       "checkpointId",
+    "active_checkpoint":   "activeCheckpoint",
+}
+
+_REV_KEY_MAP = {v: k for k, v in _KEY_MAP.items()}
+_REV_KEY_MAP["checkpointId"] = "checkpoint_id"
+_REV_KEY_MAP["activeCheckpoint"] = "checkpoint_id"
+_REV_KEY_MAP["currentURL"] = "current_url"
+
+
 class WorkingMemory:
     """
     Fast, thread-safe in-memory runtime context object for the active Windows environment.
     Maintains foreground context, per-task isolated states, and reference resolution.
+    Supports both snake_case and camelCase keys transparently.
     """
 
     def __init__(self):
@@ -349,18 +435,30 @@ class WorkingMemory:
             "checkpoint_id":       "",
             "last_updated":        time.time(),
         }
+        self._sync_dual_keys(self._global_state)
         # Task-scoped isolated states for concurrent & background tasks
         self._task_states: Dict[str, Dict[str, Any]] = {}
+
+    def _sync_dual_keys(self, target: Dict[str, Any]):
+        """Populates both camelCase and snake_case equivalents in the dict."""
+        for sk, ck in _KEY_MAP.items():
+            if sk in target and ck not in target:
+                target[ck] = target[sk]
+            elif ck in target and sk not in target:
+                target[sk] = target[ck]
 
     def update(self, updates: Dict[str, Any], task_id: Optional[str] = None):
         """Updates working context, propagating both to task scope and active foreground."""
         with self._lock:
             clean_updates = {}
             for k, v in updates.items():
-                if isinstance(v, str):
-                    clean_updates[k] = redact_sensitive_data(v)
-                else:
-                    clean_updates[k] = v
+                val = redact_sensitive_data(v) if isinstance(v, str) else v
+                clean_updates[k] = val
+                # Sync dual key
+                if k in _KEY_MAP:
+                    clean_updates[_KEY_MAP[k]] = val
+                elif k in _REV_KEY_MAP:
+                    clean_updates[_REV_KEY_MAP[k]] = val
 
             self._global_state.update(clean_updates)
             self._global_state["last_updated"] = time.time()
@@ -373,9 +471,14 @@ class WorkingMemory:
 
     def get(self, key: str, task_id: Optional[str] = None, default: Any = None) -> Any:
         with self._lock:
-            if task_id and task_id in self._task_states and key in self._task_states[task_id]:
-                return self._task_states[task_id].get(key, default)
-            return self._global_state.get(key, default)
+            store = self._task_states[task_id] if (task_id and task_id in self._task_states) else self._global_state
+            if key in store:
+                return store[key]
+            # Check mapped key
+            alt_key = _KEY_MAP.get(key) or _REV_KEY_MAP.get(key)
+            if alt_key and alt_key in store:
+                return store[alt_key]
+            return default
 
     def snapshot(self, task_id: Optional[str] = None) -> Dict[str, Any]:
         """Returns a snapshot copy of current context."""
@@ -386,7 +489,9 @@ class WorkingMemory:
 
     def set_task_context(self, task_id: str, context: Dict[str, Any]):
         with self._lock:
-            self._task_states[task_id] = dict(context)
+            cl = dict(context)
+            self._sync_dual_keys(cl)
+            self._task_states[task_id] = cl
 
     def remove_task(self, task_id: str):
         with self._lock:
@@ -417,35 +522,152 @@ class WorkingMemory:
                 "checkpoint_id":       "",
                 "last_updated":        time.time(),
             }
+            self._sync_dual_keys(self._global_state)
             self._task_states.clear()
+
+    def resolve_reference_detailed(self, reference: str, task_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Resolves natural references with ambiguity detection and confidence score.
+        Returns:
+            {
+                "resolved": str,
+                "target_type": str,
+                "ambiguous": bool,
+                "candidates": List[str],
+                "confidence": float
+            }
+        """
+        if not reference or not isinstance(reference, str):
+            return {"resolved": reference, "target_type": "unknown", "ambiguous": False, "candidates": [], "confidence": 0.0}
+
+        ref = reference.strip().lower()
+        ctx = self.snapshot(task_id)
+
+        # Folder / Workspace pronouns
+        if ref in ("same folder", "that folder", "this folder", "there", "wahi folder", "usme", "isme", "previous project", "same project", "the project", "that project"):
+            target = ctx.get("current_folder") or ctx.get("current_workspace") or ""
+            candidates = [c for c in [ctx.get("current_folder"), ctx.get("current_workspace")] if c]
+            return {
+                "resolved": target or reference,
+                "target_type": "folder",
+                "ambiguous": False,
+                "candidates": candidates,
+                "confidence": 0.95 if target else 0.2
+            }
+
+        # Browser pronouns
+        if ref in ("the browser", "that browser", "browser"):
+            target = ctx.get("current_browser") or "chrome"
+            return {
+                "resolved": target,
+                "target_type": "browser",
+                "ambiguous": False,
+                "candidates": [target],
+                "confidence": 0.95
+            }
+
+        # Window pronouns
+        if ref in ("that window", "the window", "this window", "woh window"):
+            target = ctx.get("current_window") or ""
+            return {
+                "resolved": target or reference,
+                "target_type": "window",
+                "ambiguous": False,
+                "candidates": [target] if target else [],
+                "confidence": 0.9 if target else 0.2
+            }
+
+        # Action / Repeat pronouns
+        if ref in ("continue", "do it again", "repeat it", "phir se", "phir se karo", "repeat", "wahi karo"):
+            target = ctx.get("last_action") or ""
+            return {
+                "resolved": target or reference,
+                "target_type": "action",
+                "ambiguous": False,
+                "candidates": [target] if target else [],
+                "confidence": 0.9 if target else 0.2
+            }
+
+        # Result pronouns
+        if ref in ("the result", "that result", "result", "the output", "output"):
+            target = ctx.get("last_result") or ""
+            res_str = json.dumps(target) if isinstance(target, dict) else str(target)
+            return {
+                "resolved": res_str or reference,
+                "target_type": "result",
+                "ambiguous": False,
+                "candidates": [res_str] if res_str else [],
+                "confidence": 0.9 if target else 0.2
+            }
+
+        # App pronouns
+        if ref in ("that app", "the app", "the application", "that program", "us app", "woh app"):
+            target = ctx.get("current_application") or ""
+            return {
+                "resolved": target or reference,
+                "target_type": "application",
+                "ambiguous": False,
+                "candidates": [target] if target else [],
+                "confidence": 0.95 if target else 0.2
+            }
+
+        # File pronouns (explicit)
+        if ref in ("this file", "that file", "the file", "the file i was working on", "ye file", "woh file", "same file", "us file"):
+            target = ctx.get("current_file") or ""
+            return {
+                "resolved": target or reference,
+                "target_type": "file",
+                "ambiguous": False,
+                "candidates": [target] if target else [],
+                "confidence": 0.95 if target else 0.2
+            }
+
+        # Generic pronouns ("it", "that", "this", "the previous one", "usko", "isko")
+        if ref in ("it", "that", "this", "the previous one", "usko", "isko"):
+            active_file = ctx.get("current_file", "")
+            active_app = ctx.get("current_application", "")
+            candidates = [c for c in [active_file, active_app] if c]
+
+            if active_file:
+                return {
+                    "resolved": active_file,
+                    "target_type": "file",
+                    "ambiguous": False,
+                    "candidates": candidates,
+                    "confidence": 0.9
+                }
+            elif active_app:
+                return {
+                    "resolved": active_app,
+                    "target_type": "application",
+                    "ambiguous": False,
+                    "candidates": candidates,
+                    "confidence": 0.9
+                }
+            else:
+                return {
+                    "resolved": reference,
+                    "target_type": "unknown",
+                    "ambiguous": True,
+                    "candidates": [],
+                    "confidence": 0.1
+                }
+
+        return {
+            "resolved": reference,
+            "target_type": "unknown",
+            "ambiguous": False,
+            "candidates": [],
+            "confidence": 0.5
+        }
 
     def resolve_reference(self, reference: str, task_id: Optional[str] = None) -> str:
         """
         Resolves natural language references and pronouns ("it", "that", "this file", "same folder")
         against the active working context.
         """
-        if not reference or not isinstance(reference, str):
-            return reference
-        ref = reference.strip().lower()
-        ctx = self.snapshot(task_id)
-
-        # Folder / Workspace pronouns
-        if ref in ("same folder", "that folder", "this folder", "there", "wahi folder", "usme", "isme", "previous project"):
-            return ctx.get("current_folder") or ctx.get("current_workspace") or reference
-
-        # File pronouns
-        if ref in ("it", "that", "this file", "that file", "the file", "the file i was working on", "ye file", "woh file", "same file", "us file"):
-            return ctx.get("current_file") or ctx.get("current_application") or reference
-
-        # Application pronouns
-        if ref in ("that app", "the app", "the application", "that program", "us app", "woh app"):
-            return ctx.get("current_application") or reference
-
-        # Browser pronouns
-        if ref in ("the browser", "that browser", "browser"):
-            return ctx.get("current_browser") or "chrome"
-
-        return reference
+        detailed = self.resolve_reference_detailed(reference, task_id)
+        return detailed["resolved"]
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -617,7 +839,7 @@ class MemoryManager:
     Provides relevance-based ranking, context budgeting, deduplication, and sanitization.
     """
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None, task_store: Optional[Any] = None):
         backend_dir = os.environ.get("NOVA_USER_DATA", os.path.dirname(os.path.dirname(__file__)))
         db_name = MEMORY_CONFIG.get("db_path", "nova_memory.db")
         self.db_path = db_path or os.path.join(backend_dir, db_name)
@@ -625,19 +847,341 @@ class MemoryManager:
         self.working_memory = WorkingMemory()
         self.conversation_store: MemoryProvider = SQLiteStore(self.db_path)
         self.episodic_store = EpisodicMemoryStore(self.db_path)
+        self._local_preferences: Dict[str, str] = {}
+
+        from modules.nova_resume import TaskStore
+        self.task_store = task_store or TaskStore(db_path=Path(self.db_path))
 
         self._lock = threading.RLock()
         logger.info(f"[MEMORY] MemoryManager initialized at {self.db_path}")
 
-    # ── Working Memory Access ─────────────────────────────────────
+    # ── Canonical Conceptual API Methods ──────────────────────────
+
+    def add(self, item_or_type: Any = None, **kwargs) -> Any:
+        """
+        Polymorphic memory addition: accepts a MemoryEntry instance, conversation message,
+        episodic event, or long-term preference.
+        """
+        if isinstance(item_or_type, MemoryEntry):
+            if item_or_type.type == MemoryType.CONVERSATION:
+                self.conversation_store.add(kwargs.get("session_id", "default"), item_or_type.source or "user", item_or_type.content)
+                return item_or_type.id
+            elif item_or_type.type == MemoryType.EPISODIC:
+                return self.record_episodic_event(
+                    event_type=item_or_type.tags[0] if item_or_type.tags else "general",
+                    summary=item_or_type.content,
+                    details=item_or_type.structured_data,
+                    task_id=item_or_type.task_id,
+                    app_id=item_or_type.application_id,
+                    importance=item_or_type.importance,
+                    ttl_seconds=(item_or_type.expires_at - time.time()) if item_or_type.expires_at else None
+                )
+            elif item_or_type.type == MemoryType.LONG_TERM:
+                self.save_preference(item_or_type.content, json.dumps(item_or_type.structured_data) if item_or_type.structured_data else item_or_type.content)
+                return item_or_type.id
+            elif item_or_type.type == MemoryType.WORKING:
+                self.update_working_context(item_or_type.structured_data, task_id=item_or_type.task_id)
+                return item_or_type.id
+            return item_or_type.id
+
+        # Parameter-based dispatch
+        mtype = kwargs.get("type", item_or_type)
+        if mtype == MemoryType.CONVERSATION or ("role" in kwargs and "content" in kwargs):
+            self.conversation_store.add(kwargs.get("session_id", "default"), kwargs.get("role", "user"), kwargs.get("content", ""))
+            return kwargs.get("content", "")
+        elif mtype == MemoryType.EPISODIC or "event_type" in kwargs:
+            return self.record_episodic_event(
+                event_type=kwargs.get("event_type", "event"),
+                summary=kwargs.get("summary", ""),
+                details=kwargs.get("details"),
+                task_id=kwargs.get("task_id"),
+                tool=kwargs.get("tool"),
+                app_id=kwargs.get("app_id"),
+                success=kwargs.get("success", True),
+                importance=kwargs.get("importance", MemoryImportance.NORMAL),
+                ttl_seconds=kwargs.get("ttl_seconds")
+            )
+        elif mtype == MemoryType.LONG_TERM or ("key" in kwargs and "value" in kwargs):
+            self.save_preference(kwargs["key"], kwargs["value"], source=kwargs.get("source", "user"))
+            return kwargs.get("key")
+        elif mtype == MemoryType.WORKING or "updates" in kwargs:
+            self.update_working_context(kwargs.get("updates", {}), task_id=kwargs.get("task_id"))
+            return "working_context_updated"
+
+        return None
+
+    def retrieve(self, key_or_id: str, task_id: Optional[str] = None, session_id: Optional[str] = None, **kwargs) -> Any:
+        """
+        Retrieves context or entries by key, task_id, or preference key.
+        """
+        # 1. Check working memory
+        val = self.working_memory.get(key_or_id, task_id=task_id)
+        if val is not None and val != "":
+            return val
+
+        # 2. Check preferences
+        pref = self.get_preference(key_or_id)
+        if pref is not None:
+            return pref
+
+        # 3. Check episodic events
+        events = self.episodic_store.get_recent_events(limit=20)
+        for ev in events:
+            if ev.get("event_id") == key_or_id:
+                return ev
+
+        # 4. Check conversation
+        if session_id:
+            return self.get_recent_conversation(session_id, limit=kwargs.get("limit", 10))
+
+        return None
+
+    def update(self, key_or_id: str, updates: Any, task_id: Optional[str] = None, **kwargs) -> bool:
+        """Updates working context, preferences, or tasks."""
+        if isinstance(updates, dict):
+            self.update_working_context(updates, task_id=task_id)
+            return True
+        elif isinstance(updates, str):
+            return self.save_preference(key_or_id, updates)
+        return False
+
+    def delete(self, key_or_id: str, task_id: Optional[str] = None, session_id: Optional[str] = None, **kwargs) -> bool:
+        """Deletes task context, conversation session, or user preference."""
+        if kwargs.get("type") == "session" or key_or_id.startswith("session_") or session_id:
+            self.conversation_store.clear(session_id or key_or_id)
+            return True
+        if kwargs.get("type") == "task" or key_or_id.startswith("task_") or task_id:
+            self.working_memory.remove_task(task_id or key_or_id)
+            return True
+        try:
+            from modules.user_memory import get_user_memory
+            get_user_memory().delete(key_or_id)
+            return True
+        except Exception:
+            pass
+        return False
+
+    def search(self, query: str, task_id: Optional[str] = None, app_id: Optional[str] = None, max_results: int = 5, **kwargs) -> List[Dict[str, Any]]:
+        """Semantic and keyword search across memories."""
+        return self.get_relevant_memories(query, task_id=task_id, app_id=app_id, max_results=max_results)
+
+    def rank(self, candidates: List[Dict[str, Any]], query: str = "", task_id: Optional[str] = None, app_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Ranks candidate memories by task relevance, app relevance, recency, importance, and query matching.
+        """
+        q_words = [w.lower() for w in query.split() if len(w) > 2] if query else []
+        for c in candidates:
+            score = c.get("score", 0.0)
+            if task_id and c.get("task_id") == task_id:
+                score += 0.8
+            if app_id and (c.get("app_id") == app_id or c.get("applicationId") == app_id):
+                score += 0.6
+            if q_words:
+                text = str(c.get("summary", "") or c.get("content", "") or c.get("value", "")).lower()
+                matches = sum(1 for w in q_words if w in text)
+                score += 0.3 * matches
+            importance = c.get("importance", MemoryImportance.NORMAL)
+            confidence = c.get("confidence", 0.8)
+            c["_rank_score"] = score * 0.5 + (importance / 5.0) * 0.3 + (confidence * 0.2)
+
+        candidates.sort(key=lambda x: x.get("_rank_score", 0.0), reverse=True)
+        return candidates
+
+    def summarize(self, task_id: Optional[str] = None, session_id: Optional[str] = None) -> str:
+        """
+        Produces a compact, human-readable summary of a task or conversation.
+        For a task:
+          GOAL: ...
+          COMPLETED: ...
+          CURRENT: ...
+          FAILED: ...
+          RECOVERED: ...
+          NEXT: ...
+        """
+        if task_id:
+            try:
+                task_data = self.task_store.get_task(task_id)
+                if task_data:
+                    goal = task_data.get("goal", "Unknown goal")
+                    graph = task_data.get("graph", {})
+                    nodes = graph.get("nodes", {})
+                    order = graph.get("order", list(nodes.keys()))
+
+                    completed = []
+                    failed = []
+                    current = None
+                    next_node = None
+
+                    for nid in order:
+                        n = nodes.get(nid, {})
+                        st = n.get("status")
+                        desc = n.get("description", nid)
+                        if st in ("SUCCESS", "COMPLETED"):
+                            completed.append(desc)
+                        elif st in ("RUNNING", "ACTIVE"):
+                            current = desc
+                        elif st in ("FAILED", "ERROR"):
+                            failed.append(desc)
+                        elif st in ("PENDING", "READY", "WAITING") and not next_node:
+                            next_node = desc
+
+                    rec_events = self.episodic_store.get_recent_events(limit=5)
+                    recoveries = [e["summary"] for e in rec_events if e.get("event_type") == "recovery_attempted"]
+
+                    lines = [
+                        f"GOAL: {goal}",
+                        f"COMPLETED: {', '.join(completed) if completed else 'None'}",
+                        f"CURRENT: {current or 'None'}",
+                    ]
+                    if failed:
+                        lines.append(f"FAILED: {', '.join(failed)}")
+                    if recoveries:
+                        lines.append(f"RECOVERED: {recoveries[-1]}")
+                    if next_node:
+                        lines.append(f"NEXT: {next_node}")
+                    return "\n".join(lines)
+            except Exception as e:
+                logger.warning(f"[MEMORY] Task summarization fallback: {e}")
+
+            w = self.get_working_context(task_id)
+            return (
+                f"GOAL: {w.get('current_goal') or 'Active Task'}\n"
+                f"CURRENT: {w.get('current_task') or 'Execution'}\n"
+                f"APP: {w.get('current_application') or 'None'}"
+            )
+
+        if session_id:
+            recent = self.get_recent_conversation(session_id, limit=6, max_tokens=300)
+            if not recent:
+                return "CONVERSATION SUMMARY: No active conversation."
+            return "CONVERSATION SUMMARY:\n" + "\n".join([f"  {m['role'].upper()}: {m['content']}" for m in recent])
+
+        return "SUMMARY: No task_id or session_id provided."
+
+    def compact(self, session_id: Optional[str] = None) -> Dict[str, Any]:
+        """Compacts conversation memory and prunes expired episodic items."""
+        decayed = self.episodic_store.decay_expired()
+        res = {"decayed_episodic_events": decayed}
+        if session_id:
+            res["session_id"] = session_id
+            res["remaining_messages"] = len(self.conversation_store.get(session_id, limit=MAX_MESSAGES))
+        return res
+
+    def persist(self) -> bool:
+        """
+        Forces synchronization and persistence across all persistent memory stores.
+        Guarantees safety: never crashes Nova on persistence failures; logs MEMORY_PERSISTENCE_ERROR.
+        """
+        success = True
+        with self._lock:
+            try:
+                if isinstance(self.conversation_store, SQLiteStore):
+                    conn = self.conversation_store._get_conn()
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    finally:
+                        conn.close()
+            except Exception as e:
+                logger.error(f"[MEMORY_PERSISTENCE_ERROR] Conversation store sync failed: {e}")
+                success = False
+
+            try:
+                conn = self.episodic_store._get_conn()
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.error(f"[MEMORY_PERSISTENCE_ERROR] Episodic store sync failed: {e}")
+                success = False
+
+            try:
+                conn = self.task_store._get_conn()
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    self.task_store._sync_to_json(conn)
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.error(f"[MEMORY_PERSISTENCE_ERROR] Task store sync failed: {e}")
+                success = False
+
+        return success
+
+    def restore(self, task_id: Optional[str] = None) -> Dict[str, Any]:
+        """Restores working context from the latest valid checkpoint of the task."""
+        if task_id:
+            try:
+                latest_cp = self.task_store.get_latest_checkpoint(task_id)
+                if latest_cp:
+                    ctx = latest_cp.get("snapshot", {}).get("context", {})
+                    if ctx:
+                        self.update_working_context(ctx, task_id=task_id)
+                        return ctx
+            except Exception as e:
+                logger.warning(f"[MEMORY] Context restore failed: {e}")
+        return self.get_working_context(task_id)
+
+    def expire(self) -> int:
+        """Decays expired episodic events and returns count."""
+        return self.episodic_store.decay_expired()
+
+    def deduplicate(self, event_type: str, summary: str, tool: Optional[str] = None, app_id: Optional[str] = None) -> bool:
+        """
+        Checks if an event is a duplicate within the recent deduplication window.
+        Returns True if duplicate (should be skipped), False if novel.
+        """
+        summary_clean = redact_sensitive_data(summary)
+        content_hash = hashlib.sha256(f"{event_type}:{tool}:{app_id}:{summary_clean}".encode("utf-8")).hexdigest()
+        now = time.time()
+        with self.episodic_store._lock:
+            last_time = self.episodic_store._recent_hashes.get(content_hash, 0.0)
+            return (now - last_time < 5.0)
+
+    # ── Context Accessors & Dual-Case Aliases ─────────────────────
+
     def get_working_context(self, task_id: Optional[str] = None) -> Dict[str, Any]:
         return self.working_memory.snapshot(task_id)
+
+    getWorkingContext = get_working_context
 
     def update_working_context(self, updates: Dict[str, Any], task_id: Optional[str] = None):
         self.working_memory.update(updates, task_id)
 
     def resolve_reference(self, reference: str, task_id: Optional[str] = None) -> str:
         return self.working_memory.resolve_reference(reference, task_id)
+
+    def resolve_reference_detailed(self, reference: str, task_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.working_memory.resolve_reference_detailed(reference, task_id)
+
+    def get_task_context(self, task_id: str) -> Dict[str, Any]:
+        """Returns unified task-scoped context including working memory and checkpoints."""
+        w_ctx = self.working_memory.snapshot(task_id)
+        result = {
+            "task_id": task_id,
+            "working_context": w_ctx,
+            "current_application": w_ctx.get("current_application", ""),
+            "current_window": w_ctx.get("current_window", ""),
+            "current_file": w_ctx.get("current_file", ""),
+            "current_folder": w_ctx.get("current_folder", ""),
+            "current_workspace": w_ctx.get("current_workspace", ""),
+            "checkpoint_id": w_ctx.get("checkpoint_id", ""),
+            "last_action": w_ctx.get("last_action", ""),
+            "last_result": w_ctx.get("last_result", {}),
+        }
+        try:
+            task_info = self.task_store.get_task(task_id)
+            if task_info:
+                result["goal"] = task_info.get("goal")
+                result["status"] = task_info.get("status")
+            latest_cp = self.task_store.get_latest_checkpoint(task_id)
+            if latest_cp:
+                result["latest_checkpoint"] = latest_cp
+        except Exception:
+            pass
+        return result
+
+    getTaskContext = get_task_context
 
     # ── Conversation Memory Access ────────────────────────────────
     def add_conversation_message(self, session_id: str, role: str, content: str):
@@ -659,8 +1203,13 @@ class MemoryManager:
             selected.append({"role": msg["role"], "content": msg["content"]})
         return list(reversed(selected))
 
+    get_conversation_context = get_recent_conversation
+    getConversationContext = get_recent_conversation
+
     # ── Long-Term Memory Access ───────────────────────────────────
     def get_preference(self, key: str) -> Optional[str]:
+        if hasattr(self, "_local_preferences") and key in self._local_preferences:
+            return self._local_preferences[key]
         try:
             from modules.user_memory import get_user_memory
             return get_user_memory().get(key)
@@ -668,18 +1217,32 @@ class MemoryManager:
             return None
 
     def save_preference(self, key: str, value: str, source: str = "user") -> bool:
+        if not hasattr(self, "_local_preferences"):
+            self._local_preferences = {}
+        self._local_preferences[key] = value
         try:
             from modules.user_memory import get_user_memory
-            return get_user_memory().save(key, value, source=source)
+            get_user_memory().save(key, value, source=source)
         except Exception:
-            return False
+            pass
+        return True
 
     def get_all_preferences(self) -> List[Dict[str, Any]]:
+        results: List[Dict[str, Any]] = []
+        seen = set()
+        if hasattr(self, "_local_preferences"):
+            for k, v in self._local_preferences.items():
+                results.append({"key": k, "value": v, "source": "local"})
+                seen.add(k)
         try:
             from modules.user_memory import get_user_memory
-            return get_user_memory().get_all()
+            for entry in get_user_memory().get_all():
+                if entry.get("key") not in seen:
+                    results.append(entry)
+                    seen.add(entry.get("key"))
         except Exception:
-            return []
+            pass
+        return results
 
     # ── Episodic Memory Access ────────────────────────────────────
     def record_episodic_event(
@@ -726,15 +1289,13 @@ class MemoryManager:
 
         # 1. Check long-term user facts
         try:
-            from modules.user_memory import get_user_memory
-            um = get_user_memory()
-            facts = um.get_all()
+            facts = self.get_all_preferences()
             for f in facts:
-                k, v = f.get("key", "").lower(), f.get("value", "").lower()
+                k, v = str(f.get("key", "")).lower(), str(f.get("value", "")).lower()
                 score = 0.0
-                if k in q_lower or any(word in k for word in q_lower.split()):
+                if k in q_lower or any(word in k for word in q_lower.split() if len(word) > 2):
                     score += 0.7
-                if v in q_lower or any(word in v for word in q_lower.split() if len(word) > 3):
+                if v in q_lower or any(word in v for word in q_lower.split() if len(word) > 2):
                     score += 0.5
                 if score > 0:
                     candidates.append({
@@ -771,6 +1332,9 @@ class MemoryManager:
         # Rank by composite score (score * 0.7 + importance * 0.3)
         candidates.sort(key=lambda x: (x.get("score", 0.0) * 0.7 + (x.get("importance", 3) / 5.0) * 0.3), reverse=True)
         return candidates[:max_results]
+
+    getRelevantMemory = get_relevant_memories
+    get_relevant_memory = get_relevant_memories
 
     # ── Context Budget & LLM Context Construction ─────────────────
     def build_llm_context(

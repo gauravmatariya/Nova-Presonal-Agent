@@ -34,8 +34,10 @@ import logging
 import threading
 import tempfile
 import subprocess
-from typing import Optional, Iterator
+from typing import Optional, Iterator, List, Dict, Any
 from pathlib import Path
+
+from modules.contracts import VoiceSessionState, AudioSegmentTag
 
 logger = logging.getLogger("nova.voice_engine")
 
@@ -254,6 +256,272 @@ class AudioPlayer:
 
 
 # ══════════════════════════════════════════════════════════════════
+# TRANSCRIPT NORMALIZER & HALLUCINATION SCRUBBER (Phase 2 Step 7)
+# ══════════════════════════════════════════════════════════════════
+
+class TranscriptNormalizer:
+    """
+    Authoritative Transcript Normalizer & Hallucination Scrubber (Phase 2 Step 7).
+    Guarantees strict parity between frontend and backend Whisper STT normalization.
+    """
+    HALLUCINATIONS = {
+        "thank you", "thank you.", "thank you very much", "thank you so much",
+        "you", "subtitles by", "subtitles by the amara.org community", "bye",
+        "watching", "[blank_audio]", "blank_audio", "silence", "inaudible",
+        "hindi and english conversational commands", "nova personal ai assistant",
+        "yes", "yes.", "yeah", "yeah.", "ok", "ok.", "okay", "okay.",
+        "[music]", "music", "(music)", "[applause]", "applause", "[laughter]",
+        "whispering"
+    }
+
+    ACOUSTIC_CORRECTIONS = [
+        (re.compile(r'\b(one|on|open)\s+(youtuber|youtube)\b', re.I), 'open YouTube'),
+        (re.compile(r'\b(one|on)\s+(chrome|google|vs\s*code|visual\s*studio\s*code|powershell|cmd|calculator|folder)\b', re.I), r'open \2'),
+        (re.compile(r'\b(youtuber|you\s*tube|u\s*tube)\b', re.I), 'YouTube'),
+        (re.compile(r'\b(visual\s*studio\s*code|versus\s*code|v\s*s\s*code)\b', re.I), 'VS Code'),
+        (re.compile(r'\b(no\s+va|nauva|नोवा|नौवा)\b', re.I), 'Nova'),
+        (re.compile(r'\b(node\s*js|nodejs)\b', re.I), 'Node.js'),
+        (re.compile(r'\b(git\s*hub|github)\b', re.I), 'GitHub'),
+        (re.compile(r'\b(power\s*shell|powershell)\b', re.I), 'PowerShell'),
+        (re.compile(r'\b(open\s*ai|openai)\b', re.I), 'OpenAI'),
+        (re.compile(r'\b(calcy|calculater)\b', re.I), 'calculator'),
+        (re.compile(r'\b(google|goggle|googal)\b', re.I), 'Google'),
+    ]
+
+    SPOKEN_FILENAMES = [
+        (re.compile(r'\bagent\s*(dot|\.)\s*p\s*y\b', re.I), 'agent.py'),
+        (re.compile(r'\bagent\s*(dot|\.)\s*py\b', re.I), 'agent.py'),
+        (re.compile(r'\bagent\s+py\b', re.I), 'agent.py'),
+        (re.compile(r'\bpackage\s*(dot|\.)\s*j\s*s\s*o\s*n\b', re.I), 'package.json'),
+        (re.compile(r'\bpackage\s*(dot|\.)\s*json\b', re.I), 'package.json'),
+        (re.compile(r'\bpackage\s+json\b', re.I), 'package.json'),
+        (re.compile(r'\bserver\s*(dot|\.)\s*j\s*s\b', re.I), 'server.js'),
+        (re.compile(r'\bserver\s*(dot|\.)\s*js\b', re.I), 'server.js'),
+        (re.compile(r'\bserver\s+js\b', re.I), 'server.js'),
+        (re.compile(r'\bmain\s*(dot|\.)\s*py\b', re.I), 'main.py'),
+        (re.compile(r'\btest\s*(dot|\.)\s*py\b', re.I), 'test.py'),
+    ]
+
+    TECHNICAL_KEYWORDS = [
+        (re.compile(r'\bvs\s*code\b', re.I), 'VS Code'),
+        (re.compile(r'\bjavascript\b', re.I), 'JavaScript'),
+        (re.compile(r'\btypescript\b', re.I), 'TypeScript'),
+        (re.compile(r'\bpython\b', re.I), 'Python'),
+        (re.compile(r'\breact\b', re.I), 'React'),
+        (re.compile(r'\bmongodb\b', re.I), 'MongoDB'),
+        (re.compile(r'\bcmd\b', re.I), 'CMD'),
+        (re.compile(r'\bnpm\b', re.I), 'npm'),
+        (re.compile(r'\bchrome\b', re.I), 'Chrome'),
+        (re.compile(r'\bapi\b', re.I), 'API'),
+        (re.compile(r'\blocalhost\b', re.I), 'localhost'),
+        (re.compile(r'\bdesktop\b', re.I), 'Desktop'),
+    ]
+
+    DEVANAGARI_ACTIONS = [
+        (re.compile(r'खोलो'), 'kholo'),
+        (re.compile(r'बनाओ'), 'banao'),
+        (re.compile(r'चलाओ'), 'chalao'),
+        (re.compile(r'करो'), 'karo'),
+        (re.compile(r'समझाओ'), 'samjhao'),
+        (re.compile(r'लिखो'), 'likho'),
+        (re.compile(r'सेव'), 'save'),
+        (re.compile(r'यू\s*ट्यूब'), 'YouTube'),
+        (re.compile(r'गूगल'), 'Google'),
+        (re.compile(r'कालकुलेटर|कैलकुलेटर'), 'calculator'),
+        (re.compile(r'डेस्कटॉप'), 'Desktop'),
+        (re.compile(r'फोल्डर'), 'folder'),
+        (re.compile(r'प्रोजेक्ट'), 'project'),
+        (re.compile(r'मल्टिप्लाइ'), 'multiply'),
+        (re.compile(r'कोड'), 'code'),
+        (re.compile(r'और'), 'aur'),
+        (re.compile(r'मेरा'), 'mera'),
+        (re.compile(r'मुझे'), 'mujhe'),
+        (re.compile(r'अब'), 'ab'),
+        (re.compile(r'इसको'), 'isko'),
+        (re.compile(r'पर'), 'par'),
+        (re.compile(r'एक'), 'ek'),
+        (re.compile(r'रन'), 'run'),
+        (re.compile(r'फाइल'), 'file'),
+    ]
+
+    @classmethod
+    def scrub_hallucinations(cls, raw: str) -> Optional[str]:
+        if not raw:
+            return None
+        text = raw.strip()
+        clean = text.strip(" .\t\r\n,;:!?")
+        clean_lower = clean.lower().rstrip(".!? ")
+        if not clean or len(clean) < 2 or clean_lower in cls.HALLUCINATIONS:
+            return None
+        return clean
+
+    @classmethod
+    def normalize(cls, raw: str) -> str:
+        clean = cls.scrub_hallucinations(raw)
+        if not clean:
+            return ""
+
+        text = clean
+        # Strip wake-word prefix
+        wake_regex = re.compile(r'^(hey|ok|okay|hi|hello|oh)?\s*(nova|nava|no\s+va|नोवा|नौवा)[,.\s]*', re.I)
+        match = wake_regex.match(text)
+        if match:
+            stripped = text[match.end():].lstrip(" .,;:!?-_'\"")
+            if len(stripped) >= 2:
+                text = stripped
+            else:
+                return "Hey Nova"
+
+        # Acoustic entity corrections
+        for pat, rep in cls.ACOUSTIC_CORRECTIONS:
+            text = pat.sub(rep, text)
+
+        # Spoken filename patterns
+        for pat, rep in cls.SPOKEN_FILENAMES:
+            text = pat.sub(rep, text)
+
+        # Technical keywords
+        for pat, rep in cls.TECHNICAL_KEYWORDS:
+            text = pat.sub(rep, text)
+
+        # Devanagari actions
+        for pat, rep in cls.DEVANAGARI_ACTIONS:
+            text = pat.sub(rep, text)
+
+        # Collapse whitespace
+        text = re.sub(r'\s+', ' ', text).strip()
+        return text
+
+
+# ══════════════════════════════════════════════════════════════════
+# AUTHORITATIVE VOICE SESSION & ECHO BARRIER (Phase 2 Step 7)
+# ══════════════════════════════════════════════════════════════════
+
+class VoiceSession:
+    """
+    Authoritative single voice session.
+    Tracks session lifecycle, segment tagging, and output history for echo suppression.
+    """
+    def __init__(self, session_id: str):
+        self.session_id: str = session_id
+        self.state: VoiceSessionState = VoiceSessionState.IDLE
+        self.segment_counter: int = 0
+        self.current_segment_id: Optional[str] = None
+        self.created_at: float = time.time()
+        self.updated_at: float = time.time()
+        self.tts_active: bool = False
+        self.output_rms: float = 0.0
+        self.recent_nova_utterances: List[str] = []
+        self._lock = threading.Lock()
+
+    def transition(self, new_state: VoiceSessionState) -> VoiceSessionState:
+        with self._lock:
+            old = self.state
+            self.state = new_state
+            self.updated_at = time.time()
+            if new_state == VoiceSessionState.SPEAKING:
+                self.tts_active = True
+            elif new_state in (VoiceSessionState.LISTENING, VoiceSessionState.AUDIO_SETTLING, VoiceSessionState.IDLE):
+                self.tts_active = False
+            logger.info(f"[VOICE_SESSION] {self.session_id}: {old.value} -> {new_state.value}")
+            return self.state
+
+    def start_utterance(self) -> str:
+        with self._lock:
+            self.segment_counter += 1
+            self.current_segment_id = f"{self.session_id}_seg_{self.segment_counter}"
+            return self.current_segment_id
+
+    def register_nova_utterance(self, text: str) -> None:
+        if not text:
+            return
+        cleaned = re.sub(r'[^a-zA-Z0-9\s]', ' ', text.lower())
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        if len(cleaned) > 2:
+            with self._lock:
+                self.recent_nova_utterances.insert(0, cleaned)
+                if len(self.recent_nova_utterances) > 6:
+                    self.recent_nova_utterances.pop()
+
+    def is_self_echo(self, candidate_text: str) -> bool:
+        if not candidate_text:
+            return False
+        cand_norm = re.sub(r'[^a-zA-Z0-9\s]', ' ', candidate_text.lower())
+        cand_norm = re.sub(r'\s+', ' ', cand_norm).strip()
+        if len(cand_norm) < 3:
+            return False
+
+        cand_words = [w for w in cand_norm.split() if len(w) > 2]
+        if not cand_words:
+            return False
+
+        with self._lock:
+            recents = list(self.recent_nova_utterances)
+
+        for recent in recents:
+            # Substring match
+            if recent in cand_norm or cand_norm in recent:
+                return True
+            # Word overlap match (>= 60%)
+            recent_words = set(recent.split())
+            matches = sum(1 for w in cand_words if w in recent_words)
+            ratio = matches / len(cand_words)
+            if len(cand_words) >= 2 and ratio >= 0.60:
+                return True
+        return False
+
+
+class VoiceSessionManager:
+    """
+    Authoritative single-session manager for Nova voice engine.
+    Ensures zero duplicate sessions, clean session invalidation, and echo barriers.
+    """
+    def __init__(self):
+        self._active_session: Optional[VoiceSession] = None
+        self._session_counter: int = 0
+        self._lock = threading.Lock()
+
+    def create_session(self) -> VoiceSession:
+        with self._lock:
+            if self._active_session and self._active_session.state != VoiceSessionState.IDLE:
+                self._active_session.transition(VoiceSessionState.STOPPING)
+                self._active_session.transition(VoiceSessionState.IDLE)
+            self._session_counter += 1
+            session_id = f"VOICE_SESSION_{self._session_counter:03d}"
+            self._active_session = VoiceSession(session_id)
+            self._active_session.transition(VoiceSessionState.INITIALIZING)
+            return self._active_session
+
+    def get_active_session(self) -> Optional[VoiceSession]:
+        with self._lock:
+            return self._active_session
+
+    def close_active_session(self) -> None:
+        with self._lock:
+            if self._active_session:
+                self._active_session.transition(VoiceSessionState.STOPPING)
+                self._active_session.transition(VoiceSessionState.IDLE)
+                self._active_session = None
+
+    def notify_speaking_start(self) -> None:
+        with self._lock:
+            if self._active_session:
+                self._active_session.transition(VoiceSessionState.SPEAKING)
+
+    def notify_speaking_done(self) -> None:
+        with self._lock:
+            if self._active_session:
+                self._active_session.transition(VoiceSessionState.AUDIO_SETTLING)
+                self._active_session.transition(VoiceSessionState.LISTENING)
+
+    def barge_in(self) -> None:
+        with self._lock:
+            if self._active_session:
+                self._active_session.transition(VoiceSessionState.INTERRUPTED)
+                self._active_session.transition(VoiceSessionState.RECORDING)
+
+
+# ══════════════════════════════════════════════════════════════════
 # NOVA VOICE ENGINE — Main Class
 # ══════════════════════════════════════════════════════════════════
 
@@ -271,6 +539,8 @@ class NovaVoiceEngine:
         self._fallback_mode = False
         self._processor = TextPreprocessor()
         self._player = AudioPlayer()
+        self._normalizer = TranscriptNormalizer()
+        self.session_manager = VoiceSessionManager()
         self._lock = threading.Lock()
         self._init_client()
 
@@ -573,6 +843,7 @@ class NovaVoiceEngine:
     # ── Status / Diagnostics ───────────────────────────────────────
 
     def get_status(self) -> dict:
+        sess = self.session_manager.get_active_session()
         return {
             "ready": self._ready,
             "fallback_mode": self._fallback_mode,
@@ -583,6 +854,10 @@ class NovaVoiceEngine:
             "style": VOICE_STYLE,
             "speaker_boost": VOICE_SPEAKER_BOOST,
             "streaming": True,
+            "barge_in_supported": True,
+            "voice_session_id": sess.session_id if sess else None,
+            "voice_session_state": sess.state.value if sess else VoiceSessionState.IDLE.value,
+            "tts_active": sess.tts_active if sess else False,
         }
 
     def get_voices(self) -> list:
@@ -598,6 +873,50 @@ class NovaVoiceEngine:
         except Exception as e:
             logger.error(f"[VOICE] get_voices failed: {e}")
             return []
+
+    def get_available_voices(self) -> list:
+        """Alias for get_voices."""
+        return self.get_voices()
+
+    # ── Phase 2 Step 7 Session & Echo Barrier API ──────────────────
+
+    def create_session(self) -> VoiceSession:
+        return self.session_manager.create_session()
+
+    def get_active_session(self) -> Optional[VoiceSession]:
+        return self.session_manager.get_active_session()
+
+    def normalize_transcript(self, text: str) -> str:
+        return self._normalizer.normalize(text)
+
+    def scrub_hallucinations(self, text: str) -> Optional[str]:
+        return self._normalizer.scrub_hallucinations(text)
+
+    def register_nova_utterance(self, text: str) -> None:
+        sess = self.session_manager.get_active_session()
+        if sess:
+            sess.register_nova_utterance(text)
+
+    def is_self_echo(self, text: str) -> bool:
+        sess = self.session_manager.get_active_session()
+        if sess:
+            return sess.is_self_echo(text)
+        return False
+
+    def notify_speaking_start(self) -> None:
+        self.session_manager.notify_speaking_start()
+
+    def notify_speaking_done(self) -> None:
+        self.session_manager.notify_speaking_done()
+
+    def barge_in(self) -> None:
+        try:
+            import pygame
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+        except Exception:
+            pass
+        self.session_manager.barge_in()
 
 
 # ══════════════════════════════════════════════════════════════════

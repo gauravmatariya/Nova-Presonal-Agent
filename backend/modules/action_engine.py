@@ -33,13 +33,15 @@ try:
     from modules.contracts import (
         StandardActionContract, ActionLifecycle, ErrorCode,
         VerificationType, VerificationResult, ActionError,
-        VerificationEngine, StateSnapshot, StateDiff, VerificationContract
+        RealityEngine, VerificationEngine, StateSnapshot, StateDiff, VerificationContract,
+        PreconditionEngine, PreconditionResult, PostconditionEngine
     )
 except ImportError:
     from contracts import (
         StandardActionContract, ActionLifecycle, ErrorCode,
         VerificationType, VerificationResult, ActionError,
-        VerificationEngine, StateSnapshot, StateDiff, VerificationContract
+        RealityEngine, VerificationEngine, StateSnapshot, StateDiff, VerificationContract,
+        PreconditionEngine, PreconditionResult, PostconditionEngine
     )
 
 logger = logging.getLogger("nova.action_engine")
@@ -303,7 +305,37 @@ class ActionEngine:
             if target:
                 paths_to_snap.append(target)
         target_app_snap = target if action_type in ("open_app", "launch_app", "focus_window", "open_vscode") else None
-        before_snap = VerificationEngine.take_snapshot(paths=paths_to_snap, target_app=target_app_snap)
+        before_snap = RealityEngine.take_snapshot(paths=paths_to_snap, target_app=target_app_snap)
+
+        # Step 2.6: Precondition Verification Gate (Sections 5, 16 & 24)
+        pre_res = PreconditionEngine.evaluate(
+            action_type=action_type,
+            target=target,
+            params=params,
+            before_snapshot=before_snap,
+        )
+        if not pre_res.allowed:
+            v_fail = VerificationResult(
+                passed=False,
+                verification_type=VerificationType.NONE,
+                details=pre_res.details,
+                error_code=pre_res.error_code,
+                evidence=pre_res.evidence,
+                confidence=0.0,
+            )
+            contract.mark_failure(
+                error_code=pre_res.error_code,
+                message=pre_res.details,
+                verification=v_fail,
+            )
+            self._log.update(log_id, "blocked_by_precondition", pre_res.details)
+            logger.warning(f"Action PRECONDITION BLOCKED: {action_type}:{target} — {pre_res.details}")
+            res = contract.to_dict()
+            res["log_id"] = log_id
+            res["action"] = action_type
+            res["message"] = pre_res.details
+            res["precondition_failed"] = True
+            return res
 
         # Step 3: Execute
         contract.set_lifecycle(ActionLifecycle.EXECUTING)
@@ -311,7 +343,7 @@ class ActionEngine:
             result = self._dispatch(action_type, target, params)
             contract.set_lifecycle(ActionLifecycle.OBSERVED)
 
-            # Step 4: Deterministic Reality Verification
+            # Step 4: Deterministic Reality Verification (Postcondition Engine)
             contract.set_lifecycle(ActionLifecycle.VERIFYING)
             v_data = result.get("verification")
             v_obj = None
@@ -330,7 +362,7 @@ class ActionEngine:
                 )
             else:
                 # Run Reality Engine task-aware verification
-                v_obj = VerificationEngine.verify_action(
+                v_obj = RealityEngine.verify(
                     action_type=action_type,
                     target=target,
                     params=params,
@@ -491,7 +523,23 @@ class ActionEngine:
             from modules.agent import smart_open_app
             args = params.get("args")
             cwd = params.get("cwd")
-            contract = smart_open_app(target, wait_for_verification=True, args=args, cwd=cwd)
+            new_instance = bool(params.get("new_instance", False) or params.get("new_window", False))
+            context = dict(params.get("context") or {})
+            if "workspace" in params and "current_workspace" not in context:
+                context["current_workspace"] = params["workspace"]
+            if "file" in params and "current_file" not in context:
+                context["current_file"] = params["file"]
+            if "url" in params and "current_url" not in context:
+                context["current_url"] = params["url"]
+
+            contract = smart_open_app(
+                target,
+                wait_for_verification=True,
+                args=args,
+                cwd=cwd,
+                new_instance=new_instance,
+                context=context,
+            )
             if hasattr(contract, "to_dict"):
                 res = contract.to_dict()
             else:

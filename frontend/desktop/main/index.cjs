@@ -262,6 +262,9 @@ if (!gotTheLock) {
           const hw = getOrCreateHologramWindow();
           hw.show();
           notifyHologramState(true);
+          try {
+            hw.webContents.send('hologram:visibilityChanged', true);
+          } catch (_) {}
           return true;
         } catch (err) {
           console.error('[Nova] Failed to show hologram:', err);
@@ -276,6 +279,9 @@ if (!gotTheLock) {
         isHologramToggling = true;
         try {
           if (hologramWindow && !hologramWindow.isDestroyed()) {
+            try {
+              hologramWindow.webContents.send('hologram:visibilityChanged', false);
+            } catch (_) {}
             hologramWindow.hide();
           }
           notifyHologramState(false);

@@ -227,6 +227,7 @@ function initEngine(containerEl) {
 
   function heartbeat(now) {
     ENG.rafId = requestAnimationFrame(heartbeat);
+    if (document.hidden) return; // PERF: Suspend 3D rendering when window is minimized or hidden
 
     if (!now) now = performance.now();
     let delta = (now - lastTime) / 1000;
