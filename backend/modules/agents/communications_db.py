@@ -44,11 +44,11 @@ MAX_TEXT_CHARS      = 16_000   # Store at most 16 KB of scrubbed report/log text
 
 _SECRET_PATTERNS = [
     re.compile(r"""(?i)(password|passwd|pwd|secret|api_?key|token|bearer|auth|private_?key)\s*[:=]\s*['"]?([^\s'"]{4,})['"]?"""),
-    re.compile(r'\b(?:sk|gsk|nvapi|AIzaSy)[-_A-Za-z0-9]{16,}\b'),
-    re.compile(r'-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----'),
-    re.compile(r'\b(?i)(?:otp|code|pin|verification\s*code)\s*[:=]?\s*([0-9]{4,8})\b'),
-    re.compile(r'\b\d{3}-\d{2}-\d{4}\b'),
-    re.compile(r'\b(?:\d{4}[ -]?){3}\d{4}\b'),
+    re.compile(r'(?i)\b(?:sk|gsk|nvapi|AIzaSy)[-_A-Za-z0-9]{16,}\b'),
+    re.compile(r'(?i)-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----'),
+    re.compile(r'(?i)\b(?:otp|code|pin|verification\s*code)\b(?:\s+(?:is|:|:=|=)|\s*[:=])?\s*([0-9]{4,8})\b'),
+    re.compile(r'(?i)\b\d{3}-\d{2}-\d{4}\b'),
+    re.compile(r'(?i)\b(?:\d{4}[ -]?){3}\d{4}\b'),
 ]
 
 _SECRET_REPLS = [

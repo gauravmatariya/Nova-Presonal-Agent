@@ -97,7 +97,7 @@ class RecipientResolver:
         digits = re.sub(r"\D", "", raw or "")
         if len(digits) == 10:
             digits = "91" + digits
-        return digits
+        return f"+{digits}" if digits else ""
 
     @classmethod
     def is_valid_email(cls, email: str) -> bool:
@@ -207,31 +207,45 @@ class MessageIntentEngine:
         # Impact classification
         impact = MessageImpact.NORMAL
         lower_msg = final_msg.lower()
-        if any(w in lower_msg for w in cls._SENSITIVE_KEYWORDS):
-            impact = MessageImpact.HIGH_IMPACT if "transfer" in lower_msg or "bank" in lower_msg else MessageImpact.SENSITIVE
+        if any(w in lower_msg for w in ["transfer", "bank", "escrow", "wire"]):
+            impact = MessageImpact.HIGH_IMPACT
+        elif any(w in lower_msg for w in cls._SENSITIVE_KEYWORDS):
+            impact = MessageImpact.SENSITIVE
+        elif any(w in lower_msg for w in ["lunch", "hi", "hello", "hey", "thanks", "ok"]):
+            impact = MessageImpact.LOW_IMPACT
+
+        lang = "hinglish" if any(w in text.lower() for w in ["hai", "kal", "baje", "bol", "aana", "main", "ko", "subah", "karo"]) else "english"
 
         return {
             "original_prompt": text,
+            "raw_prompt": text,
             "drafted_message": final_msg,
             "impact": impact.value,
+            "is_sensitive": impact in (MessageImpact.SENSITIVE, MessageImpact.HIGH_IMPACT),
+            "language": lang,
         }
 
     @staticmethod
     def format_preview(
-        channel: str,
+        channel: Any,
         recipient: str,
-        message: str,
+        message: str = "",
         attachments: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
+        drafted_message: str = "",
+        impact: Any = MessageImpact.NORMAL,
+    ) -> str:
         """Produces a structured preview for user verification before high-impact sends."""
-        return {
-            "channel": channel,
-            "recipient": recipient,
-            "message_preview": _scrub_secrets_and_otp(message)[:300],
-            "attachments_count": len(attachments or []),
-            "attachments": [Path(p).name for p in (attachments or [])],
-            "requires_confirmation": True,
-        }
+        msg = drafted_message or message
+        imp_val = impact.value if hasattr(impact, "value") else str(impact)
+        ch_val = channel.value if hasattr(channel, "value") else str(channel)
+        return (
+            f"[COMMUNICATION PREVIEW]\n"
+            f"Channel: {ch_val}\n"
+            f"Recipient: {recipient}\n"
+            f"Impact Level: {imp_val}\n"
+            f"Attachments: {len(attachments or [])}\n"
+            f"Message: {_scrub_secrets_and_otp(msg)[:300]}"
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -306,7 +320,7 @@ class TransientOTPHandler:
     """
     __test__ = False
 
-    _OTP_REGEX = re.compile(r"""\b(?i)(?:otp|code|pin|verification\s*code)\s*[:=]?\s*([0-9]{4,8})\b""")
+    _OTP_REGEX = re.compile(r"""(?i)\b(?:otp|code|pin|verification\s*code)\b(?:\s+(?:is|:|:=|=)|\s*[:=])?\s*([0-9]{4,8})\b""")
 
     @classmethod
     def extract_transient_otp(cls, message_text: str, service_name: str = "Unknown") -> Optional[Dict[str, Any]]:
@@ -319,9 +333,13 @@ class TransientOTPHandler:
             otp_value = m.group(1)
             return {
                 "has_otp": True,
+                "is_otp": True,
+                "otp": otp_value,
                 "service": service_name,
                 "display_notice": f"An OTP arrived for {service_name}",
+                "notice": f"An OTP code was received from {service_name}: {otp_value} (DO NOT STORE)",
                 "ephemeral_otp": otp_value,
+                "ephemeral": True,
                 "timestamp": time.time(),
             }
         return None
@@ -404,7 +422,11 @@ class WhatsAppAdapter(BaseChannelAdapter):
 
     def read(self, query: Optional[str] = None, limit: int = 10, **kwargs) -> List[Dict[str, Any]]:
         """Returns recent messages in mock/browser mode."""
-        return self.sent_messages[-limit:]
+        if not query:
+            return self.sent_messages[-limit:]
+        q = query.lower()
+        matches = [m for m in self.sent_messages if q in m.get("message", "").lower()]
+        return matches[-limit:]
 
 
 class EmailAdapter(BaseChannelAdapter):
@@ -417,18 +439,20 @@ class EmailAdapter(BaseChannelAdapter):
 
     def compose_mime_message(
         self,
-        to_address: str,
-        subject: str,
-        body: str,
+        to_address: str = "",
+        subject: str = "",
+        body: str = "",
         attachments: Optional[List[str]] = None,
         in_reply_to: Optional[str] = None,
+        recipient: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Constructs a structured email representation with proper headers."""
+        dest = to_address or recipient or ""
         msg_id = f"<{uuid.uuid4().hex[:12]}@nova.assistant.local>"
         headers = {
             "Message-ID": msg_id,
             "From": self.from_address,
-            "To": to_address,
+            "To": dest,
             "Subject": subject,
             "Date": time.strftime("%a, %d %b %Y %H:%M:%S +0000", time.gmtime()),
         }
@@ -584,18 +608,27 @@ class CommunicationsAgent:
 
         # 2. Recipient Resolution & Disambiguation
         res_status, contact, res_err = RecipientResolver.resolve_recipient(recipient_target, comm_channel, self.db)
-        if res_status != RecipientResolutionStatus.RESOLVED:
+        if res_status != RecipientResolutionStatus.RESOLVED or not contact:
             self.db.update_task_status(task_id, "BLOCKED", final_verdict="BLOCKED")
             return {
                 "task_id": task_id,
                 "status": "BLOCKED",
-                "resolution_status": res_status.value,
-                "error": res_err,
+                "resolution_status": res_status.value if res_status else "ERROR",
+                "error": res_err or "Contact not resolved",
                 "success": False,
                 "requires_clarification": (res_status == RecipientResolutionStatus.AMBIGUOUS_RECIPIENT),
             }
 
         resolved_recipient = contact.get("phone_number") if comm_channel == CommunicationChannel.WHATSAPP else contact.get("email_address")
+        if not resolved_recipient:
+            self.db.update_task_status(task_id, "BLOCKED", final_verdict="BLOCKED")
+            return {
+                "task_id": task_id,
+                "status": "BLOCKED",
+                "error": f"Contact '{contact.get('name')}' has no valid address for {comm_channel.value}",
+                "success": False,
+            }
+
         recipient_name = contact.get("name", recipient_target)
 
         # 3. Message Intent Extraction & Content Drafting
@@ -751,6 +784,22 @@ class CommunicationsAgent:
         finally:
             self.db.release_lock(lock_key, owner_id=task_id)
 
+    def cancel_task(self, task_id: str) -> bool:
+        """Cancels an active communication task and releases held locks."""
+        with self.db._lock:
+            task = self.db.get_task(task_id)
+            if not task:
+                return False
+            self.db.update_task_status(task_id, "CANCELLED", final_verdict="CANCELLED")
+            conn = self.db._get_conn()
+            try:
+                conn.execute("DELETE FROM communication_locks WHERE owner_id = ?", (task_id,))
+                conn.commit()
+            finally:
+                if self.db._mem_conn is None:
+                    conn.close()
+            return True
+
 
 # ─────────────────────────────────────────────────────────────────────
 # 10. Nova Adapter Bridge Function
@@ -764,6 +813,14 @@ def communications_adapter(packet: Any) -> Dict[str, Any]:
     context = getattr(packet, "context", {}) or {}
 
     task_id = getattr(packet, "task_id", f"comm-{uuid.uuid4().hex[:6]}")
+    if context.get("rejection_status") == "DUPLICATE_DETECTED":
+        return {
+            "task_id": task_id,
+            "status": "BLOCKED",
+            "error": context.get("rejection_reason", "Duplicate task detected by Prompt Creator"),
+            "success": False,
+        }
+
     goal_id = getattr(packet, "goal_id", "default_goal")
     objective = getattr(packet, "objective", getattr(packet, "subgoal", "")) or getattr(packet, "goal", "")
 

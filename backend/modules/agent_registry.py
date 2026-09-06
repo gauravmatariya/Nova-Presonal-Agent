@@ -16,6 +16,7 @@ Enforces:
 from __future__ import annotations
 
 import os
+import re
 import time
 import logging
 import threading
@@ -568,6 +569,37 @@ def _communications_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
 
 
 # ─────────────────────────────────────────────────────────────────────
+# 5l. Image Creation Specialist Agent Adapter (Phase 4 Specialist #12)
+# ─────────────────────────────────────────────────────────────────────
+
+def _image_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to ImageCreationAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.image_creation import image_agent_adapter
+        return image_agent_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Image Creation Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "provider": "UNKNOWN",
+            "model": "UNKNOWN",
+            "prompt_version": 0,
+            "artifacts": [],
+            "visual_validation": {"overall": "FAILED", "checks": []},
+            "requirement_checks": [],
+            "evidence": {"task_id": packet.task_id, "verified_artifacts_count": 0},
+            "confidence": 0.0,
+            "error": str(exc),
+            "errors": [str(exc)],
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
 # ─────────────────────────────────────────────────────────────────────
 
@@ -884,11 +916,81 @@ class AgentRegistry:
             max_concurrency = 3,
         ))
 
-        # 2j. Pre-register Future Specialists (Marked UNAVAILABLE)
-        future_agents = [
-            ("communications_agent", "External Comms & WhatsApp Agent", {AgentCapability.COMMUNICATIONS}),
+        # 2k. Register Communications Specialist Agent (ONLINE — Phase 4 Specialist #11)
+        self.register_agent(AgentDescriptor(
+            agent_id     = "communications_agent",
+            name         = "Nova Communications Specialist Agent",
+            version      = "1.0.0",
+            status       = AgentStatus.ONLINE,
+            capabilities = {
+                AgentCapability.COMMUNICATIONS,
+                AgentCapability.TASK_VERIFICATION,
+            },
+            tools        = [
+                "recipient_resolver",
+                "message_intent_engine",
+                "attachment_validator",
+                "transient_otp_handler",
+                "duplicate_detector",
+                "whatsapp_adapter",
+                "email_adapter",
+                "thread_context_manager",
+                "delivery_verifier",
+                "inbox_monitor",
+                "resource_lock",
+            ],
+            database_reference   = "nova_communications_agent.db",
+            memory_reference     = "comm_knowledge",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH", "PRIVILEGED"},
+            supported_task_types = [
+                "communication_task", "whatsapp_task", "email_task", "message_task",
+                "send_message", "read_inbox", "search_messages", "monitor_inbox",
+                "verify_delivery", "resolve_contact",
+            ],
+            availability    = True,
+            adapter         = _communications_adapter,
+            max_concurrency = 4,
+        ))
 
-            ("image_agent", "Visual Media & Diffusion Agent", {AgentCapability.IMAGE_GENERATION}),
+        # 2l. Register Image Creation Specialist Agent (ONLINE — Phase 4 Specialist #12)
+        self.register_agent(AgentDescriptor(
+            agent_id     = "image_agent",
+            name         = "Nova Image Creation Specialist Agent",
+            version      = "1.0.0",
+            status       = AgentStatus.ONLINE,
+            capabilities = {
+                AgentCapability.IMAGE_GENERATION,
+                AgentCapability.TASK_VERIFICATION,
+            },
+            tools        = [
+                "visual_intent_engine",
+                "visual_brief_engine",
+                "prompt_engine",
+                "provider_capability_registry",
+                "model_router",
+                "generation_engine",
+                "file_validator",
+                "image_quality_verifier",
+                "asset_manager",
+                "duplicate_detector",
+                "rate_limiter",
+                "resource_lock",
+            ],
+            database_reference   = "nova_image_agent.db",
+            memory_reference     = "image_memory",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH"},
+            supported_task_types = [
+                "image_task", "text_to_image", "image_generation", "visual_task",
+                "variation_task", "image_edit", "visual_brief", "generate_image",
+                "create_image", "render_image",
+            ],
+            availability    = True,
+            adapter         = _image_agent_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2m. Pre-register Future Specialists (Marked UNAVAILABLE)
+        future_agents = [
             ("video_media_agent", "Video Processing & Streaming Agent", {AgentCapability.VIDEO_MEDIA}),
             ("finance_agent", "Financial Tracking & Auditing Agent", {AgentCapability.FINANCIAL_ANALYSIS}),
             ("security_agent", "Penetration Testing & Security Audit Agent", {AgentCapability.SECURITY_AUDIT}),
@@ -919,6 +1021,10 @@ class AgentRegistry:
                 key = "testing_qa_agent"
             elif key in ("devops_agent", "deployment_agent", "infra_agent"):
                 key = "devops_deployment_agent"
+            elif key in ("whatsapp_agent", "email_agent", "comm_agent", "communication_agent", "comms_agent"):
+                key = "communications_agent"
+            elif key in ("image_creation_agent", "diffusion_agent", "visual_agent", "image_creator", "nova_image_agent"):
+                key = "image_agent"
             return self._agents.get(key) or self._agents.get(agent_id)
 
     def list_agents(self) -> List[AgentDescriptor]:
@@ -931,7 +1037,7 @@ class AgentRegistry:
 
     def update_agent_status(self, agent_id: str, status: AgentStatus, health: Optional[Dict] = None) -> bool:
         with self._lock:
-            agent = self._agents.get(agent_id.lower()) or self._agents.get(agent_id)
+            agent = self.get_agent(agent_id)
             if not agent:
                 return False
             agent.status = status
@@ -946,7 +1052,8 @@ class AgentRegistry:
         Includes Prompt Creator transformation boundary and complete failure containment.
         """
         with self._lock:
-            agent = self._agents.get(agent_id.lower()) or self._agents.get(agent_id)
+            agent = self.get_agent(agent_id)
+
             if not agent:
                 return {
                     "success": False,
@@ -1046,13 +1153,16 @@ class AgentSelectionEngine:
         # Infer OS requirements from goal if not specified
         goal_lower = goal.lower()
         if not req_caps and not req_tools:
-            os_keywords = ["folder", "file", "directory", "process", "port", "disk", "node", "python", "service", "cmd", "powershell", "system"]
-            if any(k in goal_lower for k in os_keywords):
-                req_caps.add(AgentCapability.SYSTEM_MANAGEMENT)
-            elif any(k in goal_lower for k in ["research", "find articles", "study", "paper"]):
-                req_caps.add(AgentCapability.RESEARCH)
+            if any(k in goal_lower for k in ["image", "picture", "photo", "draw", "render", "illustration", "wallpaper", "poster", "visual", "banao", "artwork"]):
+                req_caps.add(AgentCapability.IMAGE_GENERATION)
+            elif any(k in goal_lower for k in ["email", "mail", "whatsapp", "message", "send text", "inbox", "sms", "chat"]):
+                req_caps.add(AgentCapability.COMMUNICATIONS)
             elif any(k in goal_lower for k in ["code", "develop", "implement function", "refactor"]):
                 req_caps.add(AgentCapability.CODE_DEVELOPMENT)
+            elif any(k in goal_lower for k in ["research", "find articles", "study", "academic paper"]) or re.search(r"\bpaper\b", goal_lower):
+                req_caps.add(AgentCapability.RESEARCH)
+            elif any(k in goal_lower for k in ["folder", "file", "directory", "process", "port", "disk", "node", "python", "service", "cmd", "powershell", "system"]):
+                req_caps.add(AgentCapability.SYSTEM_MANAGEMENT)
 
         candidates: List[Tuple[AgentDescriptor, float]] = []
 

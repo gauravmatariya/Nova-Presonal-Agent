@@ -998,7 +998,131 @@ class AgentPersonalizer:
                 "completion_criteria": ["Deployment verified healthy", "Proven release recorded"],
             }
 
-        # ── 10. Generic / Default Specialist ──────────────────────────
+        # ── 10. Communications Specialist Agent ───────────────────────
+        elif "comm" in agent_id or "whatsapp" in agent_id or "email" in agent_id:
+            channel = context.get("channel", "WHATSAPP").upper()
+            target_recipient = context.get("recipient") or context.get("to") or "Target Recipient"
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Resolve recipient, validate channel, and acquire thread continuity",
+                    "action": f"Resolve '{target_recipient}' on channel {channel}, detect ambiguity, and attach thread context",
+                    "tool": "recipient_resolver",
+                    "expected_outcome": "Recipient identity and address/number deterministically resolved without ambiguity",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Formulate message content, inspect attachments, and check transient OTP",
+                    "action": f"Draft message preserving user intent, inspect attachments, and sanitize transient OTP for {subgoal or goal}",
+                    "tool": "message_intent_engine",
+                    "expected_outcome": "Structured communication prepared, attachments verified, and OTP isolated ephemerally",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Acquire communication lock, check duplicates, and execute transmission",
+                    "action": f"Lock recipient channel, verify duplicate send window, and transmit message via {channel.lower()}_adapter",
+                    "tool": f"{channel.lower()}_adapter" if channel.lower() in ("whatsapp", "email") else "communications_core",
+                    "expected_outcome": "Message delivered through official adapter; duplicate transmissions rejected",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Verify transmission evidence and track delivery state",
+                    "action": "Query provider/socket response, record message reference, and evaluate state (QUEUED vs SENT vs DELIVERED)",
+                    "tool": "delivery_verifier",
+                    "expected_outcome": "Delivery state verified with provider evidence; zero false delivery claims",
+                },
+            ]
+
+            verification = {
+                "action": "Independent provider delivery verification and audit log confirmation",
+                "expected_result": f"Communication on {channel} to '{target_recipient}' verified with tangible provider evidence",
+                "evidence_required": ["message_reference", "delivery_state", "channel", "recipient", "is_verified", "actions_taken"],
+                "verification_method": "Provider acknowledgment, SMTP transaction, or WhatsApp protocol receipt",
+                "completion_criteria": ["Delivery state verified with provider evidence", "Zero duplicate send", "Zero persisted OTP", "Logged in nova_communications_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["AMBIGUOUS_RECIPIENT", "INVALID_RECIPIENT", "AUTH_FAILURE", "RATE_LIMIT", "ATTACHMENT_NOT_FOUND", "DUPLICATE_DETECTED", "NETWORK_FAILURE", "DELIVERY_UNCERTAIN"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["query_provider_delivery_state", "reacquire_thread", "resolve_recipient_clarification"],
+                    "prohibited_actions": ["blind_resend_on_uncertain_delivery", "guess_ambiguous_recipient", "store_or_forward_otp"],
+                },
+                "stop_conditions": ["ambiguous_recipient", "auth_session_expired", "duplicate_detected"],
+                "escalation": "Escalate to Nova Master with exact delivery failure classification and provider diagnostic",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["message_reference", "delivery_state", "channel", "recipient", "is_verified"],
+                "completion_criteria": ["Communication safely delivered or drafted", "Zero unverified delivery claims"],
+            }
+
+        # ── 11. Image Creation Specialist Agent ──────────────────────
+        elif "image" in agent_id or "visual" in agent_id or "diffusion" in agent_id:
+            output_dir = context.get("output_directory") or context.get("output_dir") or "outputs/images"
+            aspect_ratio = context.get("aspect_ratio", "1:1")
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Compile visual objective into structured Visual Brief",
+                    "action": f"Extract subject, style, lighting, palette, aspect ratio ({aspect_ratio}), and constraints from '{subgoal or goal}'",
+                    "tool": "visual_brief_engine",
+                    "expected_outcome": "Structured Visual Brief registered without semantic loss of user requirements",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Select capable provider/model & engineer generation prompts",
+                    "action": "Query provider capability registry, filter out text-only models, route to image-capable endpoint, and compile prompts",
+                    "tool": "provider_capability_engine",
+                    "expected_outcome": "Image-capable model verified and positive/negative prompt version 1 compiled",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Execute generation job, manage variations & organize disk assets",
+                    "action": f"Generate requested image variations, enforce rate limits, and safely save to '{output_dir}' without overwriting",
+                    "tool": "generation_engine",
+                    "expected_outcome": "Physical image files created on disk with safe filenames and zero duplicate collision",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Validate file integrity, verify visual requirements & capture evidence",
+                    "action": "Inspect file with Pillow (dimensions, format, MIME, size > 0), verify visual requirement adherence, and hash SHA256",
+                    "tool": "image_verifier",
+                    "expected_outcome": "Verified visual artifacts delivered with cryptographic SHA256 and requirement checks",
+                },
+            ]
+
+            verification = {
+                "action": "Physical image artifact inspection, format/dimension verification, and SHA256 hashing",
+                "expected_result": f"Visual artifacts for '{goal}' physically verified on disk with valid dimensions and non-zero size",
+                "evidence_required": ["task_id", "verified_artifacts_count", "primary_artifact_path", "primary_sha256"],
+                "verification_method": "Deterministic PIL image verification, dimension check, and file readback",
+                "completion_criteria": ["All generated artifacts verified on disk", "Valid image format and dimensions", "Logged in nova_image_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["IMAGE_UNSUPPORTED", "RATE_LIMIT", "INVALID_PROMPT", "GENERATION_FAILED", "CORRUPT_OUTPUT", "SAVE_FAILED"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["fallback_to_secondary_image_model", "refine_prompt_version", "auto_version_filename", "cleanup_partial_files"],
+                    "prohibited_actions": ["report_success_without_artifact", "route_to_text_only_model", "silent_overwrite_user_file"],
+                },
+                "stop_conditions": ["provider_blocked_by_safety", "rate_limit_exceeded", "unrecoverable_corrupt_stream"],
+                "escalation": "Escalate to Nova Master with exact error classification and provider diagnostic",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["task_id", "verified_artifacts_count", "primary_artifact_path", "primary_sha256"],
+                "completion_criteria": ["Physical image artifacts created and verified", "Zero fake generation claims"],
+            }
+
+        # ── 12. Generic / Default Specialist ──────────────────────────
         else:
             steps = [
                 {
