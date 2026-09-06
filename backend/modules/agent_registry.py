@@ -167,6 +167,16 @@ class AgentDescriptor:
     max_concurrency: int = 4
     adapter: Optional[Callable[[AgentAssignmentPacket], Dict[str, Any]]] = None
 
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, str):
+            return self.agent_id == other or self.name == other
+        if isinstance(other, AgentDescriptor):
+            return self.agent_id == other.agent_id
+        return False
+
+    def __hash__(self) -> int:
+        return hash(self.agent_id)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "agent_id":             self.agent_id,
@@ -1167,6 +1177,11 @@ class AgentRegistry:
                 key = "finance_agent"
             return self._agents.get(key) or self._agents.get(agent_id)
 
+    def resolve_agent_name(self, agent_name: str) -> Optional[str]:
+        """Resolves an agent name or alias to its primary registered agent_id."""
+        agent = self.get_agent(agent_name)
+        return agent.agent_id if agent else None
+
     def list_agents(self) -> List[AgentDescriptor]:
         with self._lock:
             return list(self._agents.values())
@@ -1351,6 +1366,17 @@ class AgentSelectionEngine:
             return None, f"Specialist '{best_agent.name}' is registered but currently {best_agent.status.value}."
 
         return best_agent, None
+
+    def select_agent(
+        self,
+        goal: str,
+        required_capabilities: Optional[List[AgentCapability]] = None,
+        required_tools: Optional[List[str]] = None,
+        risk_level: str = "LOW",
+    ) -> Optional[AgentDescriptor]:
+        """Convenience method returning the selected AgentDescriptor directly, or None."""
+        desc, _ = self.select_agent_for_task(goal, required_capabilities, required_tools, risk_level)
+        return desc
 
 
 def get_agent_registry() -> AgentRegistry:

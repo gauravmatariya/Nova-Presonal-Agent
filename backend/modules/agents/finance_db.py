@@ -50,8 +50,8 @@ _SECRET_PATTERNS = [
 ]
 
 _SECRET_REPLS = [
-    lambda m: f"{m.group(1)}=<REDACTED>",
-    lambda m: "sk-<REDACTED>",
+    lambda m: f"{m.group(1)}=[REDACTED_API_KEY]" if ("api" in m.group(1).lower() or "key" in m.group(1).lower()) else f"{m.group(1)}=<REDACTED>",
+    lambda m: "[REDACTED_API_KEY]",
     lambda m: "[REDACTED_PRIVATE_KEY]",
     lambda m: "OTP:<REDACTED>",
 ]
@@ -318,6 +318,10 @@ class FinanceDB:
     # Task Operations
     # ─────────────────────────────────────────────────────────────
 
+    def list_tables(self) -> List[str]:
+        """Returns list of all table names in the finance agent database."""
+        return self.get_all_table_names()
+
     def record_task(
         self,
         task_id: str,
@@ -359,6 +363,33 @@ class FinanceDB:
                 if self._mem_conn is None:
                     conn.close()
 
+    def save_task(
+        self,
+        task_id: str,
+        user_goal: Optional[str] = None,
+        objective: Optional[str] = None,
+        domain: str = "GENERAL",
+        parent_task_id: Optional[str] = None,
+        status: str = "RECEIVED",
+        priority: str = "NORMAL",
+        risk_level: str = "LOW",
+        currency: Optional[str] = None,
+        base_currency: Optional[str] = None,
+    ) -> None:
+        """Alias supporting user_goal and currency parameter naming."""
+        obj = user_goal or objective or "Financial Task"
+        cur = currency or base_currency or "USD"
+        return self.record_task(
+            task_id=task_id,
+            objective=obj,
+            domain=domain,
+            parent_task_id=parent_task_id,
+            status=status,
+            priority=priority,
+            risk_level=risk_level,
+            base_currency=cur,
+        )
+
     def update_task_status(
         self,
         task_id: str,
@@ -395,12 +426,78 @@ class FinanceDB:
                 if not row:
                     return None
                 data = dict(row)
+                if "objective" in data:
+                    data["user_goal"] = data["objective"]
                 if data.get("final_result_json"):
                     try:
                         data["final_result"] = json.loads(data["final_result_json"])
                     except Exception:
                         data["final_result"] = {}
                 return data
+            finally:
+                if self._mem_conn is None:
+                    conn.close()
+
+    # ─────────────────────────────────────────────────────────────
+    # Sources Operations
+    # ─────────────────────────────────────────────────────────────
+
+    def record_source(
+        self,
+        task_id: str,
+        title: str,
+        source_type: Optional[str] = "GENERAL",
+        location: Optional[str] = None,
+        location_ref: Optional[str] = None,
+        publication_date: Optional[str] = None,
+        confidence: float = 1.0,
+        notes: Optional[str] = None,
+        source_id: Optional[str] = None,
+    ) -> int:
+        loc = location or location_ref or ""
+        sid = source_id or f"src_{uuid.uuid4().hex[:8]}"
+        now = time.time()
+        combined_notes = f"type={source_type}; pub={publication_date or ''}; {notes or ''}"
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO finance_sources (
+                            source_id, task_id, title, location_ref, retrieval_timestamp, confidence, notes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            sid,
+                            task_id,
+                            _scrub_secrets(title),
+                            loc,
+                            now,
+                            float(confidence),
+                            combined_notes,
+                        ),
+                    )
+            finally:
+                if self._mem_conn is None:
+                    conn.close()
+        return 1
+
+    def get_sources(self, task_id: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                rows = conn.execute("SELECT * FROM finance_sources WHERE task_id = ?", (task_id,)).fetchall()
+                res = []
+                for r in rows:
+                    d = dict(r)
+                    notes_str = d.get("notes") or ""
+                    st = "GENERAL"
+                    if "type=" in notes_str:
+                        st = notes_str.split("type=")[1].split(";")[0].strip()
+                    d["source_type"] = st
+                    res.append(d)
+                return res
             finally:
                 if self._mem_conn is None:
                     conn.close()
@@ -670,8 +767,29 @@ class FinanceDB:
     # Checkpoints & Execution History
     # ─────────────────────────────────────────────────────────────
 
-    def save_checkpoint(self, task_id: str, phase: str, state: Dict[str, Any], checkpoint_id: Optional[str] = None) -> str:
+    def save_checkpoint(
+        self,
+        task_id: str,
+        phase: Optional[str] = None,
+        state: Optional[Dict[str, Any]] = None,
+        checkpoint_id: Optional[str] = None,
+        step_name: Optional[str] = None,
+        completed_steps: Optional[List[str]] = None,
+        current_state: Optional[Dict[str, Any]] = None,
+        remaining_steps: Optional[List[str]] = None,
+    ) -> str:
         checkpoint_id = checkpoint_id or f"chk_{uuid.uuid4().hex[:8]}"
+        effective_phase = phase or step_name or "checkpoint"
+        effective_state = dict(state or {})
+        if step_name is not None:
+            effective_state["step_name"] = step_name
+        if completed_steps is not None:
+            effective_state["completed_steps"] = completed_steps
+        if current_state is not None:
+            effective_state["current_state"] = current_state
+        if remaining_steps is not None:
+            effective_state["remaining_steps"] = remaining_steps
+
         now = time.time()
         with self._lock:
             conn = self._get_conn()
@@ -683,12 +801,16 @@ class FinanceDB:
                             checkpoint_id, task_id, phase, state_json, saved_at
                         ) VALUES (?, ?, ?, ?, ?)
                         """,
-                        (checkpoint_id, task_id, phase, _scrub_secrets(json.dumps(state)), now),
+                        (checkpoint_id, task_id, effective_phase, _scrub_secrets(json.dumps(effective_state)), now),
                     )
             finally:
                 if self._mem_conn is None:
                     conn.close()
         return checkpoint_id
+
+    def get_checkpoint(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Alias for get_latest_checkpoint with unpacked state attributes."""
+        return self.get_latest_checkpoint(task_id)
 
     def get_latest_checkpoint(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -703,7 +825,12 @@ class FinanceDB:
                 d = dict(row)
                 if d.get("state_json"):
                     try:
-                        d["state"] = json.loads(d["state_json"])
+                        st = json.loads(d["state_json"])
+                        d["state"] = st
+                        if isinstance(st, dict):
+                            for k, v in st.items():
+                                if k not in d:
+                                    d[k] = v
                     except Exception:
                         d["state"] = {}
                 return d
@@ -735,6 +862,14 @@ class FinanceDB:
             try:
                 with conn:
                     try:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO finance_tasks (
+                                task_id, objective, domain, status, priority, risk_level, base_currency, created_at, updated_at
+                            ) VALUES (?, ?, 'BUSINESS', 'ACTIVE', 'NORMAL', 'LOW', ?, ?, ?)
+                            """,
+                            (task_id, f"Execution action {action_type}", (currency or "USD").upper(), now, now),
+                        )
                         conn.execute(
                             """
                             INSERT INTO finance_execution_history (

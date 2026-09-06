@@ -134,8 +134,16 @@ def test_01_agent_registry_initialization():
     assert AgentCapability.DEVOPS_DEPLOYMENT in devops_agent.capabilities
     assert devops_agent.adapter is not None, "DevOps / Deployment agent must have a real adapter"
 
+    # Finance Agent (Phase 4 Specialist #14) must now be ONLINE
+    fin_agent = reg.get_agent("finance_agent")
+    assert fin_agent is not None
+    assert fin_agent.status == AgentStatus.ONLINE, "Finance agent must be ONLINE after Phase 4 implementation"
+    assert fin_agent.availability is True
+    assert AgentCapability.FINANCIAL_ANALYSIS in fin_agent.capabilities
+    assert fin_agent.adapter is not None, "Finance agent must have a real adapter"
+
     # Remaining future agents must still be UNAVAILABLE (never faked)
-    for aid in ["finance_agent", "security_agent"]:
+    for aid in ["security_agent"]:
         agent = reg.get_agent(aid)
         assert agent is not None, f"Future agent descriptor {aid} missing from registry"
         assert agent.status == AgentStatus.UNAVAILABLE, f"Future agent {aid} must be UNAVAILABLE"
@@ -146,14 +154,14 @@ def test_02_unavailable_agent_rejection():
     """TEST 3: If an unavailable agent is assigned, Nova MUST NOT pretend it exists."""
     reg = get_agent_registry()
     packet = AgentAssignmentPacket(
-        task_id="task_fin_01",
-        goal_id="goal_fin_01",
-        goal="Audit portfolio ledger",
-        subgoal="Audit balance sheet",
-        expected_result="Verified ledger",
+        task_id="task_sec_01",
+        goal_id="goal_sec_01",
+        goal="Audit security tokens",
+        subgoal="Audit secret permissions",
+        expected_result="Verified security report",
     )
-    # Direct dispatch to still-unavailable finance_agent
-    result = reg.dispatch_to_agent("finance_agent", packet)
+    # Direct dispatch to still-unavailable security_agent
+    result = reg.dispatch_to_agent("security_agent", packet)
     assert result["success"] is False
     assert result["status"] == "BLOCKED_BY_CAPABILITY"
     assert "unavailable" in result["error"].lower()

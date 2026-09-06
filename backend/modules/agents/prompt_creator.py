@@ -1185,7 +1185,70 @@ class AgentPersonalizer:
                 "completion_criteria": ["Physical video artifact created and verified", "Zero fake video claims"],
             }
 
-        # ── 13. Generic / Default Specialist ──────────────────────────
+        # ── 13. Finance Specialist Agent ──────────────────────────────
+        elif any(k in agent_id for k in ("finance", "financial", "fin_")):
+            domain = context.get("financial_domain", "business_finance")
+            currency = context.get("currency", "USD")
+            target_entity = context.get("target_entity") or context.get("company") or "Financial Target"
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Ingest, validate, and normalize financial dataset & context",
+                    "action": f"Extract financial context for '{target_entity}', validate statements/transactions, detect missing values, and normalize currency ({currency})",
+                    "tool": "financial_data_engine",
+                    "expected_outcome": "Clean, normalized financial dataset with verified currency metadata and provenance",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Execute deterministic financial calculations & ratio analysis",
+                    "action": f"Compute deterministic metrics (margins, growth, liquidity, solvency, ROI, CAGR, NPV/IRR) for '{subgoal or goal}'",
+                    "tool": "financial_calculation_engine",
+                    "expected_outcome": "Reproducible calculations with formulas, inputs, unit awareness, and zero LLM arithmetic",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Perform financial modeling, scenario projections & anomaly detection",
+                    "action": "Run multi-scenario projections (Base, Best, Worst, Custom), 2D sensitivity matrix, and detect transaction anomalies/outliers",
+                    "tool": "financial_modeling_engine",
+                    "expected_outcome": "Validated financial model scenarios, sensitivity tables, and potential anomalies logged",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Cross-check accounting identities, enforce safety gates & compile report",
+                    "action": "Verify accounting balance identities, enforce authorization safety gates for any high-impact actions, and assemble audit-ready financial report",
+                    "tool": "cross_check_and_reporting_engine",
+                    "expected_outcome": "Auditable financial intelligence report with provenance, confidence ratings, and verified evidence",
+                },
+            ]
+
+            verification = {
+                "action": "Deterministic accounting identity check, calculation cross-verification, and safety gate audit",
+                "expected_result": f"Financial analysis and models for '{goal}' verified with deterministic math, identity checks, and zero hallucinations",
+                "evidence_required": ["task_id", "status", "metrics_count", "calculations_verified", "anomalies_detected", "provenance_sources"],
+                "verification_method": "Deterministic formula re-evaluation, accounting identity validation (Assets = Liabilities + Equity), and transaction audit trail",
+                "completion_criteria": ["All calculations mathematically verified", "Zero unverified or fabricated financial claims", "Logged in nova_finance_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["DATA_MISMATCH", "UNAUTHORIZED_ACTION", "PARSING_FAILURE", "CALCULATION_ERROR", "CURRENCY_CONVERSION_ERROR", "STALE_DATA"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["revalidate_inputs", "fallback_to_safe_scenario", "recheck_currency_rates", "flag_provisional_estimate"],
+                    "prohibited_actions": ["fabricate_missing_numbers", "bypass_authorization_gate", "execute_unconfirmed_transfers", "silent_currency_mixing"],
+                },
+                "stop_conditions": ["unauthorized_high_impact_action", "unresolvable_accounting_imbalance", "corrupted_financial_ledger"],
+                "escalation": "Escalate to Nova Master with exact discrepancy breakdown and financial risk assessment",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["task_id", "status", "metrics_count", "calculations_verified", "anomalies_detected", "provenance_sources"],
+                "completion_criteria": ["Deterministic financial verification passed", "Zero fake financial data claims"],
+            }
+
+        # ── 14. Generic / Default Specialist ──────────────────────────
         else:
             steps = [
                 {
