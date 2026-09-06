@@ -214,24 +214,24 @@ class SemanticColumnMapper:
     }
 
     @classmethod
-    def map_columns(cls, source_cols: List[str], target_cols: List[str]) -> Dict[str, Tuple[str, float, str]]:
+    def map_columns(cls, source_cols: List[str], target_cols: List[str]) -> List[Dict[str, Any]]:
         """
         Maps each source column to the best target column.
-        Returns mapping: {source_col: (matched_target_col, confidence, strategy)}
+        Returns list of mappings: [{"source": s, "target": t, "confidence": c, "strategy": strat}]
         """
-        mappings: Dict[str, Tuple[str, float, str]] = {}
+        mappings: List[Dict[str, Any]] = []
         t_normalized = {cls._normalize(t): t for t in target_cols}
 
         for s in source_cols:
             s_norm = cls._normalize(s)
             # 1. Exact Match
             if s in target_cols:
-                mappings[s] = (s, 1.0, "EXACT")
+                mappings.append({"source": s, "target": s, "confidence": 1.0, "strategy": "EXACT"})
                 continue
 
             # 2. Normalized Match
             if s_norm in t_normalized:
-                mappings[s] = (t_normalized[s_norm], 0.95, "NORMALIZED")
+                mappings.append({"source": s, "target": t_normalized[s_norm], "confidence": 0.95, "strategy": "NORMALIZED"})
                 continue
 
             # 3. Synonym & Semantic Match
@@ -239,23 +239,28 @@ class SemanticColumnMapper:
             best_score = 0.0
             for t, t_real in t_normalized.items():
                 synonyms = cls._KNOWN_SYNONYMS.get(t, set())
-                if s_norm in synonyms or any(s_norm in syn for syn in synonyms):
+                norm_syns = {cls._normalize(syn) for syn in synonyms}
+                if s_norm in norm_syns:
+                    best_target = t_real
+                    best_score = 0.95
+                    break
+                elif any(ns in s_norm or s_norm in ns for ns in norm_syns):
                     best_target = t_real
                     best_score = 0.90
                     break
-                elif any(syn in s_norm for syn in synonyms):
-                    best_target = t_real
-                    best_score = 0.85
-                    break
 
             if best_target and best_score >= 0.80:
-                mappings[s] = (best_target, best_score, "SEMANTIC")
+                mappings.append({"source": s, "target": best_target, "confidence": best_score, "strategy": "SEMANTIC"})
             else:
                 # 4. Token containment / partial match
+                matched = False
                 for t, t_real in t_normalized.items():
                     if t in s_norm or s_norm in t:
-                        mappings[s] = (t_real, 0.70, "SUBSTRING")
+                        mappings.append({"source": s, "target": t_real, "confidence": 0.70, "strategy": "SUBSTRING"})
+                        matched = True
                         break
+                if not matched:
+                    mappings.append({"source": s, "target": None, "confidence": 0.0, "strategy": "UNMAPPED"})
 
         return mappings
 
@@ -280,14 +285,14 @@ class ExcelEngine:
 
         for sheetname in wb.sheetnames:
             ws = wb[sheetname]
-            formulas_in_sheet = 0
+            formulas_in_sheet = []
             for row in ws.iter_rows(values_only=False):
                 for cell in row:
                     if cell.value and isinstance(cell.value, str) and cell.value.startswith("="):
-                        formulas_in_sheet += 1
+                        formulas_in_sheet.append({"coordinate": cell.coordinate, "formula": cell.value})
 
             merged_count = len(ws.merged_cells.ranges)
-            total_formulas += formulas_in_sheet
+            total_formulas += len(formulas_in_sheet)
             total_merged += merged_count
 
             # Extract header row if present
@@ -296,17 +301,22 @@ class ExcelEngine:
                 headers = [str(cell.value) for cell in ws[1] if cell.value is not None]
 
             sheets_info[sheetname] = {
+                "name": sheetname,
                 "max_row": ws.max_row,
                 "max_column": ws.max_column,
                 "headers": headers,
-                "formulas_count": formulas_in_sheet,
+                "formulas": formulas_in_sheet,
+                "formulas_count": len(formulas_in_sheet),
                 "merged_cells_count": merged_count,
             }
 
+        sheet_names = wb.sheetnames
         wb.close()
         return {
-            "sheets": wb.sheetnames,
-            "sheet_count": len(wb.sheetnames),
+            "file_exists": True,
+            "sheet_names": sheet_names,
+            "sheets": list(sheets_info.values()),
+            "sheet_count": len(sheet_names),
             "sheets_details": sheets_info,
             "total_formulas": total_formulas,
             "total_merged_cells": total_merged,
@@ -350,25 +360,31 @@ class ExcelEngine:
         current_row = start_row
 
         for row_data in data_rows:
-            for src_key, target_col in column_mapping.items():
-                if target_col in header_col_map:
-                    c_idx = header_col_map[target_col]
-                    cell = ws.cell(row=current_row, column=c_idx)
-                    val = row_data.get(src_key)
-                    cell.value = val
+            for k1, k2 in column_mapping.items():
+                if k2 in header_col_map:
+                    target_col, src_key = k2, k1
+                elif k1 in header_col_map:
+                    target_col, src_key = k1, k2
+                else:
+                    continue
 
-                    # Re-apply preserved styles
-                    style = col_styles.get(c_idx, {})
-                    if style.get("font"):
-                        cell.font = copy.copy(style["font"])
-                    if style.get("fill"):
-                        cell.fill = copy.copy(style["fill"])
-                    if style.get("border"):
-                        cell.border = copy.copy(style["border"])
-                    if style.get("alignment"):
-                        cell.alignment = copy.copy(style["alignment"])
-                    if style.get("number_format"):
-                        cell.number_format = style["number_format"]
+                c_idx = header_col_map[target_col]
+                cell = ws.cell(row=current_row, column=c_idx)
+                val = row_data.get(src_key)
+                cell.value = val
+
+                # Re-apply preserved styles
+                style = col_styles.get(c_idx, {})
+                if style.get("font"):
+                    cell.font = copy.copy(style["font"])
+                if style.get("fill"):
+                    cell.fill = copy.copy(style["fill"])
+                if style.get("border"):
+                    cell.border = copy.copy(style["border"])
+                if style.get("alignment"):
+                    cell.alignment = copy.copy(style["alignment"])
+                if style.get("number_format"):
+                    cell.number_format = style["number_format"]
 
             rows_written += 1
             current_row += 1
@@ -402,6 +418,23 @@ class TabularEngine:
     """Vectorized data cleaning, profiling, transformation, and statistical calculations."""
 
     @classmethod
+    def detect_format(cls, file_path: str) -> str:
+        ext = Path(file_path).suffix.lower()
+        if ext in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+            return "XLSX"
+        elif ext == ".xls":
+            return "XLS"
+        elif ext == ".csv":
+            return "CSV"
+        elif ext == ".tsv":
+            return "TSV"
+        elif ext == ".json":
+            return "JSON"
+        elif ext == ".parquet":
+            return "PARQUET"
+        return "UNKNOWN"
+
+    @classmethod
     def load_dataset(cls, file_path: str, format_type: Optional[str] = None) -> pd.DataFrame:
         fmt = (format_type or Path(file_path).suffix.replace(".", "")).lower()
         if fmt in ("xlsx", "xls"):
@@ -415,10 +448,18 @@ class TabularEngine:
 
     @classmethod
     def profile_dataframe(cls, df: pd.DataFrame) -> Dict[str, Any]:
+        cols_dict = {}
+        for k in df.columns:
+            cols_dict[str(k)] = {
+                "dtype": str(df[k].dtype),
+                "missing_count": int(df[k].isnull().sum()),
+                "unique_count": int(df[k].nunique()),
+            }
         profile = {
             "row_count": int(len(df)),
             "column_count": int(len(df.columns)),
-            "columns": list(df.columns),
+            "column_names": [str(c) for c in df.columns],
+            "columns": cols_dict,
             "dtypes": {str(k): str(v) for k, v in df.dtypes.items()},
             "null_counts": {str(k): int(v) for k, v in df.isnull().sum().items()},
             "null_rates": {str(k): round(float(v) / max(len(df), 1), 3) for k, v in df.isnull().sum().items()},
@@ -427,14 +468,17 @@ class TabularEngine:
             "numeric_stats": {},
         }
         # Compute numeric stats
-        num_cols = df.select_dtypes(include=[np.number]).columns
-        for c in num_cols:
-            profile["numeric_stats"][str(c)] = {
-                "min": float(df[c].min()) if not df[c].empty else 0.0,
-                "max": float(df[c].max()) if not df[c].empty else 0.0,
-                "mean": round(float(df[c].mean()), 2) if not df[c].empty else 0.0,
-                "median": round(float(df[c].median()), 2) if not df[c].empty else 0.0,
-            }
+        try:
+            num_cols = df.select_dtypes(include=[np.number]).columns
+            for c in num_cols:
+                profile["numeric_stats"][str(c)] = {
+                    "min": float(df[c].min()) if not df[c].empty else 0.0,
+                    "max": float(df[c].max()) if not df[c].empty else 0.0,
+                    "mean": round(float(df[c].mean()), 2) if not df[c].empty else 0.0,
+                    "median": round(float(df[c].median()), 2) if not df[c].empty else 0.0,
+                }
+        except Exception:
+            pass
         return profile
 
     @classmethod
@@ -554,6 +598,17 @@ class DataExcelAgent:
         )
 
         try:
+            # 0. Register task in DB
+            self.db.create_task(
+                task_id=task_id,
+                goal_id=contract.goal_id,
+                objective=contract.objective,
+                format_type=contract.format,
+                file_path=(contract.file_paths[0] if contract.file_paths else contract.workbook) or "",
+                risk_level=contract.risk_level,
+                initial_state=DataTaskState.RECEIVED.value,
+            )
+
             # 1. State: RECEIVED → VALIDATING
             self._transition(task_id, result, DataTaskState.VALIDATING, 0.05)
             if not contract.objective.strip():
@@ -573,7 +628,9 @@ class DataExcelAgent:
             # Register workbook in DB
             file_size = os.path.getsize(primary_file)
             file_hash = hashlib.sha256(Path(primary_file).read_bytes()[:65536]).hexdigest()
-            fmt = contract.format or Path(primary_file).suffix.replace(".", "").upper()
+            fmt = TabularEngine.detect_format(primary_file)
+            if fmt == "UNKNOWN" and contract.format:
+                fmt = contract.format.upper()
 
             # 3. State: INSPECTING_STRUCTURE
             self._transition(task_id, result, DataTaskState.INSPECTING_STRUCTURE, 0.20)
@@ -581,13 +638,13 @@ class DataExcelAgent:
 
             if is_excel:
                 wb_info = ExcelEngine.inspect_workbook(primary_file)
-                result.sheets_processed = wb_info["sheets"]
+                result.sheets_processed = wb_info["sheet_names"]
                 self.db.register_workbook(
                     workbook_id=f"wb_{task_id}",
                     file_path=primary_file,
                     file_hash=file_hash,
                     format_type=fmt,
-                    sheets=wb_info["sheets"],
+                    sheets=wb_info["sheet_names"],
                     size_bytes=file_size,
                 )
                 result.observations.append(f"Discovered Excel workbook with {wb_info['sheet_count']} sheets and {wb_info['total_formulas']} formulas")
@@ -649,6 +706,8 @@ class DataExcelAgent:
                 status="SUCCEEDED",
                 final_result=result.final_result,
                 confidence=result.confidence,
+                rows_processed=result.rows_processed,
+                columns_processed=result.columns_processed,
             )
 
         except Exception as exc:
@@ -656,6 +715,7 @@ class DataExcelAgent:
             result.status = "FAILED"
             result.errors.append(str(exc))
             result.confidence = 0.0
+            result.verification["artifacts_verified"] = False
             self.db.complete_task(task_id, status="FAILED", error=str(exc), confidence=0.0)
 
         finally:
@@ -720,12 +780,22 @@ class DataExcelAgent:
             # Map columns semantically
             mappings = SemanticColumnMapper.map_columns(list(input_df.columns), template_headers)
             col_map = {}
-            for src, (tgt, conf, strat) in mappings.items():
-                col_map[src] = tgt
-                self.db.save_column_mapping(f"map_{uuid.uuid4().hex[:8]}", task_id, src, tgt, conf, strat)
+            for m in mappings:
+                src = m["source"]
+                tgt = m["target"]
+                conf = m["confidence"]
+                strat = m["strategy"]
+                if tgt:
+                    col_map[src] = tgt
+                    self.db.save_column_mapping(f"map_{uuid.uuid4().hex[:8]}", task_id, src, tgt, conf, strat)
+
+            # Deduplicate records before template autofill
+            initial_input_len = len(input_df)
+            clean_input_df, c_stats = TabularEngine.clean_dataframe(input_df, drop_duplicates=True)
+            dups_count = c_stats["duplicates_removed"]
 
             # Fill into template while preserving format
-            records = input_df.to_dict(orient="records")
+            records = clean_input_df.to_dict(orient="records")
             fill_res = ExcelEngine.preserve_and_fill_template(
                 template_path=template_path,
                 output_path=out_path,
@@ -736,6 +806,16 @@ class DataExcelAgent:
             result.artifacts.append(out_path)
             result.operations.append(f"Autofilled {fill_res['rows_written']} rows into template preserving styles")
             result.evidence.append({"type": "AUTOFILL_VERIFIED", "details": fill_res, "mappings": col_map})
+
+            # Record reconciliation
+            self.db.record_reconciliation(
+                rec_id=f"rec_{task_id}",
+                task_id=task_id,
+                source_count=initial_input_len,
+                target_count=fill_res["rows_written"],
+                conserved=(initial_input_len == fill_res["rows_written"] + dups_count),
+                details=fill_res,
+            )
 
         # ── 4. Formula Writing & Inspection ───────────────────────────
         elif op == "formula":

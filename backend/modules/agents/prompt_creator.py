@@ -581,7 +581,7 @@ class AgentPersonalizer:
             }
 
         # ── 3. Developer / Code Agent ─────────────────────────────────
-        elif "dev" in agent_id or "code" in agent_id:
+        elif ("dev" in agent_id and "devops" not in agent_id and "deploy" not in agent_id) or "code" in agent_id:
             steps = [
                 {
                     "step_id": 1,
@@ -803,6 +803,14 @@ class AgentPersonalizer:
                 "escalation": "Escalate to Nova Master with exact SQL/Mongo error and state snapshot",
             }
 
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["physical_integrity", "query_hash", "rows_affected", "evidence"],
+                "completion_criteria": ["Database state verified", "Zero corruption"],
+            }
+
         # ── 7. Data / Excel Agent ─────────────────────────────────────
         elif "data" in agent_id or "excel" in agent_id or "spreadsheet" in agent_id:
             file_path = context.get("workbook") or context.get("path") or "spreadsheet.xlsx"
@@ -865,7 +873,132 @@ class AgentPersonalizer:
                 "completion_criteria": ["Physical output verified", "Formatting intact"],
             }
 
-        # ── 8. Generic / Default Specialist ───────────────────────────
+        # ── 8. Testing / QA Specialist Agent ─────────────────────────
+        elif "qa" in agent_id or "test" in agent_id:
+            target_sys = context.get("system_under_test") or context.get("target") or "nova_system"
+            test_type = context.get("test_type", "SYSTEM")
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Inspect test target, environment, and requirements",
+                    "action": f"Inspect '{target_sys}' environment, runtime versions, listening ports, and map requirements",
+                    "tool": "environment_inspector",
+                    "expected_outcome": "Environment snapshot cataloged and acceptance criteria defined",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Generate or select prioritized test cases and prepare isolated test environment",
+                    "action": f"Formulate test plan for {test_type}, generate P0-P3 test cases, and create isolated fixtures",
+                    "tool": "test_case_engine",
+                    "expected_outcome": "Test plan registered with prioritized test cases and isolated fixtures prepared",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Execute tests deterministically and collect independent evidence",
+                    "action": f"Execute test cases on '{target_sys}', capture exit code, stdout, stderr, and evaluate against acceptance criteria",
+                    "tool": "test_execution_engine",
+                    "expected_outcome": "All tests executed with tangible proof; zero false green on non-zero exit or empty output",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Classify failures, reproduce bugs, perform regression, and produce final QA verdict",
+                    "action": "Classify any failures (PRODUCT_BUG vs TEST_BUG vs FLAKY), reproduce under identical conditions, verify fixes, and compute verdict",
+                    "tool": "qa_verdict_engine",
+                    "expected_outcome": "Structured QA verdict (PASS/FAIL/FLAKY) with reproducible bug reports where applicable",
+                },
+            ]
+
+            verification = {
+                "action": "Independent quality assurance and tangible evidence audit",
+                "expected_result": f"System under test '{target_sys}' validated against explicit acceptance criteria with zero unverified claims",
+                "evidence_required": ["final_verdict", "executed_tests", "passed", "failed", "evidence", "artifacts"],
+                "verification_method": "Deterministic test execution, exit code verification, and physical state readback",
+                "completion_criteria": ["All test cases evaluated", "No false passes", "Audit logged in nova_testing_qa.db"],
+            }
+
+            failure = {
+                "error_classification": ["PRODUCT_BUG", "TEST_BUG", "ENVIRONMENT_FAILURE", "DEPENDENCY_FAILURE", "FLAKY", "TIMEOUT"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["reproduce_failure", "retry_bounded_for_flaky", "diagnose_layer", "cleanup_fixtures"],
+                    "prohibited_actions": ["fabricate_test_results", "hide_failures", "mark_flaky_as_stable"],
+                },
+                "stop_conditions": ["environment_unrecoverable", "timeout_exceeded"],
+                "escalation": "Escalate structured bug report to Developer Agent and Nova Master with reproduction steps",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["final_verdict", "tests_total", "passed", "failed", "evidence", "confidence"],
+                "completion_criteria": ["Independent QA verdict delivered", "Evidence collected"],
+            }
+
+        # ── 9. DevOps / Deployment Specialist Agent ──────────────────
+        elif "devops" in agent_id or "deploy" in agent_id or "infra" in agent_id:
+            env_name = context.get("environment", "LOCAL")
+            target = context.get("target", "local_host")
+            version = context.get("release_version") or context.get("version") or "1.0.0"
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Inspect environment, inventory target, and evaluate pre-deployment gates",
+                    "action": f"Classify environment '{env_name}', check required config variables, inspect '{target}', and detect configuration drift",
+                    "tool": "pre_deployment_gate",
+                    "expected_outcome": "Environment verified, zero missing required variables, and gates passed",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Build artifact, verify cryptographic integrity, and evaluate QA gate",
+                    "action": f"Package release '{version}', verify SHA256 checksum and non-zero size, and confirm QA status",
+                    "tool": "build_engine",
+                    "expected_outcome": "Artifact verified with SHA256 hash and QA gate approved without blockers",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Acquire deployment lock and execute ordered service deployment",
+                    "action": f"Lock '{env_name}:{target}', orchestrate dependency order (migration -> backend -> worker -> frontend), and deploy",
+                    "tool": "deployment_engine",
+                    "expected_outcome": "Deployment lock held and services deployed without conflicting parallel runs",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Wait for readiness, verify health, run smoke tests, and monitor stabilization",
+                    "action": "Differentiate STARTED vs READY vs HEALTHY, run post-deployment smoke tests, and trigger rollback if unhealthy",
+                    "tool": "health_readiness_engine",
+                    "expected_outcome": "Service verified HEALTHY on physical endpoints with smoke tests passed and release marked known-good",
+                },
+            ]
+
+            verification = {
+                "action": "Physical endpoint health probe, smoke test execution, and release provenance audit",
+                "expected_result": f"Release '{version}' deployed to '{env_name}:{target}', verified HEALTHY on endpoints with zero false greens",
+                "evidence_required": ["release_id", "status", "health_status", "is_verified", "smoke_tests", "sha256_hash"],
+                "verification_method": "Real HTTP/TCP endpoint readback, process inspection, and smoke test evaluation",
+                "completion_criteria": ["Readiness reached", "Health check HTTP 200/TCP open", "Smoke tests 100% passed", "Logged in nova_devops_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["PRECHECK_GATE_FAILED", "CONFIG_DRIFT", "BUILD_FAILED", "QA_GATE_BLOCKED", "HEALTH_CHECK_FAILED", "SMOKE_TEST_FAILED"],
+                "recovery_boundaries": {
+                    "max_retries": 1,
+                    "allowed_actions": ["execute_automated_rollback", "diagnose_logs", "release_locks", "restore_known_good_release"],
+                    "prohibited_actions": ["force_deploy_unverified_code", "blind_retry_destructive_steps", "delete_production_resources"],
+                },
+                "stop_conditions": ["production_gate_unauthorized", "rollback_failed", "unresolvable_config_drift"],
+                "escalation": "Escalate deployment failure to Nova Master with exact endpoint diagnostic and rollback state",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["release_id", "version", "environment", "status", "health_status", "is_verified"],
+                "completion_criteria": ["Deployment verified healthy", "Proven release recorded"],
+            }
+
+        # ── 10. Generic / Default Specialist ──────────────────────────
         else:
             steps = [
                 {

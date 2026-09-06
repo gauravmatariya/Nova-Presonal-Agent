@@ -55,6 +55,7 @@ def cleanup_resources():
     orch.resume_paused()
     orch._lock_manager.release_all()
     set_prompt_creator_bridge(DefaultPromptCreatorBridge())
+    AgentRegistry._instance = None
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -109,8 +110,32 @@ def test_01_agent_registry_initialization():
     assert AgentCapability.DATABASE_OPERATIONS in db_agent.capabilities
     assert db_agent.adapter is not None, "Database agent must have a real adapter"
 
+    # Data / Excel Agent (Phase 4 Specialist #8) must now be ONLINE
+    data_agent = reg.get_agent("data_excel_agent")
+    assert data_agent is not None
+    assert data_agent.status == AgentStatus.ONLINE, "Data / Excel agent must be ONLINE after Phase 4 implementation"
+    assert data_agent.availability is True
+    assert AgentCapability.DATA_EXCEL_ANALYSIS in data_agent.capabilities
+    assert data_agent.adapter is not None, "Data / Excel agent must have a real adapter"
+
+    # Testing / QA Agent (Phase 4 Specialist #9) must now be ONLINE
+    qa_agent = reg.get_agent("testing_qa_agent")
+    assert qa_agent is not None
+    assert qa_agent.status == AgentStatus.ONLINE, "Testing / QA agent must be ONLINE after Phase 4 implementation"
+    assert qa_agent.availability is True
+    assert AgentCapability.TESTING_QA in qa_agent.capabilities
+    assert qa_agent.adapter is not None, "Testing / QA agent must have a real adapter"
+
+    # DevOps / Deployment Agent (Phase 4 Specialist #10) must now be ONLINE
+    devops_agent = reg.get_agent("devops_deployment_agent")
+    assert devops_agent is not None
+    assert devops_agent.status == AgentStatus.ONLINE, "DevOps / Deployment agent must be ONLINE after Phase 4 implementation"
+    assert devops_agent.availability is True
+    assert AgentCapability.DEVOPS_DEPLOYMENT in devops_agent.capabilities
+    assert devops_agent.adapter is not None, "DevOps / Deployment agent must have a real adapter"
+
     # Remaining future agents must still be UNAVAILABLE (never faked)
-    for aid in ["finance_agent", "security_agent", "data_excel_agent"]:
+    for aid in ["finance_agent", "security_agent"]:
         agent = reg.get_agent(aid)
         assert agent is not None, f"Future agent descriptor {aid} missing from registry"
         assert agent.status == AgentStatus.UNAVAILABLE, f"Future agent {aid} must be UNAVAILABLE"

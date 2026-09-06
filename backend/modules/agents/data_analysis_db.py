@@ -127,6 +127,8 @@ class DataAgentDB:
                     risk_level          TEXT DEFAULT 'LOW',
                     progress            REAL DEFAULT 0.0,
                     confidence          REAL DEFAULT 0.0,
+                    rows_processed      INTEGER DEFAULT 0,
+                    columns_processed   INTEGER DEFAULT 0,
                     status              TEXT DEFAULT 'RUNNING',
                     final_result        TEXT,
                     error               TEXT,
@@ -262,6 +264,14 @@ class DataAgentDB:
                 CREATE INDEX IF NOT EXISTS idx_workbooks_hash ON workbooks(file_hash);
                 CREATE INDEX IF NOT EXISTS idx_data_locks_expires ON resource_locks(expires_at);
                 """)
+                try:
+                    conn.execute("ALTER TABLE data_tasks ADD COLUMN rows_processed INTEGER DEFAULT 0;")
+                except Exception:
+                    pass
+                try:
+                    conn.execute("ALTER TABLE data_tasks ADD COLUMN columns_processed INTEGER DEFAULT 0;")
+                except Exception:
+                    pass
                 conn.commit()
 
     # ─────────────────────────────────────────────────────────────────
@@ -329,6 +339,8 @@ class DataAgentDB:
         final_result: Optional[str] = None,
         confidence: float = 1.0,
         error: Optional[str] = None,
+        rows_processed: int = 0,
+        columns_processed: int = 0,
     ) -> None:
         now = time.time()
         res_clean = _scrub_secrets(final_result) if final_result else None
@@ -339,15 +351,18 @@ class DataAgentDB:
                     """
                     UPDATE data_tasks
                     SET status = ?,
+                        state = ?,
                         final_result = ?,
                         confidence = ?,
                         error = ?,
                         progress = 1.0,
+                        rows_processed = ?,
+                        columns_processed = ?,
                         updated_at = ?,
                         completed_at = ?
                     WHERE task_id = ?
                     """,
-                    (status, res_clean, confidence, err_clean, now, now, task_id),
+                    (status, status, res_clean, confidence, err_clean, rows_processed, columns_processed, now, now, task_id),
                 )
                 conn.commit()
 
@@ -455,7 +470,7 @@ class DataAgentDB:
             with self._get_connection() as conn:
                 conn.execute(
                     """
-                    INSERT INTO quality_reports
+                    INSERT OR REPLACE INTO quality_reports
                         (report_id, task_id, file_path, completeness_rate, duplicate_rate, null_rate, anomalies_count, report_json, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,

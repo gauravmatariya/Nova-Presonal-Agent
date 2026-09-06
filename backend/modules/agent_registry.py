@@ -478,6 +478,94 @@ def _data_excel_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
         }
 
 
+# ─────────────────────────────────────────────────────────────────────
+# 5i. Testing / QA Specialist Agent Adapter (Phase 4 Specialist #9)
+# ─────────────────────────────────────────────────────────────────────
+
+def _testing_qa_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to TestingQAAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.testing_qa import testing_qa_adapter
+        return testing_qa_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Testing / QA Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "final_verdict": "FAIL",
+            "confidence": 0.0,
+            "tests_total": 0,
+            "passed": 0,
+            "failed": 1,
+            "flaky": 0,
+            "failures": [{"error": str(exc)}],
+            "evidence": [],
+            "verification_status": "UNVERIFIED",
+            "error": str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5j. DevOps / Deployment Specialist Agent Adapter (Phase 4 Specialist #10)
+# ─────────────────────────────────────────────────────────────────────
+
+def _devops_deployment_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to DevOpsAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.devops import devops_deployment_adapter
+        return devops_deployment_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] DevOps / Deployment Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "environment": "UNKNOWN",
+            "target": "UNKNOWN",
+            "is_verified": False,
+            "health_status": "UNKNOWN",
+            "confidence": 0.0,
+            "error": str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5k. Communications Specialist Agent Adapter (Phase 4 Specialist #11)
+# ─────────────────────────────────────────────────────────────────────
+
+def _communications_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to CommunicationsAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.communications import communications_adapter
+        return communications_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Communications Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "channel": "UNKNOWN",
+            "recipient": "UNKNOWN",
+            "thread": None,
+            "message_reference": None,
+            "attachment_references": [],
+            "delivery_state": "FAILED",
+            "confidence": 0.0,
+            "error": str(exc),
+            "errors": [str(exc)],
+            "verification": {"passed": False, "verified": False},
+        }
+
 
 # ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
@@ -720,7 +808,83 @@ class AgentRegistry:
             max_concurrency = 4,
         ))
 
-        # 2h. Pre-register Future Specialists (Marked UNAVAILABLE)
+        # 2h. Register Testing / QA Agent (ONLINE — Phase 4 Specialist #9)
+        self.register_agent(AgentDescriptor(
+            agent_id     = "testing_qa_agent",
+            name         = "Nova Testing & QA Specialist Agent",
+            version      = "1.0.0",
+            status       = AgentStatus.ONLINE,
+            capabilities = {AgentCapability.TESTING_QA, AgentCapability.TASK_VERIFICATION},
+            tools        = [
+                "environment_inspector",
+                "test_strategy_engine",
+                "requirement_mapper",
+                "test_case_engine",
+                "fixture_manager",
+                "test_execution_engine",
+                "evidence_collector",
+                "failure_classifier",
+                "failure_reproducer",
+                "bug_reporter",
+                "regression_runner",
+                "flaky_detector",
+                "performance_tester",
+                "recovery_tester",
+                "resource_lock",
+            ],
+            database_reference   = "nova_testing_qa.db",
+            memory_reference     = "qa_knowledge",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH"},
+            supported_task_types = [
+                "qa_task", "test_task", "regression_task", "bug_verification_task",
+                "flaky_check_task", "performance_test_task", "system_test_task",
+                "integration_test_task",
+            ],
+            availability    = True,
+            adapter         = _testing_qa_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2i. Register DevOps / Deployment Agent (ONLINE — Phase 4 Specialist #10)
+        self.register_agent(AgentDescriptor(
+            agent_id     = "devops_deployment_agent",
+            name         = "Nova DevOps & Deployment Specialist Agent",
+            version      = "1.0.0",
+            status       = AgentStatus.ONLINE,
+            capabilities = {
+                AgentCapability.DEVOPS_DEPLOYMENT,
+                AgentCapability.SYSTEM_MANAGEMENT,
+                AgentCapability.TASK_VERIFICATION,
+            },
+            tools        = [
+                "environment_manager",
+                "infrastructure_inventory",
+                "release_manager",
+                "artifact_engine",
+                "build_engine",
+                "pre_deployment_gate",
+                "qa_gate",
+                "deployment_engine",
+                "health_readiness_engine",
+                "smoke_test_engine",
+                "rollback_engine",
+                "incident_manager",
+                "resource_lock",
+            ],
+            database_reference   = "nova_devops_agent.db",
+            memory_reference     = "devops_knowledge",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH", "PRIVILEGED"},
+            supported_task_types = [
+                "deploy_task", "release_task", "build_task", "rollback_task",
+                "infrastructure_task", "health_check_task", "smoke_test_task",
+                "drift_check_task", "incident_task",
+            ],
+            availability    = True,
+            adapter         = _devops_deployment_adapter,
+            max_concurrency = 3,
+        ))
+
+        # 2j. Pre-register Future Specialists (Marked UNAVAILABLE)
         future_agents = [
             ("communications_agent", "External Comms & WhatsApp Agent", {AgentCapability.COMMUNICATIONS}),
 
@@ -750,7 +914,12 @@ class AgentRegistry:
 
     def get_agent(self, agent_id: str) -> Optional[AgentDescriptor]:
         with self._lock:
-            return self._agents.get(agent_id.lower()) or self._agents.get(agent_id)
+            key = agent_id.lower()
+            if key in ("qa_agent", "testing_agent"):
+                key = "testing_qa_agent"
+            elif key in ("devops_agent", "deployment_agent", "infra_agent"):
+                key = "devops_deployment_agent"
+            return self._agents.get(key) or self._agents.get(agent_id)
 
     def list_agents(self) -> List[AgentDescriptor]:
         with self._lock:

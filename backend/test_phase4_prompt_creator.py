@@ -116,10 +116,10 @@ def test_03_developer_packet_capability_check():
     """TEST 3: 'Fix this project' generates Developer packet only if capability is available."""
     agent = PromptCreatorAgent()
 
-    # developer_agent is currently UNAVAILABLE in registry
+    # finance_agent is currently UNAVAILABLE in registry
     packet = agent.create_task_packet(
         input_data={"task_id": "t3_dev", "goal": "Fix this project bugs", "context": {"path": "/app/src"}},
-        target_agent_id="developer_agent",
+        target_agent_id="finance_agent",
     )
 
     assert packet.status == PacketStatus.UNSUPPORTED_CAPABILITY.value
@@ -353,11 +353,11 @@ def test_11_future_web_task_preparation():
     # Verify that an unavailable agent still triggers UNSUPPORTED_CAPABILITY
     unavail_packet = agent.create_task_packet(
         input_data={
-            "task_id": "dev_01",
-            "goal": "Build full stack app",
+            "task_id": "fin_01",
+            "goal": "Process financial ledger",
             "context": {},
         },
-        target_agent_id="developer_agent",
+        target_agent_id="finance_agent",
     )
     assert unavail_packet.status == PacketStatus.UNSUPPORTED_CAPABILITY.value
 

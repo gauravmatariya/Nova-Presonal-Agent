@@ -25,6 +25,7 @@ Comprehensive Test Suite covering all 80 Acceptance Criteria:
 import os
 import sys
 import time
+import uuid
 import tempfile
 import pytest
 from pathlib import Path
@@ -72,9 +73,8 @@ def temp_dir():
 
 
 @pytest.fixture
-def test_db(temp_dir):
-    db_path = temp_dir / "test_nova_data.db"
-    return DataAgentDB(str(db_path))
+def test_db():
+    return DataAgentDB(":memory:")
 
 
 @pytest.fixture
@@ -275,7 +275,7 @@ def test_template_format_preservation_and_autofill(temp_dir, sample_template_exc
     mappings = SemanticColumnMapper.map_columns(list(clean_df.columns), template_headers)
     col_map = {m["target"]: m["source"] for m in mappings if m["target"]}
 
-    filled_path = ExcelEngine.preserve_and_fill_template(
+    fill_res = ExcelEngine.preserve_and_fill_template(
         template_path=sample_template_excel,
         output_path=out_file,
         data_rows=clean_df.to_dict(orient="records"),
@@ -283,11 +283,12 @@ def test_template_format_preservation_and_autofill(temp_dir, sample_template_exc
         start_row=2,
     )
 
-    assert os.path.exists(filled_path)
-    assert os.path.getsize(filled_path) > 0
+    assert os.path.exists(out_file)
+    assert os.path.getsize(out_file) > 0
+    assert fill_res["rows_written"] == 4
 
     # Reopen and physically inspect cells & styles
-    wb = openpyxl.load_workbook(filled_path)
+    wb = openpyxl.load_workbook(out_file)
     ws = wb.active
 
     # Check headers intact
@@ -515,18 +516,19 @@ def test_agent_registry_dispatch(temp_dir, sample_csv):
     assert AgentCapability.DATA_EXCEL_ANALYSIS in agent_desc.capabilities
     assert AgentCapability.TASK_VERIFICATION in agent_desc.capabilities
 
+    tid = f"dispatch_{uuid.uuid4().hex[:8]}"
     packet = AgentAssignmentPacket(
-        task_id="dispatch_test_001",
+        task_id=tid,
         goal_id="goal_001",
-        goal="Profile student records",
+        goal=f"Profile student records {tid}",
         subgoal="Count students and null rates",
-        context={"workbook": sample_csv, "operation": "profile", "path": sample_csv},
+        context={"workbook": sample_csv, "operation": "profile", "path": sample_csv, "force_dispatch": True},
     )
 
     dispatch_res = registry.dispatch_to_agent("data_excel_agent", packet)
 
     assert dispatch_res["success"] is True
-    assert dispatch_res["task_id"] == "dispatch_test_001"
+    assert dispatch_res["task_id"] == tid
     assert dispatch_res["status"] == "SUCCEEDED"
     assert dispatch_res["rows_processed"] == 5
 
@@ -538,12 +540,13 @@ def test_agent_registry_dispatch(temp_dir, sample_csv):
 def test_prompt_creator_personalization(sample_csv):
     """Verifies Prompt Creator transforms assignment packet into specialist-tuned instructions."""
     pc = PromptCreatorAgent()
+    tid = f"pc_{uuid.uuid4().hex[:8]}"
     packet = AgentAssignmentPacket(
-        task_id="pc_test_001",
+        task_id=tid,
         goal_id="goal_001",
-        goal="Fill template with student data",
+        goal=f"Fill template with student data {tid}",
         subgoal="Autofill student records preserving formatting",
-        context={"workbook": sample_csv, "operation": "autofill"},
+        context={"workbook": sample_csv, "operation": "autofill", "force_dispatch": True},
     )
 
     task_packet = pc.create_task_packet(packet, target_agent_id="data_excel_agent")
@@ -566,17 +569,17 @@ def test_resource_locking(test_db):
     res = "students_workbook.xlsx"
 
     # Acquire lock for task 1
-    locked = test_db.acquire_lock("lock_1", "task_1", res)
+    locked = test_db.acquire_lock(res, "task_1")
     assert locked is True
 
     # Try acquiring lock for task 2 on same resource
-    locked_2 = test_db.acquire_lock("lock_2", "task_2", res)
+    locked_2 = test_db.acquire_lock(res, "task_2")
     assert locked_2 is False
 
     # Release lock for task 1
-    released = test_db.release_lock("lock_1", "task_1")
+    released = test_db.release_lock(res, "task_1")
     assert released is True
 
     # Now task 2 can acquire
-    locked_3 = test_db.acquire_lock("lock_3", "task_2", res)
+    locked_3 = test_db.acquire_lock(res, "task_2")
     assert locked_3 is True
