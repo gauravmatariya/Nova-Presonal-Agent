@@ -63,16 +63,19 @@ def test_01_web_browsing_session_initialization_and_lifecycle():
     # Update lifecycle to READY -> ACTIVE -> CLOSED
     db.update_session(sess_id, status="READY", window_id="Window 1")
     sess = db.get_session(sess_id)
+    assert sess is not None
     assert sess["status"] == "READY"
     assert sess["window_id"] == "Window 1"
 
     db.update_session(sess_id, status="ACTIVE", target_domain="youtube.com")
     sess = db.get_session(sess_id)
+    assert sess is not None
     assert sess["status"] == "ACTIVE"
     assert sess["target_domain"] == "youtube.com"
 
     db.update_session(sess_id, status="CLOSED", closed=True)
     sess = db.get_session(sess_id)
+    assert sess is not None
     assert sess["status"] == "CLOSED"
     assert sess["closed_at"] is not None
 
@@ -127,7 +130,7 @@ def test_03_contextual_search_intelligence():
 
     action, query = agent.target_resolver.resolve_action_intent("Jethalal search karo")
     assert action == "search"
-    assert "Jethalal" in query
+    assert query is not None and "Jethalal" in query
 
     c = BrowserTaskContract(
         task_id="task_search_jetha",

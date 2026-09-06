@@ -222,7 +222,7 @@ def _os_agent_v2_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
         return {
             "success":             success,
             "task_id":             res.task_id,
-            "status":              res.status.value if hasattr(res.status, "value") else str(res.status),
+            "status":              res.status,
             "progress":            res.progress,
             "actions_taken":       res.actions_taken,
             "evidence":            res.evidence,
@@ -360,6 +360,126 @@ def _web_browsing_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
 
 
 # ─────────────────────────────────────────────────────────────────────
+# 5f. Developer / Code Agent Adapter (Phase 4 Specialist #6)
+# ─────────────────────────────────────────────────────────────────────
+
+def _developer_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to DeveloperAgent.
+    Lazy-imports to avoid circular imports at module startup.
+
+    The Developer Agent is a full software-engineering specialist:
+      - Project discovery (language, framework, package manager)
+      - Repository inspection (git branch, status, dirty files)
+      - Architecture mapping
+      - Code search + safe file editing (3-way conflict detection)
+      - Test execution with real exit-code verification
+      - Autonomous debug loop
+      - Git workflow (policy-gated commit/push)
+      - No fake success — SUCCEEDED only on real evidence
+    """
+    try:
+        from modules.agents.coding import developer_agent_adapter
+        return developer_agent_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Developer Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success":             False,
+            "task_id":             packet.task_id,
+            "status":              "FAILED",
+            "progress":            0.0,
+            "confidence":          0.0,
+            "final_result":        None,
+            "files_inspected":     [],
+            "files_modified":      [],
+            "files_created":       [],
+            "files_deleted":       [],
+            "commands_run":        [],
+            "tests_run":           [],
+            "builds_run":          [],
+            "evidence":            [],
+            "verification":        {"status": "FAILED"},
+            "failures":            [str(exc)],
+            "error":               str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5g. Database Agent Adapter (Phase 4 Specialist #7)
+# ─────────────────────────────────────────────────────────────────────
+
+def _database_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to DatabaseAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.database import database_agent_adapter
+        return database_agent_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Database Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success":             False,
+            "task_id":             packet.task_id,
+            "status":              "FAILED",
+            "progress":            0.0,
+            "confidence":          0.0,
+            "final_result":        None,
+            "objects_inspected":   [],
+            "operations_performed":[],
+            "queries_executed":    [],
+            "migrations":          [],
+            "backup_artifacts":    [],
+            "restore_artifacts":   [],
+            "observations":        [],
+            "evidence":            [],
+            "verification":        {"passed": False},
+            "errors":              [str(exc)],
+            "error":               str(exc),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5h. Data / Excel Specialist Agent Adapter (Phase 4 Specialist #8)
+# ─────────────────────────────────────────────────────────────────────
+
+def _data_excel_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to DataExcelAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.data_analysis import data_excel_adapter
+        return data_excel_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Data / Excel Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success":             False,
+            "task_id":             packet.task_id,
+            "status":              "FAILED",
+            "progress":            0.0,
+            "confidence":          0.0,
+            "final_result":        None,
+            "input_files":         [],
+            "sheets_processed":    0,
+            "rows_processed":      0,
+            "columns_processed":   0,
+            "operations":          [],
+            "changes":             [],
+            "formulas":            [],
+            "formatting_changes":  [],
+            "artifacts":           [],
+            "observations":        [],
+            "statistics":          {},
+            "evidence":            [],
+            "verification":        {"artifacts_verified": False},
+            "errors":              [str(exc)],
+            "error":               str(exc),
+        }
+
+
+
+# ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
 # ─────────────────────────────────────────────────────────────────────
 
@@ -484,14 +604,126 @@ class AgentRegistry:
             max_concurrency = 4,
         ))
 
-        # 2e. Pre-register 11 Future Specialists (Marked UNAVAILABLE)
+        # 2e. Register Developer / Code Agent (ONLINE — Phase 4 Specialist #6)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "developer_agent",
+            name        = "Nova Developer / Code Agent",
+            version     = "1.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {
+                AgentCapability.CODE_DEVELOPMENT,
+                AgentCapability.TESTING_QA,
+                AgentCapability.DEVOPS_DEPLOYMENT,
+                AgentCapability.FILE_SYSTEM,
+                AgentCapability.TASK_VERIFICATION,
+            },
+            tools       = [
+                "project_discovery",
+                "repo_inspector",
+                "arch_mapper",
+                "code_search",
+                "safe_file_editor",
+                "conflict_detector",
+                "impact_analyzer",
+                "test_runner",
+                "build_runner",
+                "runtime_verifier",
+                "debug_loop",
+                "git_manager",
+                "model_router",
+                "resource_lock",
+            ],
+            database_reference   = "nova_developer_agent.db",
+            memory_reference     = "developer_knowledge",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH"},
+            supported_task_types = [
+                "code_task", "fix_task", "feature_task", "refactor_task",
+                "review_task", "test_task", "build_task", "git_task",
+                "debug_task", "migration_task",
+            ],
+            availability    = True,
+            adapter         = _developer_agent_adapter,
+            max_concurrency = 3,
+        ))
+
+        # 2f. Register Database Agent (ONLINE — Phase 4 Specialist #7)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "database_agent",
+            name        = "Nova Database Engineering & Intelligence Specialist Agent",
+            version     = "1.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {
+                AgentCapability.DATABASE_OPERATIONS,
+                AgentCapability.TASK_VERIFICATION,
+                AgentCapability.SYSTEM_DIAGNOSTICS,
+            },
+            tools       = [
+                "db_discovery",
+                "schema_inspector",
+                "query_engine",
+                "transaction_manager",
+                "index_manager",
+                "migration_engine",
+                "backup_engine",
+                "restore_engine",
+                "integrity_checker",
+                "performance_analyzer",
+                "data_profiler",
+                "resource_lock",
+            ],
+            database_reference   = "nova_database_agent.db",
+            memory_reference     = "database_knowledge",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH", "DESTRUCTIVE"},
+            supported_task_types = [
+                "db_task", "query_task", "schema_task", "migration_task",
+                "backup_task", "restore_task", "integrity_task",
+                "performance_task", "optimization_task", "security_task", "profile_task",
+            ],
+            availability    = True,
+            adapter         = _database_agent_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2g. Register Data / Excel Agent (ONLINE — Phase 4 Specialist #8)
+        self.register_agent(AgentDescriptor(
+            agent_id    = "data_excel_agent",
+            name        = "Nova Data & Excel Automation Specialist Agent",
+            version     = "1.0.0",
+            status      = AgentStatus.ONLINE,
+            capabilities= {
+                AgentCapability.DATA_EXCEL_ANALYSIS,
+                AgentCapability.TASK_VERIFICATION,
+                AgentCapability.FILE_SYSTEM,
+            },
+            tools       = [
+                "workbook_inspector",
+                "tabular_profiler",
+                "data_cleaner",
+                "semantic_mapper",
+                "template_autofill",
+                "formula_engine",
+                "format_preserver",
+                "reconciliation_verifier",
+                "conflict_detector",
+                "resource_lock",
+            ],
+            database_reference   = "nova_data_agent.db",
+            memory_reference     = "data_knowledge",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH"},
+            supported_task_types = [
+                "excel_task", "data_task", "spreadsheet_task", "csv_task",
+                "profile_task", "clean_task", "autofill_task", "formula_task",
+                "transform_task", "reconciliation_task",
+            ],
+            availability    = True,
+            adapter         = _data_excel_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2h. Pre-register Future Specialists (Marked UNAVAILABLE)
         future_agents = [
-            ("developer_agent", "Full-Stack Software Development Agent", {AgentCapability.CODE_DEVELOPMENT}),
-            ("database_agent", "Relational & Vector Database Agent", {AgentCapability.DATABASE_OPERATIONS}),
-            ("data_excel_agent", "Spreadsheet & Numerical Data Agent", {AgentCapability.DATA_EXCEL_ANALYSIS}),
-            ("testing_qa_agent", "Quality Assurance & Unit Test Agent", {AgentCapability.TESTING_QA}),
-            ("devops_agent", "CI/CD & Infrastructure Deployment Agent", {AgentCapability.DEVOPS_DEPLOYMENT}),
             ("communications_agent", "External Comms & WhatsApp Agent", {AgentCapability.COMMUNICATIONS}),
+
             ("image_agent", "Visual Media & Diffusion Agent", {AgentCapability.IMAGE_GENERATION}),
             ("video_media_agent", "Video Processing & Streaming Agent", {AgentCapability.VIDEO_MEDIA}),
             ("finance_agent", "Financial Tracking & Auditing Agent", {AgentCapability.FINANCIAL_ANALYSIS}),

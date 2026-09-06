@@ -147,9 +147,11 @@ class SecretScrubber:
     ]
 
     @classmethod
-    def scrub_text(cls, text: str) -> str:
-        if not text or not isinstance(text, str):
-            return "" if text is None else str(text)
+    def scrub_text(cls, text: Optional[str]) -> str:
+        if not text:
+            return ""
+        if not isinstance(text, str):
+            return str(text)
         scrubbed = text
         for pat in cls._PATTERNS:
             scrubbed = pat.sub("[REDACTED_SECRET]", scrubbed)
@@ -363,18 +365,19 @@ class BrowserInteractionEngine:
         # 3. Fallback: Standalone Playwright Chromium
         if self._active_page is None:
             try:
-                from playwright.sync_api import sync_playwright
+                from playwright.sync_api import sync_playwright  # type: ignore
                 if self._playwright is None:
                     self._playwright = sync_playwright().start()
-                if self._browser is None:
+                if self._browser is None and self._playwright is not None:
                     # Launch standalone Chromium in visible or headless mode
                     self._browser = self._playwright.chromium.launch(headless=True)
                     self._context = self._browser.new_context()
                     self._is_standalone = True
-                if self._context.pages:
-                    self._active_page = self._context.pages[-1]
-                else:
-                    self._active_page = self._context.new_page()
+                if self._context is not None:
+                    if self._context.pages:
+                        self._active_page = self._context.pages[-1]
+                    else:
+                        self._active_page = self._context.new_page()
                 return self._active_page
             except Exception as e:
                 logger.warning(f"Standalone Playwright launch failed: {e}")
@@ -426,6 +429,8 @@ class BrowserInteractionEngine:
             ba = get_browser_agent()
             res = ba.navigate_active_tab(url)
             duration = (time.time() - start) * 1000.0
+            err_val = res.get("error")
+            err_str = str(err_val) if err_val is not None else None
             self.db.log_action(
                 task_id=task_id,
                 session_id=session_id,
@@ -435,7 +440,7 @@ class BrowserInteractionEngine:
                 observation=f"Navigated via BrowserAgent to {url}",
                 verification_status="VERIFIED" if res.get("success") else "FAILED",
                 duration_ms=duration,
-                error=res.get("error")
+                error=err_str
             )
             return res
         except Exception as exc:

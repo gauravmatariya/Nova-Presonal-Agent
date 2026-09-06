@@ -749,7 +749,123 @@ class AgentPersonalizer:
                 "completion_criteria": ["Artifact verified on disk", "Zero data loss"],
             }
 
-        # ── 6. Generic / Default Specialist ───────────────────────────
+        # ── 6. Database Agent ─────────────────────────────────────────
+        elif "database" in agent_id or "db" in agent_id:
+            db_name = context.get("database_name", "main")
+            operation = context.get("operation", "query")
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Verify database connection and discover environment",
+                    "action": f"Connect to database '{db_name}' and inspect schema / collection structure",
+                    "tool": "db_discovery",
+                    "expected_outcome": "Database verified online, engine detected, schema model loaded",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Classify operation risk and validate query safety",
+                    "action": f"Validate {operation} request: check unconstrained updates, injection patterns, and table locks",
+                    "tool": "query_engine",
+                    "expected_outcome": "Query validated safe without SQL/Mongo injection patterns",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Execute database operation atomically",
+                    "action": f"Execute {operation}: {subgoal or goal}",
+                    "tool": "transaction_manager",
+                    "expected_outcome": "Operation executed atomically with transaction boundaries where applicable",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Verify physical database state and integrity",
+                    "action": "Perform physical readback verification, integrity check, or backup validation",
+                    "tool": "integrity_checker",
+                    "expected_outcome": "Observed state confirms expected database mutations without corruption",
+                },
+            ]
+
+            verification = {
+                "action": "Physical database state and integrity check",
+                "expected_result": "Mutation verified via readback and PRAGMA/metadata integrity confirmation",
+                "evidence_required": ["physical_integrity", "query_hash", "rows_affected", "evidence"],
+                "verification_method": "Deterministic readback query and engine integrity audit",
+                "completion_criteria": ["Physical state matches contract", "Audit entry logged in nova_database_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["CONNECTION_FAILED", "SYNTAX_ERROR", "INTEGRITY_VIOLATION", "LOCK_TIMEOUT", "MIGRATION_FAILED"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["rollback_transaction", "retry_bounded", "restore_backup"],
+                    "prohibited_actions": ["blind_force_update", "drop_production_tables", "ignore_constraint_failures"],
+                },
+                "stop_conditions": ["database_corrupt", "unauthorized_production_destruction"],
+                "escalation": "Escalate to Nova Master with exact SQL/Mongo error and state snapshot",
+            }
+
+        # ── 7. Data / Excel Agent ─────────────────────────────────────
+        elif "data" in agent_id or "excel" in agent_id or "spreadsheet" in agent_id:
+            file_path = context.get("workbook") or context.get("path") or "spreadsheet.xlsx"
+            operation = context.get("operation", "profile")
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Inspect workbook and detect structured schema",
+                    "action": f"Inspect '{file_path}' worksheets, dimensions, headers, formulas, and format metadata",
+                    "tool": "workbook_inspector",
+                    "expected_outcome": "Workbook structure verified and sheets cataloged",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Profile tabular data and validate quality",
+                    "action": f"Compute row/column counts, null rates, data types, and check duplicates for {operation}",
+                    "tool": "tabular_profiler",
+                    "expected_outcome": "Real deterministic statistics computed and anomalies flagged",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Execute deterministic data/spreadsheet operation",
+                    "action": f"Perform {operation}: {subgoal or goal} with format and formula preservation",
+                    "tool": "template_autofill" if operation == "autofill" else "data_cleaner",
+                    "expected_outcome": "Data processed deterministically without fabricating values",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Verify output artifact, reconciliation, and format integrity",
+                    "action": "Reopen saved spreadsheet on disk, verify cell contents, formulas, and style conservation",
+                    "tool": "reconciliation_verifier",
+                    "expected_outcome": "Physical artifact verified on disk with non-zero size and intact structure",
+                },
+            ]
+
+            verification = {
+                "action": "Physical spreadsheet and data reconciliation verification",
+                "expected_result": "Output file exists, opens cleanly, matches expected rows/columns, and formatting is preserved",
+                "evidence_required": ["artifacts_verified", "reconciliation_conserved", "sheets_processed", "rows_processed"],
+                "verification_method": "Deterministic openpyxl/pandas reopen and cell inspection",
+                "completion_criteria": ["Physical artifact exists and valid", "Zero fabricated records", "Reconciliation logged"],
+            }
+
+            failure = {
+                "error_classification": ["FILE_NOT_FOUND", "CORRUPTED_FILE", "SHEET_NOT_FOUND", "MAPPING_AMBIGUITY", "CONFLICT", "FORMAT_ERROR"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["retry_deterministic_parser", "refresh_workbook_state", "restore_backup"],
+                    "prohibited_actions": ["blind_overwrite", "silent_record_deletion", "fabricate_data"],
+                },
+                "stop_conditions": ["file_corrupt", "unresolvable_mapping_ambiguity"],
+                "escalation": "Escalate to Nova Master with exact workbook error and state diff",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["artifacts_verified", "rows_processed", "operations", "evidence"],
+                "completion_criteria": ["Physical output verified", "Formatting intact"],
+            }
+
+        # ── 8. Generic / Default Specialist ───────────────────────────
         else:
             steps = [
                 {
@@ -894,8 +1010,8 @@ class PromptCreatorAgent:
         # ── Step 1: Normalize input ───────────────────────────────────
         if isinstance(input_data, AgentAssignmentPacket):
             task_id = input_data.task_id or f"task_{int(time.time()*1000)}"
-            parent_task_id = input_data.goal_id
-            goal_id = input_data.goal_id
+            parent_task_id = input_data.goal_id or ""
+            goal_id = input_data.goal_id or ""
             goal = input_data.goal or ""
             subgoal = input_data.subgoal or goal
             raw_context = dict(input_data.context or {})
@@ -904,28 +1020,38 @@ class PromptCreatorAgent:
             expected_result = input_data.expected_result or ""
             verification_reqs = dict(input_data.verification_requirements or {})
             risk_hint = input_data.risk_level or "LOW"
-            timeout = float(input_data.timeout or self.config.default_timeout)
+            timeout = input_data.timeout or self.config.default_timeout
             dependencies = list(input_data.dependencies or [])
             retry_policy = dict(input_data.retry_policy or {"max_retries": 2, "backoff": 1.0})
         elif isinstance(input_data, dict):
-            task_id = input_data.get("task_id", f"task_{int(time.time()*1000)}")
-            parent_task_id = input_data.get("parent_task_id", input_data.get("goal_id", ""))
-            goal_id = input_data.get("goal_id", parent_task_id)
-            goal = input_data.get("goal", input_data.get("task_description", input_data.get("objective", "")))
-            subgoal = input_data.get("subgoal", goal)
-            raw_context = dict(input_data.get("context", input_data.get("relevant_context", {})))
-            current_state = dict(input_data.get("current_state", input_data.get("current_world_state", {})))
-            constraints = list(input_data.get("constraints", input_data.get("user_constraints", [])))
-            expected_result = input_data.get("expected_result", "")
-            verification_reqs = dict(input_data.get("verification_requirements", {}))
-            risk_hint = input_data.get("risk_level", "LOW")
-            timeout = float(input_data.get("timeout", self.config.default_timeout))
-            dependencies = list(input_data.get("dependencies", []))
-            retry_policy = dict(input_data.get("retry_policy", {"max_retries": 2, "backoff": 1.0}))
+            task_id = str(input_data.get("task_id") or f"task_{int(time.time()*1000)}")
+            parent_task_id = str(input_data.get("parent_task_id") or input_data.get("goal_id") or "")
+            goal_id = str(input_data.get("goal_id") or parent_task_id)
+            goal = str(input_data.get("goal") or input_data.get("task_description") or input_data.get("objective") or "")
+            subgoal = str(input_data.get("subgoal") or goal)
+            _raw_ctx = input_data.get("context") or input_data.get("relevant_context") or {}
+            raw_context = dict(_raw_ctx) if isinstance(_raw_ctx, dict) else {}
+            _state_val = input_data.get("current_state") or input_data.get("current_world_state") or {}
+            current_state = dict(_state_val) if isinstance(_state_val, dict) else {}
+            _constraints_val = input_data.get("constraints") or input_data.get("user_constraints") or []
+            constraints = [str(c) for c in _constraints_val] if isinstance(_constraints_val, (list, tuple)) else []
+            expected_result = str(input_data.get("expected_result") or "")
+            _verif_val = input_data.get("verification_requirements") or {}
+            verification_reqs = dict(_verif_val) if isinstance(_verif_val, dict) else {}
+            risk_hint = str(input_data.get("risk_level") or "LOW")
+            timeout_val = input_data.get("timeout")
+            try:
+                timeout = float(timeout_val) if timeout_val is not None else self.config.default_timeout
+            except (ValueError, TypeError):
+                timeout = self.config.default_timeout
+            _deps_val = input_data.get("dependencies") or []
+            dependencies = [str(d) for d in _deps_val] if isinstance(_deps_val, (list, tuple)) else []
+            _retry_val = input_data.get("retry_policy") or {"max_retries": 2, "backoff": 1.0}
+            retry_policy = dict(_retry_val) if isinstance(_retry_val, dict) else {"max_retries": 2, "backoff": 1.0}
         else:
             raise ValueError(f"Unsupported input type to Prompt Creator: {type(input_data)}")
 
-        agent_id = target_agent_id or raw_context.get("agent_id", "os_system_agent")
+        agent_id = str(target_agent_id or raw_context.get("agent_id") or "os_system_agent")
 
         # Secret Scrubbing
         goal = SecretScrubber.scrub_text(goal)

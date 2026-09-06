@@ -29,7 +29,40 @@
   "pyrefly.enable": false,
   "pyrefly.diagnosticsEnabled": false,
   "pyrefly.disableTypeErrors": true,
-  "pyrefly.disableLanguageFeatures": false,
+  "pyrefly.disableLanguageFeatures": true,
+
+  // ── Code Spell Checker (cSpell) ───────────────────────────────────
+  // Prevents technical keywords & Hindi commands from flooding the Problems tab
+  "cSpell.diagnosticLevel": "Hint",
+  "cSpell.words": [
+    "subgoal",
+    "subgoals",
+    "dedup",
+    "reqs",
+    "nvapi",
+    "apikey",
+    "Ollama",
+    "executescript",
+    "lastrowid",
+    "diskpart",
+    "taskkill",
+    "svchost",
+    "netsh",
+    "takeown",
+    "executionpolicy",
+    "Personalizers",
+    "Personalizer",
+    "ZIPSLIP",
+    "isme",
+    "yahan",
+    "wahi",
+    "upar",
+    "neeche",
+    "dhundo",
+    "chalao",
+    "agli",
+    "kijiye"
+  ],
 
   // ── Python / Pylance ───────────────────────────────────────────────
   "python.defaultInterpreterPath": "${workspaceFolder}/backend/venv/Scripts/python.exe",

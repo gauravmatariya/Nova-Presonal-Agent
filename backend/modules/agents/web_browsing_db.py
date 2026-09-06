@@ -349,7 +349,7 @@ class WebBrowsingDB:
                 """,
                 (task_id, session_id, tab_id, action_type, target_element, input_data, observation, verification_status, duration_ms, error, now)
             )
-            return cur.lastrowid
+            return cur.lastrowid or 0
 
     def get_actions_for_task(self, task_id: str) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
