@@ -600,6 +600,72 @@ def _image_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
 
 
 # ─────────────────────────────────────────────────────────────────────
+# 5m. Video & Media Specialist Agent Adapter (Phase 4 Specialist #13)
+# ─────────────────────────────────────────────────────────────────────
+
+def _video_media_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to VideoMediaAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.video_media import video_media_adapter
+        return video_media_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Video & Media Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "status": "FAILED",
+            "provider": "UNKNOWN",
+            "model": "UNKNOWN",
+            "script": {},
+            "storyboard": {},
+            "timeline": {},
+            "artifacts": [],
+            "quality_checks": [],
+            "evidence": {"task_id": packet.task_id, "verified": False},
+            "confidence": 0.0,
+            "errors": [str(exc)],
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 5n. Finance Specialist Agent Adapter (Phase 4 Specialist #14)
+# ─────────────────────────────────────────────────────────────────────
+
+def _finance_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to FinanceAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.finance import finance_adapter
+        return finance_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Finance Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "agent": "finance_agent",
+            "status": "FAILED",
+            "summary": f"Finance worker crashed: {exc}",
+            "findings": [],
+            "metrics": [],
+            "calculations": [],
+            "models": [],
+            "scenarios": [],
+            "anomalies": [],
+            "reports": [],
+            "confidence": "LOW",
+            "verification": {"status": "FAILED", "evidence": []},
+            "execution": {"status": "FAILED"},
+            "error": str(exc),
+            "errors": [str(exc)],
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
 # ─────────────────────────────────────────────────────────────────────
 
@@ -989,10 +1055,80 @@ class AgentRegistry:
             max_concurrency = 4,
         ))
 
-        # 2m. Pre-register Future Specialists (Marked UNAVAILABLE)
+        # 2m. Register Video & Media Specialist Agent (ONLINE — Phase 4 Specialist #13)
+        self.register_agent(AgentDescriptor(
+            agent_id     = "video_media_agent",
+            name         = "Nova Video & Media Specialist Agent",
+            version      = "1.0.0",
+            status       = AgentStatus.ONLINE,
+            capabilities = {
+                AgentCapability.VIDEO_MEDIA,
+                AgentCapability.TASK_VERIFICATION,
+            },
+            tools        = [
+                "media_intent_engine",
+                "script_engine",
+                "storyboard_engine",
+                "shot_planner",
+                "provider_capability_registry",
+                "model_router",
+                "timeline_engine",
+                "audio_engine",
+                "subtitle_engine",
+                "render_engine",
+                "media_validator",
+                "quality_control_engine",
+                "asset_manager",
+                "media_locks",
+            ],
+            database_reference   = "nova_video_agent.db",
+            memory_reference     = "video_memory",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH"},
+            supported_task_types = [
+                "video_task", "media_task", "render_video", "create_video",
+                "youtube_video", "youtube_short", "instagram_reel", "reels_task",
+                "cinematic_video", "generate_video", "storyboard_task",
+            ],
+            availability    = True,
+            adapter         = _video_media_adapter,
+            max_concurrency = 3,
+        ))
+
+        # 2n. Register Finance Specialist Agent (ONLINE — Phase 4 Specialist #14)
+        self.register_agent(AgentDescriptor(
+            agent_id     = "finance_agent",
+            name         = "Nova Financial Intelligence & Analysis Specialist Agent",
+            version      = "1.0.0",
+            status       = AgentStatus.ONLINE,
+            capabilities = {
+                AgentCapability.FINANCIAL_ANALYSIS,
+                AgentCapability.TASK_VERIFICATION,
+            },
+            tools        = [
+                "financial_calculation_engine",
+                "financial_modeling_engine",
+                "financial_statement_analyzer",
+                "multi_currency_engine",
+                "financial_anomaly_detector",
+                "financial_document_analyzer",
+                "high_impact_safety_gate",
+                "financial_report_generator",
+            ],
+            database_reference   = "nova_finance_agent.db",
+            memory_reference     = "finance_memory",
+            risk_classes         = {"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH", "PRIVILEGED"},
+            supported_task_types = [
+                "finance_task", "financial_analysis", "ratio_analysis", "profitability_analysis",
+                "budget_task", "scenario_analysis", "valuation_task", "invoice_task",
+                "statement_analysis", "cash_flow_task", "anomaly_detection",
+            ],
+            availability    = True,
+            adapter         = _finance_agent_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2o. Pre-register Future Specialists (Marked UNAVAILABLE)
         future_agents = [
-            ("video_media_agent", "Video Processing & Streaming Agent", {AgentCapability.VIDEO_MEDIA}),
-            ("finance_agent", "Financial Tracking & Auditing Agent", {AgentCapability.FINANCIAL_ANALYSIS}),
             ("security_agent", "Penetration Testing & Security Audit Agent", {AgentCapability.SECURITY_AUDIT}),
             ("task_verification_agent", "Independent Verification & Evidence Agent", {AgentCapability.TASK_VERIFICATION}),
         ]
@@ -1025,6 +1161,10 @@ class AgentRegistry:
                 key = "communications_agent"
             elif key in ("image_creation_agent", "diffusion_agent", "visual_agent", "image_creator", "nova_image_agent"):
                 key = "image_agent"
+            elif key in ("video_agent", "media_agent", "reels_agent", "shorts_agent", "media_production_agent", "nova_video_agent"):
+                key = "video_media_agent"
+            elif key in ("financial_agent", "fin_agent", "finance_analyst_agent", "finance_intelligence_agent", "nova_finance_agent"):
+                key = "finance_agent"
             return self._agents.get(key) or self._agents.get(agent_id)
 
     def list_agents(self) -> List[AgentDescriptor]:
@@ -1153,7 +1293,16 @@ class AgentSelectionEngine:
         # Infer OS requirements from goal if not specified
         goal_lower = goal.lower()
         if not req_caps and not req_tools:
-            if any(k in goal_lower for k in ["image", "picture", "photo", "draw", "render", "illustration", "wallpaper", "poster", "visual", "banao", "artwork"]):
+            if any(k in goal_lower for k in [
+                "finance", "financial", "budget", "revenue", "profit", "cash flow",
+                "cagr", "roi", "npv", "irr", "balance sheet", "income statement",
+                "ebitda", "gross margin", "net margin", "operating margin", "break even",
+                "invoice", "tax", "expense", "valuation", "portfolio", "debt to equity"
+            ]):
+                req_caps.add(AgentCapability.FINANCIAL_ANALYSIS)
+            elif any(k in goal_lower for k in ["video", "reel", "reels", "shorts", "short", "clip", "cinematic", "movie", "footage", "tiktok", "storyboard"]):
+                req_caps.add(AgentCapability.VIDEO_MEDIA)
+            elif any(k in goal_lower for k in ["image", "picture", "photo", "draw", "render", "illustration", "wallpaper", "poster", "visual", "banao", "artwork"]):
                 req_caps.add(AgentCapability.IMAGE_GENERATION)
             elif any(k in goal_lower for k in ["email", "mail", "whatsapp", "message", "send text", "inbox", "sms", "chat"]):
                 req_caps.add(AgentCapability.COMMUNICATIONS)

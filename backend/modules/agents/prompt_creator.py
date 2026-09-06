@@ -1122,7 +1122,70 @@ class AgentPersonalizer:
                 "completion_criteria": ["Physical image artifacts created and verified", "Zero fake generation claims"],
             }
 
-        # ── 12. Generic / Default Specialist ──────────────────────────
+        # ── 12. Video & Media Specialist Agent ──────────────────────
+        elif any(k in agent_id for k in ("video", "media", "reel", "shorts", "cinematic")):
+            output_dir = context.get("output_directory") or context.get("output_dir") or "Videos/Nova"
+            aspect_ratio = context.get("aspect_ratio", "16:9")
+            duration = context.get("duration", 15)
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Process media objective & compile screenplay script",
+                    "action": f"Extract subject, style, pacing, aspect ratio ({aspect_ratio}), duration ({duration}s), and generate timed screenplay script for '{subgoal or goal}'",
+                    "tool": "script_engine",
+                    "expected_outcome": "Calibrated narrative script generated with speech pacing (~2.5 words/sec)",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Build storyboard, camera shot plan & track scene continuity",
+                    "action": "Plan scenes, camera angles, motion, visual style, and register required visual & audio assets",
+                    "tool": "storyboard_engine",
+                    "expected_outcome": "Multi-scene storyboard and shot specifications created with character/style continuity",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Assemble multi-track timeline, synthesize audio & timed subtitles",
+                    "action": "Mix voiceover, background music with audio ducking, and generate synchronized subtitles (.srt)",
+                    "tool": "timeline_audio_engine",
+                    "expected_outcome": "Structured non-destructive timeline, ducked audio track, and timed subtitle assets ready",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Render video container, execute QC & verify physical media file",
+                    "action": f"Render video frames with audio container to '{output_dir}', run quality control checks, and verify file headers, duration, and SHA256",
+                    "tool": "render_and_verification_engine",
+                    "expected_outcome": "Physical verified video artifact (>500 bytes, duration >0, valid container header) on disk",
+                },
+            ]
+
+            verification = {
+                "action": "Physical video container verification, duration/header check, and QC evaluation",
+                "expected_result": f"Video artifact for '{goal}' physically verified on disk with valid container and non-zero duration",
+                "evidence_required": ["task_id", "verified_artifacts_count", "primary_artifact_path", "primary_sha256", "duration_seconds"],
+                "verification_method": "Deterministic container header inspection, duration check, and SHA256 checksum",
+                "completion_criteria": ["Video artifact verified on disk", "Valid container headers and duration >0", "Logged in nova_video_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["VIDEO_UNSUPPORTED", "RENDER_FAILED", "CORRUPT_OUTPUT", "AUDIO_FAILED", "TIMEOUT", "DISK_FULL"],
+                "recovery_boundaries": {
+                    "max_retries": 2,
+                    "allowed_actions": ["fallback_to_synthetic_renderer", "rerender_failed_scene", "auto_version_filename", "cleanup_temp_files"],
+                    "prohibited_actions": ["report_success_without_artifact", "route_to_text_only_model", "silent_overwrite_user_file"],
+                },
+                "stop_conditions": ["corrupted_container_stream", "disk_capacity_exceeded", "unrecoverable_render_failure"],
+                "escalation": "Escalate to Nova Master with exact error classification and media diagnostic report",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["task_id", "verified_artifacts_count", "primary_artifact_path", "primary_sha256", "duration_seconds"],
+                "completion_criteria": ["Physical video artifact created and verified", "Zero fake video claims"],
+            }
+
+        # ── 13. Generic / Default Specialist ──────────────────────────
         else:
             steps = [
                 {
