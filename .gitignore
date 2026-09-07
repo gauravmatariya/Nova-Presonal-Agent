@@ -4,5 +4,10 @@ node_modules/
 *.pyc
 .DS_Store
 dist/
+dist_electron/
+frontend/dist_electron/
+*.asar
+build/
+backend/build/
 .env
 .cache/
