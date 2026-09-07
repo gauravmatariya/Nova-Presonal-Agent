@@ -2,6 +2,56 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_f479f5c6",
+      "goal": "Deploy personal website",
+      "status": "ACTIVE",
+      "created_at": 1788767784.2691503,
+      "updated_at": 1788767784.2691503,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "checkpoint_paused",
+          "created_at": 1788767784.2615302
+        }
+      ]
+    },
+    {
+      "task_id": "task_a3e3aed5",
+      "goal": "Test agent crash containment",
+      "status": "FAILED",
+      "created_at": 1788767784.129576,
+      "updated_at": 1788767784.2301638,
+      "completed_at": 1788767784.2301638,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_4d3be918",
+      "goal": "Run independent parallel tasks",
+      "status": "SUCCESS",
+      "created_at": 1788767784.0330584,
+      "updated_at": 1788767784.0995636,
+      "completed_at": 1788767784.0995636,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_3fde29ec",
+      "goal": "Check system node or python",
+      "status": "SUCCESS",
+      "created_at": 1788767783.8977382,
+      "updated_at": 1788767783.9934435,
+      "completed_at": 1788767783.9934435,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_a31c2d74",
+      "goal": "Create a test folder",
+      "status": "SUCCESS",
+      "created_at": 1788767775.4979498,
+      "updated_at": 1788767783.805739,
+      "completed_at": 1788767783.805739,
+      "checkpoints": []
+    },
+    {
       "task_id": "task_0910f8a5",
       "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
       "status": "ACTIVE",
@@ -484,51 +534,6 @@
           "created_at": 1788674865.864618
         }
       ]
-    },
-    {
-      "task_id": "task_85104118",
-      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
-      "status": "FAILED",
-      "created_at": 1788674846.2806919,
-      "updated_at": 1788674863.4960296,
-      "completed_at": 1788674863.4960296,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_b7ea71be",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "PARTIAL_SUCCESS",
-      "created_at": 1788674840.7004802,
-      "updated_at": 1788674859.1402063,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_5992a0cb",
-      "goal": "Open PowerShell and run dir",
-      "status": "FAILED",
-      "created_at": 1788674842.8696358,
-      "updated_at": 1788674846.2504091,
-      "completed_at": 1788674846.2504091,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_7741f1d1",
-      "goal": "CMD kholo aur current directory list karo.",
-      "status": "FAILED",
-      "created_at": 1788674839.0251274,
-      "updated_at": 1788674842.8532095,
-      "completed_at": 1788674842.8532095,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_7681618a",
-      "goal": "Cancelable task sequence",
-      "status": "FAILED",
-      "created_at": 1788674840.6631293,
-      "updated_at": 1788674840.9770677,
-      "completed_at": 1788674840.9770677,
-      "checkpoints": []
     }
   ]
 }

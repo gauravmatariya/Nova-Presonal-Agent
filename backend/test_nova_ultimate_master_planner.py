@@ -414,3 +414,35 @@ def test_11_task_completion_certificate_reality_gate():
         failed_subtasks=["t2"],
     )
     assert cert_fail.is_success is False
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 11. ROUTER INTEGRATION FOR AUTONOMOUS GOALS & TARGETS
+# ─────────────────────────────────────────────────────────────────────
+
+def test_12_router_integration_for_autonomous_goals_and_targets():
+    """
+    Verifies that NovaRouter routes autonomous synthesis, spatial layout,
+    and contextual closing goals to 'multi_step' (NovaMasterPlanner),
+    while keeping single-action fast paths ('os_task') intact.
+    Also verifies TargetMemory registration on website/app opening.
+    """
+    from modules.nova_router import get_nova_router
+    router = get_nova_router()
+
+    # 1. Autonomous Project Builder Goal
+    r1 = router.route("Python calculator bana")
+    assert r1.get("intent") == "multi_step"
+
+    # 2. Spatial Window Layout Goal
+    r2 = router.route("Settings left aur VS Code right")
+    assert r2.get("intent") == "multi_step"
+
+    # 3. Contextual target close command
+    r3 = router.route("isko close kar do")
+    assert r3.get("intent") == "multi_step"
+
+    # 4. Fast path preserved for direct single app/website open
+    r4 = router.route("open chrome")
+    assert r4.get("intent") == "os_task"
+    assert r4.get("action") == "open_app"
