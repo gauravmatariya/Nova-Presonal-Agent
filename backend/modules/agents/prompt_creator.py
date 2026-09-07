@@ -1248,7 +1248,127 @@ class AgentPersonalizer:
                 "completion_criteria": ["Deterministic financial verification passed", "Zero fake financial data claims"],
             }
 
-        # ── 14. Generic / Default Specialist ──────────────────────────
+        # ── 14. Security Specialist (Phase 4 Specialist #15) ──────────────
+        elif agent_id == "security_agent":
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Threat and Prompt Injection Detection",
+                    "action": f"Analyze goal '{goal}' and inputs for prompt injections, smuggled directives, and malicious payloads",
+                    "tool": "prompt_injection_guard",
+                    "expected_outcome": "Clean prompt verification or identified injection threat with high confidence",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Credential and Secret Protection",
+                    "action": "Scan task context, code, and logs for API keys, tokens, passwords, and private keys; apply redaction",
+                    "tool": "secret_scanner_engine",
+                    "expected_outcome": "Zero secret leakage with verified scrubbed representations",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Action Risk & Command Security Evaluation",
+                    "action": f"Inspect action type '{subgoal or goal}', shell commands, path boundaries, and network destinations",
+                    "tool": "command_security_firewall",
+                    "expected_outcome": "Destructive commands blocked, path traversal prevented, SSRF targets mitigated",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Authorization Policy Enforcement & Audit Logging",
+                    "action": "Classify overall risk level, apply policy decision (ALLOW/BLOCK/CONFIRM), and log immutable audit event",
+                    "tool": "authorization_policy_engine",
+                    "expected_outcome": "Fail-closed security decision with tamper-resistant audit hash logged in nova_security_agent.db",
+                },
+            ]
+
+            verification = {
+                "action": "Multi-layered security policy, secret leakage check, and audit trail verification",
+                "expected_result": f"Security evaluation for '{goal}' completed with zero unverified claims and full provenance",
+                "evidence_required": ["task_id", "status", "decision", "risk", "threats", "actions_blocked", "actions_allowed"],
+                "verification_method": "Deterministic threat signature matching, secret pattern audit, and SHA256 audit log verification",
+                "completion_criteria": ["All security checks passed or threats mitigated", "Zero secret leakage", "Logged in nova_security_agent.db"],
+            }
+
+            failure = {
+                "error_classification": ["PROMPT_INJECTION", "UNAUTHORIZED_ACTION", "SECRET_EXPOSURE", "COMMAND_FIREWALL_BLOCKED", "PATH_TRAVERSAL", "SSRF_ATTEMPT"],
+                "recovery_boundaries": {
+                    "max_retries": 1,
+                    "allowed_actions": ["sanitize_inputs", "redact_secrets", "request_user_confirmation", "block_destructive_action"],
+                    "prohibited_actions": ["bypass_security_policy", "expose_raw_secrets", "execute_unauthorized_destructive_commands"],
+                },
+                "stop_conditions": ["critical_unauthorized_action", "persistent_injection_attempt", "destructive_system_operation"],
+                "escalation": "Escalate to Nova Master with exact security violation details and risk containment guidance",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["task_id", "status", "decision", "risk", "threats", "actions_blocked", "actions_allowed"],
+                "completion_criteria": ["Deterministic security verification passed", "Zero unauthorized destructive actions"],
+            }
+
+        # ── 15. Task Verification Specialist (Phase 4 Specialist #16) ────
+        elif agent_id in ("task_verification_agent", "verification_agent", "reality_agent"):
+            steps = [
+                {
+                    "step_id": 1,
+                    "objective": "Formulate Acceptance Criteria & Expected Reality State",
+                    "action": f"Parse goal '{goal}' and expected state; translate into measurable, domain-specific physical checks",
+                    "tool": "acceptance_criteria_engine",
+                    "expected_outcome": "Unambiguous verification criteria defined with zero reliance on agent self-claims",
+                },
+                {
+                    "step_id": 2,
+                    "objective": "Direct Physical Reality & Multimodal Evidence Collection",
+                    "action": "Inspect direct filesystem, process table, active windows, database, and network sockets for physical proof",
+                    "tool": "evidence_engine",
+                    "expected_outcome": "Multi-signal physical proof objects captured with cryptographic digests and timestamps",
+                },
+                {
+                    "step_id": 3,
+                    "objective": "Conflict & False Success Detection",
+                    "action": "Cross-reference claimed outcomes against physical reality; detect contradictions, stale evidence, and regressions",
+                    "tool": "conflict_resolution_engine",
+                    "expected_outcome": "Contradictions identified, optimistic claims rejected, and reality verified authoritatively",
+                },
+                {
+                    "step_id": 4,
+                    "objective": "Final Verification Determination & Proof Object Store",
+                    "action": "Evaluate final status (VERIFIED_SUCCESS/VERIFIED_FAILURE/etc.), generate structured proof object, and persist in nova_task_verification.db",
+                    "tool": "final_decision_engine",
+                    "expected_outcome": "Auditable proof object persisted and authoritative outcome returned to Nova Master",
+                },
+            ]
+
+            verification = {
+                "action": "Independent physical reality inspection and structured proof object generation",
+                "expected_result": f"Real-world outcome for '{goal}' verified with physical evidence",
+                "evidence_required": ["verification_id", "status", "confidence", "checks", "evidence", "conflicts"],
+                "verification_method": "Multi-signal direct OS, filesystem, process, and application reality validation",
+                "completion_criteria": ["All mandatory criteria physically satisfied", "Zero unresolved contradictions", "Persisted in nova_task_verification.db"],
+            }
+
+            failure = {
+                "error_classification": ["PHYSICAL_CHECK_FAILED", "CONFLICTING_EVIDENCE", "STALE_EVIDENCE", "INSUFFICIENT_EVIDENCE", "REGRESSION_DETECTED"],
+                "recovery_boundaries": {
+                    "max_retries": 1,
+                    "allowed_actions": ["refresh_evidence", "re-inspect_physical_state", "request_remediation_from_worker"],
+                    "prohibited_actions": ["override_physical_evidence", "accept_unverified_agent_claim", "silently_mask_failures"],
+                },
+                "stop_conditions": ["unresolvable_physical_contradiction", "mandatory_criterion_failed", "destructive_regression"],
+                "escalation": "Escalate to Nova Master with structured proof object and specific failure details",
+            }
+
+            return {
+                "instructions": steps,
+                "verification_plan": verification,
+                "failure_handling": failure,
+                "evidence": ["verification_id", "task_id", "status", "confidence", "checks", "evidence", "conflicts"],
+                "completion_criteria": ["Physical reality matches expected state", "Authoritative proof object stored"],
+            }
+
+        # ── 16. Generic / Default Specialist ──────────────────────────
         else:
             steps = [
                 {

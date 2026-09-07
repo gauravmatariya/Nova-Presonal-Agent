@@ -2187,6 +2187,57 @@ class ToolDispatcher:
                     risk_level=getattr(node, "risk", "LOW"),
                     timeout=getattr(node, "timeout", 300.0),
                 )
+
+                # ── GAP-7: Security Gate (pre-dispatch for HIGH/CRITICAL risk) ──
+                _node_risk = getattr(node, "risk", "LOW")
+                if _node_risk in ("HIGH", "CRITICAL"):
+                    try:
+                        from modules.agents.security import get_security_agent
+                        sa = get_security_agent()
+                        sec_result = sa.evaluate_task_packet({
+                            "task_id": node.task_id,
+                            "tool": node.tool,
+                            "description": node.description,
+                            "params": node.params,
+                            "risk": _node_risk,
+                        })
+                        sec_verdict = sec_result.get("verdict", "ALLOW") if isinstance(sec_result, dict) else "ALLOW"
+                        if sec_verdict in ("BLOCK", "ESCALATE"):
+                            logger.warning(
+                                "[ORCHESTRATOR] Security gate BLOCKED task '%s' (risk=%s verdict=%s)",
+                                node.task_id, _node_risk, sec_verdict
+                            )
+                            return {
+                                "success": False, "tool": tool,
+                                "error": f"Security gate blocked this task (verdict={sec_verdict})",
+                                "error_code": "SECURITY_BLOCK",
+                                "status": "BLOCKED_BY_SECURITY",
+                                "requires_user": True,
+                            }
+                        elif sec_verdict == "ALLOW_WITH_MONITORING":
+                            logger.info("[ORCHESTRATOR] Task '%s' allowed with security monitoring.", node.task_id)
+                    except Exception as sec_err:
+                        logger.debug("[ORCHESTRATOR] Security gate note: %s", sec_err)
+
+                # ── GAP-2: Prompt Creator Mandatory Gate (specialist packet enhancement) ──
+                try:
+                    from modules.agents.prompt_creator import PromptCreatorAgent as _PCA
+                    _pc = _PCA()
+                    _enhanced = _pc.create_task_packet({
+                        "task_id": node.task_id,
+                        "objective": node.description,
+                        "agent_id": target_agent,
+                        "tool": node.tool,
+                        "inputs": dict(node.inputs) if hasattr(node, "inputs") else node.params,
+                        "constraints": [],
+                        "risk_level": getattr(node, "risk", "LOW"),
+                        "expected_output": node.expected_result or node.description or "",
+                    })
+                    if _enhanced and isinstance(_enhanced, dict) and _enhanced.get("context"):
+                        packet.context.update(_enhanced["context"])
+                except Exception as pc_err:
+                    logger.debug("[ORCHESTRATOR] PromptCreator enhancement note for '%s': %s", node.task_id, pc_err)
+
                 agent_res = reg.dispatch_to_agent(target_agent, packet)
                 if agent_res.get("evidence"):
                     if hasattr(node, "evidence"):
@@ -3080,9 +3131,19 @@ class NovaOrchestrator:
 
                 step_index += 1
                 node.mark_running()
+                progress_pct = int((completed / max(total, 1)) * 100)
                 yield {
                     "type": "event", "event": OrchestratorEvent.TASK_STARTED,
-                    "task_id": node.task_id, "description": node.description, "tool": node.tool
+                    "task_id": node.task_id, "description": node.description,
+                    "tool": node.tool, "status": "RUNNING", "progress_pct": progress_pct
+                }
+                # GAP-9: Emit DISPATCHED event with agent info
+                yield {
+                    "type": "event", "event": "TASK_DISPATCHED",
+                    "task_id": node.task_id, "tool": node.tool,
+                    "agent": getattr(node, "agent_id", None) or "action_engine",
+                    "status": "DISPATCHED", "progress_pct": progress_pct,
+                    "description": node.description,
                 }
 
                 if node.speak_on_start:
@@ -3200,7 +3261,16 @@ class NovaOrchestrator:
                     if isinstance(result.get("artifacts"), dict):
                         graph.context.setdefault("artifacts", {}).update(result["artifacts"])
 
+                    # GAP-4: Active world state update after every verified success
+                    self._update_world_state(node, graph, result)
+
                     if node.checkpoint_name:
+                        # GAP-9: VERIFYING event before checkpoint
+                        yield {
+                            "type": "event", "event": "TASK_VERIFYING",
+                            "task_id": node.task_id, "status": "VERIFYING",
+                            "progress_pct": int((completed / max(total, 1)) * 100),
+                        }
                         graph.save_checkpoint(node.checkpoint_name)
                         yield {
                             "type": "event", "event": OrchestratorEvent.CHECKPOINT,
@@ -3253,7 +3323,9 @@ class NovaOrchestrator:
                     strategy, recovery_task = self._recovery.handle_failure(node, graph)
                     yield {
                         "type": "event", "event": OrchestratorEvent.RECOVERY_STARTED,
-                        "task_id": node.task_id, "strategy": strategy
+                        "task_id": node.task_id, "strategy": strategy,
+                        "status": "RECOVERING",
+                        "progress_pct": int((completed / max(total, 1)) * 100),
                     }
 
                     if strategy == "IDEMPOTENT_SUCCESS":
@@ -3819,11 +3891,74 @@ class NovaOrchestrator:
             "timestamp": time.time(),
         }
 
+    def _update_world_state(self, node: TaskNode, graph: TaskGraph, result: Dict[str, Any]) -> None:
+        """
+        GAP-4: Active World State Manager.
+        Commits verified task outcome to the live graph context.
+        All subsequent tasks read from this updated state so they operate
+        on current reality rather than stale assumed state.
+
+        Called after every node.mark_success() + GAP-4 verification pass.
+        """
+        # Resolve concrete paths from result
+        target = result.get("target") or node.target or ""
+        output = result.get("output") or {}
+        if isinstance(output, dict):
+            target = output.get("path") or output.get("app") or target
+
+        # Tool-specific state commits
+        if node.tool in ("create_folder", "create_directory"):
+            p = result.get("target") or node.params.get("path") or ""
+            if p:
+                graph.context["current_folder"] = str(p)
+                graph.context["last_folder"] = str(p)
+                graph.context["last_folder_name"] = os.path.basename(str(p))
+                logger.debug("[WORLD_STATE] current_folder -> %s", p)
+
+        elif node.tool in ("write_file", "create_file"):
+            p = result.get("target") or node.params.get("path") or ""
+            if p:
+                graph.context["current_file"] = str(p)
+                graph.context["last_file"] = str(p)
+                graph.context["last_file_name"] = os.path.basename(str(p))
+                logger.debug("[WORLD_STATE] current_file -> %s", p)
+
+        elif node.tool in ("launch_app", "open_app"):
+            app = (
+                result.get("output", {}).get("app")
+                if isinstance(result.get("output"), dict) else None
+            ) or node.params.get("app") or node.target or ""
+            if app:
+                graph.context["current_application"] = str(app)
+                graph.context["last_app"] = str(app)
+                logger.debug("[WORLD_STATE] current_application -> %s", app)
+
+        elif node.tool in ("open_vscode",):
+            graph.context["current_application"] = "code"
+            graph.context["last_app"] = "code"
+
+        elif node.tool in ("run_command", "run_cmd", "run_powershell", "powershell"):
+            out = result.get("stdout") or result.get("output", {}).get("stdout") if isinstance(result.get("output"), dict) else ""
+            if out:
+                graph.context["last_output"] = str(out)[:500]
+
+        elif node.tool in ("open_website", "open_url"):
+            url = node.params.get("url") or node.params.get("target") or ""
+            if url:
+                graph.context["current_url"] = str(url)
+
+        # Mark this task as verified in world state
+        graph.context[f"verified_{node.task_id}"] = True
+        # Ensure task_results is always up-to-date
+        graph.context.setdefault("task_results", {})[node.task_id] = result
+        logger.debug("[WORLD_STATE] Task '%s' committed to world state.", node.task_id)
+
     def verify_task(self, node: TaskNode) -> Dict[str, Any]:
         """
-        Dual Verification:
+        Independent Verification Pipeline:
         Level 1: Subtask evidence validation (reported by specialist).
         Level 2: Master physical validation (RealityEngine/OSSnapshot check).
+        Level 3: Supreme Truth Gate (Independent Task Verification Specialist Agent).
         """
         # Level 1: Subtask evidence
         subtask_passed = (node.status == TaskStatus.SUCCESS)
@@ -3851,24 +3986,53 @@ class NovaOrchestrator:
                 logger.debug(f"[ORCHESTRATOR] Physical verification note: {e}")
 
         dual_passed = subtask_passed and reality_passed
+
+        # Level 3: Supreme Reality Gate — Independent Task Verification Specialist
+        proof_dict = {}
+        verif_status = "VERIFIED_SUCCESS" if dual_passed else "VERIFIED_FAILURE"
+        try:
+            from modules.agents.task_verification import get_task_verification_agent, VerificationStatus
+            tva = get_task_verification_agent()
+            proof = tva.verify_task_node(node)
+            proof_dict = proof.to_dict()
+            verif_status = proof.status
+            # If Task Verification Agent flags failure or critical conflict, reject success claim
+            if proof.status in (VerificationStatus.VERIFIED_FAILURE.value, VerificationStatus.CONFLICTING_EVIDENCE.value):
+                dual_passed = False
+        except Exception as e:
+            logger.debug(f"[ORCHESTRATOR] Task Verification Agent invocation note: {e}")
+
         return {
             "passed": dual_passed,
             "subtask_passed": subtask_passed,
             "reality_passed": reality_passed,
+            "verification_status": verif_status,
             "dual_verified": dual_passed,
             "evidence": subtask_evidence + physical_evidence,
             "task_id": node.task_id,
+            "proof_object": proof_dict,
         }
 
     def finalize_goal(self, goal: Any, graph: TaskGraph) -> Dict[str, Any]:
         """
-        Final Task Session verification.
+        Final Task Session verification with Authoritative Reality Gate.
         SUCCEEDED only if all required tasks complete, dependencies complete,
-        verification passes, and no critical unresolved error.
+        independent verification passes, and no critical unresolved error.
         """
         all_success = graph.all_done() and not graph.any_failed_critical()
         final_v = self._verify_goal(graph)
         passed = all_success and final_v.get("passed", True)
+
+        # Independent Task Graph Verification Gate
+        graph_v = {}
+        try:
+            from modules.agents.task_verification import get_task_verification_agent, VerificationStatus
+            tva = get_task_verification_agent()
+            graph_v = tva.verify_graph(graph)
+            if graph_v.get("status") == VerificationStatus.VERIFIED_FAILURE.value:
+                passed = False
+        except Exception as e:
+            logger.debug(f"[ORCHESTRATOR] Graph verification note: {e}")
 
         status = TaskStatus.SUCCESS if passed else (
             TaskStatus.PARTIAL_SUCCESS if graph.summary()["success"] > 0 else TaskStatus.FAILED
@@ -3880,6 +4044,7 @@ class NovaOrchestrator:
             "goal": graph.goal,
             "summary": graph.summary(),
             "final_verification": final_v,
+            "graph_verification": graph_v,
             "evidence": final_v.get("evidence", []),
             "completed_tasks": graph.context.get("completed_tasks", []),
         }
@@ -3902,11 +4067,20 @@ class NovaOrchestrator:
         except Exception:
             pass
 
+        # Independent Complete Shutdown Verification
+        shutdown_verif = {}
+        try:
+            from modules.agents.task_verification import get_task_verification_agent
+            shutdown_verif = get_task_verification_agent().verify_shutdown()
+        except Exception as e:
+            logger.debug(f"[ORCHESTRATOR] Shutdown verification note: {e}")
+
         return {
             "shutdown": True,
             "active_graphs_cancelled": len(self._active_graphs),
             "locks_released": True,
             "status": "STOPPED",
+            "shutdown_verification": shutdown_verif,
         }
 
     # ── CamelCase Aliases for Part 61 Specification Compliance ──

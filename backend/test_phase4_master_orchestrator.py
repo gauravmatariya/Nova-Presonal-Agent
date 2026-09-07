@@ -142,17 +142,28 @@ def test_01_agent_registry_initialization():
     assert AgentCapability.FINANCIAL_ANALYSIS in fin_agent.capabilities
     assert fin_agent.adapter is not None, "Finance agent must have a real adapter"
 
-    # Remaining future agents must still be UNAVAILABLE (never faked)
-    for aid in ["security_agent"]:
-        agent = reg.get_agent(aid)
-        assert agent is not None, f"Future agent descriptor {aid} missing from registry"
-        assert agent.status == AgentStatus.UNAVAILABLE, f"Future agent {aid} must be UNAVAILABLE"
-        assert agent.availability is False
+    # Security Agent (Phase 4 Specialist #15) is now ONLINE
+    sec_agent = reg.get_agent("security_agent")
+    assert sec_agent is not None
+    assert sec_agent.status == AgentStatus.ONLINE, "Security agent must be ONLINE after Phase 4 implementation"
+    assert sec_agent.availability is True
+    assert AgentCapability.SECURITY_AUDIT in sec_agent.capabilities
+    assert sec_agent.adapter is not None, "Security agent must have a real adapter"
 
 
 def test_02_unavailable_agent_rejection():
     """TEST 3: If an unavailable agent is assigned, Nova MUST NOT pretend it exists."""
+    from modules.agent_registry import AgentDescriptor
     reg = get_agent_registry()
+    # Register a truly unavailable future agent
+    reg.register_agent(AgentDescriptor(
+        agent_id="unavailable_future_agent",
+        name="Unavailable Agent",
+        version="0.0.1",
+        status=AgentStatus.UNAVAILABLE,
+        capabilities=set(),
+        availability=False,
+    ))
     packet = AgentAssignmentPacket(
         task_id="task_sec_01",
         goal_id="goal_sec_01",
@@ -160,8 +171,8 @@ def test_02_unavailable_agent_rejection():
         subgoal="Audit secret permissions",
         expected_result="Verified security report",
     )
-    # Direct dispatch to still-unavailable security_agent
-    result = reg.dispatch_to_agent("security_agent", packet)
+    # Direct dispatch to unavailable agent
+    result = reg.dispatch_to_agent("unavailable_future_agent", packet)
     assert result["success"] is False
     assert result["status"] == "BLOCKED_BY_CAPABILITY"
     assert "unavailable" in result["error"].lower()

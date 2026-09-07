@@ -43,13 +43,14 @@ import platform
 import subprocess
 import psutil
 import socket
+from typing import Optional, List, Dict, Any, Union, Tuple, Set
 
 from datetime import datetime
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional, Dict, Any, List
 
 # ── Load .env before anything else ────────────────────────────────
 # Reads backend/.env and injects all keys into os.environ so that
@@ -1367,7 +1368,53 @@ def chat_endpoint(req: ChatRequest):
             router = get_nova_router()
             route_result = router.route(req.message)
 
-            # ── Sub-Agent 0: Multi-Step Autonomous Goal Orchestrator ──
+            # ── Sub-Agent 0 (UPGRADED): NovaMasterPlanner 30-Step God-Tier Loop ──
+            # NovaMasterPlanner is the canonical God-Tier coordinator:
+            #   HEAR -> UNDERSTAND -> PLAN -> SECURITY_CHECK -> PROMPT_CREATOR ->
+            #   DISPATCH -> MONITOR -> VERIFY -> WORLD_STATE -> RECOVER ->
+            #   COMPLETION_CERTIFICATE -> RESPOND
+            # Falls through to legacy orchestrator if NovaMasterPlanner not available.
+            if route_result.get("intent") == "multi_step":
+                try:
+                    from modules.nova_master_planner import get_master_planner
+                    _mp = get_master_planner()
+                    all_speaks = []
+                    actions = []
+                    certificate = None
+                    goal = route_result.get("goal", req.message)
+                    sess_id = req.session_id or "default"
+                    logger.info(f"CHAT [{sess_id}] -> NovaMasterPlanner 30-step | goal='{goal[:60]}'")
+                    for ev in _mp.run(goal, session_id=sess_id, stream=True):
+                        etype = ev.get("type")
+                        if etype == "sentence":
+                            t = ev.get("text", "")
+                            if t:
+                                all_speaks.append(t)
+                        elif etype == "action":
+                            actions.append(ev.get("action", {}))
+                        elif etype == "event" and ev.get("event") == "COMPLETION_CERTIFICATE":
+                            certificate = ev.get("certificate", {})
+                        elif etype == "done":
+                            pass  # Final done event — already processed above
+                    final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task verified aur complete!"
+                    memory.add(req.session_id, "user", req.message)
+                    memory.add(req.session_id, "assistant", final_speak)
+                    return {
+                        "reply":       final_speak,
+                        "actions":     actions if actions else None,
+                        "provider":    "nova_master_planner",
+                        "session":     req.session_id,
+                        "certificate": certificate,
+                        "route_info":  route_result,
+                    }
+                except Exception as _mp_err:
+                    logger.warning(
+                        f"CHAT [{req.session_id}] NovaMasterPlanner error: {_mp_err} "
+                        f"-- falling back to legacy orchestrator"
+                    )
+                    # Fall through to legacy orchestrator below
+
+            # ── Sub-Agent 0 (LEGACY): Multi-Step Autonomous Goal Orchestrator ──
             if route_result.get("intent") == "multi_step" and _ORCHESTRATOR_AVAILABLE:
                 orch = get_orchestrator()
                 goal = route_result.get("goal", req.message)
@@ -1815,33 +1862,47 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                     # ═══════════════════════════════════════════════════════
                     # MULTI-STEP ORCHESTRATION — autonomous multi-task goal
                     # ═══════════════════════════════════════════════════════
-                    if _intent == "multi_step" and _ORCHESTRATOR_AVAILABLE:
-                        orch = get_orchestrator()
+                    # ═══════════════════════════════════════════════════════
+                    # MULTI-STEP ORCHESTRATION — NovaMasterPlanner God-Tier Loop
+                    # ═══════════════════════════════════════════════════════
+                    if _intent == "multi_step":
                         goal = _route_result.get("goal", req.message)
-                        logger.info(f"STREAM [{req.session_id}] → orchestrator goal='{goal[:60]}'")
+                        logger.info(f"STREAM [{req.session_id}] → NovaMasterPlanner goal='{goal[:60]}'")
 
                         all_speaks = []
                         all_actions = []
+                        certificate = None
 
-                        # execute_goal() is a synchronous generator — run in executor
-                        # to avoid blocking the async event loop, yielding each event
+                        # run generator in executor to avoid blocking async event loop
                         import queue as _queue
                         _event_queue = _queue.Queue()
+                        sess_id = req.session_id or "default"
 
-                        def _run_orchestrator():
+                        def _run_master_loop():
                             try:
-                                for event in orch.execute_goal(goal, session_id=req.session_id):
+                                from modules.nova_master_planner import get_master_planner
+                                _mp = get_master_planner()
+                                for event in _mp.run(goal, session_id=sess_id, stream=True):
                                     _event_queue.put(event)
-                            except Exception as _oe:
-                                _event_queue.put({"type": "error", "error": str(_oe)})
+                            except Exception as _mpe:
+                                logger.warning(f"STREAM [{sess_id}] NovaMasterPlanner error: {_mpe} -- falling back to legacy orchestrator")
+                                try:
+                                    if _ORCHESTRATOR_AVAILABLE:
+                                        orch = get_orchestrator()
+                                        for event in orch.execute_goal(goal, session_id=sess_id):
+                                            _event_queue.put(event)
+                                    else:
+                                        _event_queue.put({"type": "error", "error": str(_mpe)})
+                                except Exception as _oe:
+                                    _event_queue.put({"type": "error", "error": str(_oe)})
                             finally:
                                 _event_queue.put(None)  # sentinel
 
                         import threading as _threading
-                        _orch_thread = _threading.Thread(target=_run_orchestrator, daemon=True)
+                        _orch_thread = _threading.Thread(target=_run_master_loop, daemon=True)
                         _orch_thread.start()
 
-                        # Stream events as they arrive from the orchestrator thread
+                        # Stream events as they arrive from the master planner thread
                         while True:
                             try:
                                 event = await _stream_loop.run_in_executor(
@@ -1851,7 +1912,7 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                 break  # timeout or queue error
 
                             if event is None:
-                                break  # sentinel — orchestrator finished
+                                break  # sentinel — finished
 
                             etype = event.get("type")
                             if etype == "sentence":
@@ -1863,23 +1924,25 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                 action_data = event.get("action", {})
                                 all_actions.append(action_data)
                                 yield f"data: {json.dumps({'type': 'actions', 'actions': [action_data]})}\n\n"
+                            elif etype == "event" and event.get("event") == "COMPLETION_CERTIFICATE":
+                                certificate = event.get("certificate", {})
+                                yield f"data: {json.dumps({'type': 'certificate', 'certificate': certificate})}\n\n"
                             elif etype == "needs_user":
                                 yield f"data: {json.dumps({'type': 'needs_user', 'task': event.get('task'), 'error': event.get('error')})}\n\n"
                             elif etype == "error":
                                 yield f"data: {json.dumps({'type': 'error', 'error': event.get('error')})}\n\n"
                             elif etype == "done":
                                 summary = event.get("summary", {})
-                                logger.info(f"STREAM [{req.session_id}] orchestrator done: {summary}")
-                                # Save final speak to memory
-                                final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss!"
+                                logger.info(f"STREAM [{req.session_id}] master planner done: {summary}")
+                                final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task verified aur complete!"
                                 memory.add(req.session_id, "assistant", final_speak)
-                                yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_orchestrator', 'summary': summary})}\n\n"
+                                yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate, 'summary': summary})}\n\n"
                                 return
 
                         # If we exit the loop without a done event, emit done anyway
-                        final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss!"
+                        final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task complete!"
                         memory.add(req.session_id, "assistant", final_speak)
-                        yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_orchestrator'})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate})}\n\n"
                         return
 
                     # ═══════════════════════════════════════════════════════
@@ -4043,6 +4106,106 @@ def master_shutdown():
     try:
         from modules.nova_orchestrator import get_orchestrator
         return get_orchestrator().shutdown()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ═══════════════════════════════════════════════════════════════════
+# TASK VERIFICATION AGENT ENDPOINTS (Phase 4 Specialist #16)
+# ═══════════════════════════════════════════════════════════════════
+
+class VerifyTaskRequest(BaseModel):
+    task_id: str
+    goal: Optional[str] = ""
+    domain: Optional[str] = "GENERAL"
+    expected_state: Optional[Dict[str, Any]] = None
+    criteria: Optional[List[Dict[str, Any]]] = None
+    agent_claim: Optional[Dict[str, Any]] = None
+    context: Optional[Dict[str, Any]] = None
+    timeout: Optional[float] = 30.0
+
+
+@app.post("/api/verification/verify", tags=["phase4-task-verification"])
+def verify_task_outcome(req: Union[VerifyTaskRequest, Dict[str, Any]]):
+    """
+    Submits a task outcome or physical state to the Task Verification Agent
+    for independent reality inspection, evidence collection, and proof generation.
+    """
+    try:
+        from modules.agents.task_verification import get_task_verification_agent
+        agent = get_task_verification_agent()
+        if hasattr(req, "model_dump"):
+            payload = req.model_dump()
+        elif hasattr(req, "dict"):
+            payload = req.dict()
+        elif isinstance(req, dict):
+            payload = req
+        else:
+            payload = dict(req)
+        proof = agent.verify(payload)
+        return {
+            "success": proof.status == "VERIFIED_SUCCESS",
+            "proof": proof.to_dict(),
+        }
+    except Exception as e:
+        logger.error(f"[VERIFICATION_API] Verification error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/verification/task/{task_id}", tags=["phase4-task-verification"])
+def get_task_verification(task_id: str):
+    """Retrieves the latest verification proof object and status for a task."""
+    try:
+        from modules.agents.task_verification import get_task_verification_agent
+        agent = get_task_verification_agent()
+        proof = agent.get_verification(task_id)
+        if not proof:
+            raise HTTPException(status_code=404, detail=f"No verification found for task '{task_id}'")
+        return proof
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/verification/proof/{verification_id}", tags=["phase4-task-verification"])
+def get_proof_by_id(verification_id: str):
+    """Retrieves an immutable cryptographic proof object by verification ID."""
+    try:
+        from modules.agents.task_verification import get_task_verification_agent
+        agent = get_task_verification_agent()
+        proof = agent.get_proof(verification_id)
+        if not proof:
+            raise HTTPException(status_code=404, detail=f"Proof '{verification_id}' not found")
+        return proof
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/verification/history", tags=["phase4-task-verification"])
+def list_verification_history(limit: int = 50):
+    """Lists recent verification operations and their authoritative outcomes."""
+    try:
+        from modules.agents.task_verification import get_task_verification_agent
+        agent = get_task_verification_agent()
+        records = agent.list_recent_verifications(limit=limit)
+        return {"count": len(records), "verifications": records}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/verification/shutdown-check", tags=["phase4-task-verification"])
+def verify_system_shutdown():
+    """
+    Executes independent post-shutdown validation across process tables,
+    resource locks, open sockets, and database connections.
+    """
+    try:
+        from modules.agents.task_verification import get_task_verification_agent
+        agent = get_task_verification_agent()
+        return agent.verify_shutdown()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

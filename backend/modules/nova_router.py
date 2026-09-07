@@ -482,6 +482,24 @@ def _is_multi_step(msg: str) -> bool:
     ) and any(kw in msg_lower for kw in ["save", "run", "add", "function", "edit", "aur"]):
         return True
 
+    # Special case 6: Autonomous Code Synthesis / Project Builder
+    if any(kw in msg_lower for kw in ["bana", "banao", "create", "build", "make", "likho", "write"]) and any(
+        pk in msg_lower for pk in ["python", "script", "calculator", "project", "program", "app", "tool"]
+    ):
+        return True
+
+    # Special case 7: Spatial window layout & snapping
+    if any(kw in msg_lower for kw in ["left", "right", "split screen", "side by side", "snap", "arrange"]) and any(
+        w in msg_lower for w in ["window", "screen", "side", "aur", "and", "vs code", "vscode", "settings", "chrome", "notepad", "rakho", "karo"]
+    ):
+        return True
+
+    # Special case 8: Contextual target operations & closing
+    if any(cw in msg_lower for cw in ["close", "band", "hatao", "shut"]) and any(
+        tw in msg_lower for tw in ["isko", "usko", "ye", "tab", "window", "browser", "app", "application", "ise", "use", "target"]
+    ):
+        return True
+
     # Signal 1: explicit step connectors
     has_connector = bool(_STEP_CONNECTORS.search(msg_lower))
     # Signal 2: multiple distinct action verb groups matched
@@ -502,9 +520,12 @@ def _is_multi_step(msg: str) -> bool:
     multi_site = sites_mentioned >= 2
 
     # Guard: short single-action messages (≤4 words) are NEVER multi-step
-    # unless they are explicitly calculator math
+    # unless they are explicitly calculator math or autonomous project / spatial / context tasks
     word_count = len(msg_lower.split())
-    if word_count <= 4 and not ("calculator" in msg_lower and any(c.isdigit() for c in msg_lower)):
+    if word_count <= 4 and not (
+        ("calculator" in msg_lower and any(c.isdigit() for c in msg_lower))
+        or any(kw in msg_lower for kw in ["bana", "banao", "create", "build", "make", "close", "band", "left", "right", "snap"])
+    ):
         return False
 
     # Compound if: (connector AND truly multi-domain verbs)
@@ -888,6 +909,18 @@ class NovaRouter:
         site_name = site_key.title() if site_key else url
         confirmation = f"Boss, main {site_name} open kar rahi hoon! Ek second..."
         result = self._ctrl.open_website(url)
+        if result.get("success"):
+            try:
+                from modules.nova_context_engine import get_target_memory
+                get_target_memory().register_target(
+                    target_type="website" if site_key else "url",
+                    application="chrome",
+                    tab_title=site_name,
+                    page_url=url,
+                    metadata={"site_key": site_key or "", "url": url}
+                )
+            except Exception:
+                pass
         speak = (
             f"Ho gaya Boss! {site_name} open kar diya. Enjoy karo! 😊"
             if result["success"]
@@ -934,6 +967,17 @@ class NovaRouter:
         """Route an app-open command through NovaOSController.open_app()."""
         confirmation = f"Boss, {app_name.title()} open kar rahi hoon!"
         result = self._ctrl.open_app(app_name)
+        if result.get("success"):
+            try:
+                from modules.nova_context_engine import get_target_memory
+                get_target_memory().register_target(
+                    target_type="application",
+                    application=app_name,
+                    window_title=app_name.title(),
+                    metadata={"app": app_name}
+                )
+            except Exception:
+                pass
         speak = (
             f"Ho gaya Boss! {app_name.title()} open kar diya. 🚀"
             if result.get("success")

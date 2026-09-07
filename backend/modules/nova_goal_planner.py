@@ -354,6 +354,225 @@ def _rule_based_plan(message: str) -> list:
         })
         return tasks
 
+    # ── Flow: Autonomous Python Calculator Project Synthesis (Rules 1, 2, 4, 6, 67) ──
+    # User says: "Python use karke calculator bana", "Python calculator bana", "create python calculator"
+    is_python_calc = (
+        ("calculator" in msg or "calc" in msg)
+        and any(k in msg for k in ["python", "bana", "banao", "create", "build", "make", "develop", "code"])
+        and not any(k in msg for k in ["hisaab", "calculate 1", "calculate 2", "calculate 3", "calculate 4", "calculate 5", "calculate 6", "calculate 7", "calculate 8", "calculate 9"])
+    )
+    if is_python_calc:
+        folder_name = "PythonCalculator"
+        project_dir = f"Desktop/{folder_name}"
+        calc_code = (
+            "# Calculator Module by Nova Master Planner\n"
+            "class Calculator:\n"
+            "    @staticmethod\n"
+            "    def add(a, b):\n"
+            "        return a + b\n"
+            "    @staticmethod\n"
+            "    def subtract(a, b):\n"
+            "        return a - b\n"
+            "    @staticmethod\n"
+            "    def multiply(a, b):\n"
+            "        return a * b\n"
+            "    @staticmethod\n"
+            "    def divide(a, b):\n"
+            "        if b == 0:\n"
+            "            raise ValueError('Cannot divide by zero')\n"
+            "        return a / b\n"
+            "    @staticmethod\n"
+            "    def power(a, b):\n"
+            "        return a ** b\n\n"
+            "if __name__ == '__main__':\n"
+            "    calc = Calculator()\n"
+            "    print('Nova Python Calculator Ready.')\n"
+            "    print('10 + 5 =', calc.add(10, 5))\n"
+            "    print('10 - 5 =', calc.subtract(10, 5))\n"
+            "    print('10 * 5 =', calc.multiply(10, 5))\n"
+            "    print('10 / 5 =', calc.divide(10, 5))\n"
+        )
+        test_code = (
+            "# Automated Unit Tests for Nova Python Calculator\n"
+            "from calculator import Calculator\n"
+            "import sys\n\n"
+            "def test_calculator():\n"
+            "    calc = Calculator()\n"
+            "    assert calc.add(10, 5) == 15, 'Addition failed'\n"
+            "    assert calc.subtract(10, 5) == 5, 'Subtraction failed'\n"
+            "    assert calc.multiply(10, 5) == 50, 'Multiplication failed'\n"
+            "    assert calc.divide(10, 5) == 2.0, 'Division failed'\n"
+            "    try:\n"
+            "        calc.divide(10, 0)\n"
+            "        assert False, 'Zero division check failed'\n"
+            "    except ValueError:\n"
+            "        pass\n"
+            "    print('ALL TESTS PASSED: Calculator functionality verified!')\n\n"
+            "if __name__ == '__main__':\n"
+            "    test_calculator()\n"
+        )
+
+        t1 = tid()
+        tasks.append({
+            "task_id": t1,
+            "description": f"Determine workspace and create project folder: {folder_name}",
+            "tool": "create_directory",
+            "params": {"path": project_dir},
+            "dependencies": [],
+            "critical": True,
+            "speak_on_start": "Samajh gaya Sir. Python calculator project setup kar rahi hoon...",
+            "speak_on_success": "Project directory ready hai.",
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2,
+            "description": f"Verify project directory: {project_dir}",
+            "tool": "verify_path",
+            "params": {"path": project_dir},
+            "dependencies": [t1],
+            "critical": True,
+        })
+        t3 = tid()
+        tasks.append({
+            "task_id": t3,
+            "description": "Generate calculator.py implementation with full arithmetic operations",
+            "tool": "write_file",
+            "params": {"path": f"{project_dir}/calculator.py", "content": calc_code},
+            "dependencies": [t2],
+            "critical": True,
+            "speak_on_start": "Calculator implementation code generate ho raha hai...",
+            "speak_on_success": "calculator.py successfully create ho gayi!",
+        })
+        t4 = tid()
+        tasks.append({
+            "task_id": t4,
+            "description": "Verify calculator.py exists",
+            "tool": "verify_path",
+            "params": {"path": f"{project_dir}/calculator.py"},
+            "dependencies": [t3],
+            "critical": True,
+        })
+        t5 = tid()
+        tasks.append({
+            "task_id": t5,
+            "description": "Generate automated unit test suite test_calculator.py",
+            "tool": "write_file",
+            "params": {"path": f"{project_dir}/test_calculator.py", "content": test_code},
+            "dependencies": [t4],
+            "critical": True,
+        })
+        t6 = tid()
+        tasks.append({
+            "task_id": t6,
+            "description": "Execute calculator tests via Python",
+            "tool": "run_command",
+            "params": {"cmd": "python test_calculator.py", "cwd": project_dir},
+            "dependencies": [t5],
+            "critical": True,
+            "speak_on_start": "Calculator operations aur edge cases test kar rahi hoon...",
+            "speak_on_success": "Saare arithmetic tests pass ho gaye!",
+        })
+        t7 = tid()
+        tasks.append({
+            "task_id": t7,
+            "description": "Verify test suite output and arithmetic correctness",
+            "tool": "verify_output",
+            "params": {"expected": "ALL TESTS PASSED"},
+            "dependencies": [t6],
+            "critical": True,
+        })
+        t8 = tid()
+        tasks.append({
+            "task_id": t8,
+            "description": "Final Task Verification of calculator artifact",
+            "tool": "verify_path",
+            "params": {"path": f"{project_dir}/calculator.py"},
+            "dependencies": [t7],
+            "critical": True,
+            "speak_on_success": "Final verification complete. Calculator working hai!",
+        })
+        return tasks
+
+    # ── Flow: Spatial Multi-Window Screen Layout (Rules 19, 20, 56, 69) ──
+    # User says: "Settings left aur VS Code right", "Left side Settings kholo aur right me VS Code"
+    is_spatial = any(w in msg for w in ["left", "right", "side by side", "split screen", "aamne saamne"]) and any(
+        w in msg for w in ["settings", "vscode", "vs code", "code", "notepad", "chrome", "kholo", "rakho", "open", "aur", "and"]
+    )
+    if is_spatial:
+        left_app = "settings" if "settings" in msg and any(kw in msg for kw in ["left", "left side", "left me"]) else "notepad"
+        right_app = "code" if any(kw in msg for kw in ["vscode", "vs code", "code"]) else "chrome"
+        if "settings" in msg and left_app != "settings":
+            left_app = "settings"
+
+        t1 = tid()
+        tasks.append({
+            "task_id": t1,
+            "description": f"Open left application: {left_app}",
+            "tool": "open_app",
+            "params": {"app": left_app},
+            "dependencies": [],
+            "critical": True,
+            "speak_on_start": f"Left side ke liye {left_app} open kar rahi hoon...",
+            "speak_on_success": f"{left_app} open ho gaya!",
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2,
+            "description": f"Open right application: {right_app}",
+            "tool": "open_app",
+            "params": {"app": right_app},
+            "dependencies": [t1],
+            "critical": True,
+            "speak_on_start": f"Right side ke liye {right_app} open kar rahi hoon...",
+            "speak_on_success": f"{right_app} open ho gaya!",
+        })
+        t3 = tid()
+        tasks.append({
+            "task_id": t3,
+            "description": f"Calculate screen geometry and arrange split screen: {left_app} (left) + {right_app} (right)",
+            "tool": "arrange_split_screen",
+            "params": {"left": left_app, "right": right_app},
+            "dependencies": [t2],
+            "critical": True,
+            "speak_on_start": "Screen geometry calculate karke dono windows arrange kar rahi hoon...",
+            "speak_on_success": "Windows split-screen layout mein set ho gayi!",
+        })
+        t4 = tid()
+        tasks.append({
+            "task_id": t4,
+            "description": "Verify split screen arrangement and focus",
+            "tool": "focus_window",
+            "params": {"window": left_app},
+            "dependencies": [t3],
+            "critical": False,
+        })
+        return tasks
+
+    # ── Flow: Browser Tab Close / Target Invalidation (Rules 15, 17, 68) ──
+    # User says: "Close that tab", "Nova close that tab", "ye tab close karo", "us tab ko close karo"
+    if any(k in msg for k in ["close that tab", "close this tab", "close current tab", "ye tab close karo", "us tab ko close karo", "tab close karo", "close youtube"]):
+        t1 = tid()
+        tasks.append({
+            "task_id": t1,
+            "description": "Close target tab in browser",
+            "tool": "hotkey",
+            "params": {"keys": ["ctrl", "w"]},
+            "dependencies": [],
+            "critical": True,
+            "speak_on_start": "Target tab close kar rahi hoon...",
+            "speak_on_success": "Tab close ho gaya!",
+        })
+        t2 = tid()
+        tasks.append({
+            "task_id": t2,
+            "description": "Verify and focus active browser window",
+            "tool": "focus_window",
+            "params": {"window": "chrome"},
+            "dependencies": [t1],
+            "critical": False,
+        })
+        return tasks
+
     # ── Flow 1: Calculator Workflow ───────────────────────────────
     if "calculator" in msg or "calculate" in msg or "rechner" in msg or "hisaab" in msg:
         m_calc = re.search(r'(\d+(?:\.\d+)?)\s*(?:[\+\-\*\/xX]|multiply|guna|into|times|plus|divide|minus|bhag)\s*(\d+(?:\.\d+)?)', message, re.IGNORECASE)

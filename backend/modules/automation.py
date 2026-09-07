@@ -625,6 +625,100 @@ class WindowManager:
             time.sleep(0.4)
         return {"success": False, "message": f"Window '{query}' not found after {timeout}s"}
 
+    def get_screen_work_area(self) -> Dict[str, int]:
+        """Returns the usable screen work area (excluding Windows taskbar)."""
+        if platform.system() == "Windows":
+            try:
+                import ctypes
+                import ctypes.wintypes
+                rect = ctypes.wintypes.RECT()
+                # SPI_GETWORKAREA = 0x0030
+                if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+                    return {
+                        "left": int(rect.left),
+                        "top": int(rect.top),
+                        "right": int(rect.right),
+                        "bottom": int(rect.bottom),
+                        "width": int(rect.right - rect.left),
+                        "height": int(rect.bottom - rect.top),
+                    }
+            except Exception as e:
+                logger.debug(f"SystemParametersInfo error: {e}")
+        try:
+            import pyautogui
+            sw, sh = pyautogui.size()
+            return {"left": 0, "top": 0, "right": sw, "bottom": sh - 40, "width": sw, "height": sh - 40}
+        except Exception:
+            return {"left": 0, "top": 0, "right": 1920, "bottom": 1040, "width": 1920, "height": 1040}
+
+    def position_window(self, query: str, x: int, y: int, width: int, height: int) -> Dict[str, Any]:
+        """Moves and resizes a target window to exact pixel coordinates."""
+        w = self.find_window(query)
+        if not w:
+            return {"success": False, "message": f"Window '{query}' not found"}
+        hwnd = getattr(w, "hwnd", getattr(w, "_hWnd", None))
+        if hwnd and platform.system() == "Windows":
+            import ctypes
+            try:
+                ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                time.sleep(0.1)
+                res = ctypes.windll.user32.SetWindowPos(hwnd, 0, int(x), int(y), int(width), int(height), 0x0044)
+                if res:
+                    return {
+                        "success": True,
+                        "title": getattr(w, "title", str(query)),
+                        "x": int(x),
+                        "y": int(y),
+                        "width": int(width),
+                        "height": int(height),
+                        "message": f"Window '{w.title}' positioned at ({x}, {y}) size ({width}x{height})",
+                    }
+            except Exception as e:
+                return {"success": False, "message": f"SetWindowPos failed: {e}"}
+        return {"success": False, "message": "Position window only supported on Windows"}
+
+    def snap_window(self, query: str, position: str = "left") -> Dict[str, Any]:
+        """
+        Snaps window to: left, right, top, bottom, center, or fullscreen.
+        Calculates exact layout relative to usable work area.
+        """
+        work = self.get_screen_work_area()
+        pos = position.lower().strip()
+        wx = work["left"]
+        wy = work["top"]
+        ww = work["width"]
+        wh = work["height"]
+
+        if pos in ("left", "left_half", "left_side"):
+            x, y, w, h = wx, wy, ww // 2, wh
+        elif pos in ("right", "right_half", "right_side"):
+            x, y, w, h = wx + (ww // 2), wy, ww - (ww // 2), wh
+        elif pos in ("top", "top_half"):
+            x, y, w, h = wx, wy, ww, wh // 2
+        elif pos in ("bottom", "bottom_half"):
+            x, y, w, h = wx, wy + (wh // 2), ww, wh - (wh // 2)
+        elif pos in ("center", "centered"):
+            w, h = int(ww * 0.7), int(wh * 0.7)
+            x, y = wx + (ww - w) // 2, wy + (wh - h) // 2
+        elif pos in ("fullscreen", "maximize"):
+            return self.maximize_window(query)
+        else:
+            x, y, w, h = wx, wy, ww // 2, wh
+
+        return self.position_window(query, x, y, w, h)
+
+    def arrange_split_screen(self, left_query: str, right_query: str) -> Dict[str, Any]:
+        """Positions left_query on the left half and right_query on the right half."""
+        res_left = self.snap_window(left_query, "left")
+        res_right = self.snap_window(right_query, "right")
+        success = res_left.get("success", False) or res_right.get("success", False)
+        return {
+            "success": success,
+            "left": res_left,
+            "right": res_right,
+            "message": f"Split screen arrangement: '{left_query}' (left) + '{right_query}' (right)",
+        }
+
 
 _window_manager = WindowManager()
 
@@ -637,6 +731,15 @@ def list_windows(visible_only: bool = True, force_refresh: bool = False) -> List
 
 def focus_window(query: str, retry: int = 3) -> Dict:
     return get_window_manager().focus_window(query, retry=retry)
+
+def position_window(query: str, x: int, y: int, width: int, height: int) -> Dict[str, Any]:
+    return get_window_manager().position_window(query, x, y, width, height)
+
+def snap_window(query: str, position: str = "left") -> Dict[str, Any]:
+    return get_window_manager().snap_window(query, position=position)
+
+def arrange_split_screen(left_query: str, right_query: str) -> Dict[str, Any]:
+    return get_window_manager().arrange_split_screen(left_query, right_query)
 
 
 # ═══════════════════════════════════════════════════════════════════

@@ -56,6 +56,7 @@ _DB_PATH = _BACKEND_DIR / "nova_actions.db"
 ALLOWED_ACTIONS = {
     "open_app", "launch_app", "close_app",
     "focus_window", "minimize_window", "maximize_window", "restore_window",
+    "position_window", "snap_window", "arrange_split_screen",
     "type_text", "key_press", "key_combo", "hotkey",
     "read_calculator_result", "read_calc",
     "mouse_click", "mouse_move", "mouse_scroll", "mouse_double_click", "mouse_right_click",
@@ -450,11 +451,14 @@ class ActionEngine:
             "open_app":          self._open_app,
             "launch_app":        self._open_app,
             "close_app":         self._close_app,
-            # Window
+            # Window & Spatial Control
             "focus_window":      self._focus_window,
             "minimize_window":   self._minimize_window,
             "maximize_window":   self._maximize_window,
             "restore_window":    self._restore_window,
+            "position_window":   self._position_window,
+            "snap_window":       self._snap_window,
+            "arrange_split_screen": self._arrange_split_screen,
             # Keyboard
             "type_text":         self._type_text,
             "key_press":         self._key_press,
@@ -617,6 +621,48 @@ class ActionEngine:
             return res
         except Exception as e:
             return {"success": False, "action": "restore_window", "target": target, "message": str(e)}
+
+    def _position_window(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            query = params.get("window", target)
+            x = int(params.get("x", 0))
+            y = int(params.get("y", 0))
+            w = int(params.get("width", 800))
+            h = int(params.get("height", 600))
+            res = wm.position_window(query, x, y, w, h)
+            res["action"] = "position_window"
+            res["target"] = query
+            return res
+        except Exception as e:
+            return {"success": False, "action": "position_window", "target": target, "message": str(e)}
+
+    def _snap_window(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            query = params.get("window", target)
+            pos = params.get("position", params.get("pos", "left"))
+            res = wm.snap_window(query, pos)
+            res["action"] = "snap_window"
+            res["target"] = query
+            return res
+        except Exception as e:
+            return {"success": False, "action": "snap_window", "target": target, "message": str(e)}
+
+    def _arrange_split_screen(self, target: str, params: Dict) -> Dict:
+        try:
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            left_app = params.get("left", params.get("left_window", "Settings"))
+            right_app = params.get("right", params.get("right_window", "Visual Studio Code"))
+            res = wm.arrange_split_screen(left_app, right_app)
+            res["action"] = "arrange_split_screen"
+            res["target"] = f"{left_app} + {right_app}"
+            return res
+        except Exception as e:
+            return {"success": False, "action": "arrange_split_screen", "target": target, "message": str(e)}
 
     # ── Keyboard Automation ───────────────────────────────────────
 

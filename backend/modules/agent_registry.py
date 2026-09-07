@@ -675,6 +675,66 @@ def _finance_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
         }
 
 
+def _security_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to SecurityAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.security import security_adapter
+        return security_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Security Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "agent": "security_agent",
+            "status": "FAILED",
+            "decision": "BLOCK",
+            "risk": "HIGH",
+            "summary": f"Security worker crashed: {exc}",
+            "findings": [],
+            "threats": [],
+            "violations": [str(exc)],
+            "actions_blocked": [packet.goal],
+            "actions_allowed": [],
+            "confidence": "LOW",
+            "verification": {"status": "FAILED", "evidence": []},
+            "error": str(exc),
+            "errors": [str(exc)],
+        }
+
+
+def _task_verification_agent_adapter(packet: AgentAssignmentPacket) -> Dict[str, Any]:
+    """
+    Bridges Nova Master AgentAssignmentPacket to TaskVerificationAgent.
+    Lazy-imports to avoid circular imports at module startup.
+    """
+    try:
+        from modules.agents.task_verification import task_verification_agent_adapter
+        return task_verification_agent_adapter(packet)
+    except Exception as exc:
+        logger.error(f"[AGENT_REGISTRY] Task Verification Agent adapter failure: {exc}", exc_info=True)
+        return {
+            "success": False,
+            "task_id": packet.task_id,
+            "verification_id": f"err_{packet.task_id}",
+            "status": "VERIFIED_FAILURE",
+            "verification_status": "VERIFIED_FAILURE",
+            "confidence": "LOW",
+            "expected": {},
+            "actual": {},
+            "checks": [],
+            "evidence": [],
+            "failed_checks": [{"name": "adapter_execution", "status": "failed", "details": str(exc)}],
+            "conflicts": [],
+            "risks": [str(exc)],
+            "recommended_action": "Inspect Task Verification Agent initialization failure",
+            "error": str(exc),
+            "errors": [str(exc)],
+        }
+
+
 # ─────────────────────────────────────────────────────────────────────
 # 6. Central Agent Registry
 # ─────────────────────────────────────────────────────────────────────
@@ -1137,11 +1197,73 @@ class AgentRegistry:
             max_concurrency = 4,
         ))
 
-        # 2o. Pre-register Future Specialists (Marked UNAVAILABLE)
-        future_agents = [
-            ("security_agent", "Penetration Testing & Security Audit Agent", {AgentCapability.SECURITY_AUDIT}),
-            ("task_verification_agent", "Independent Verification & Evidence Agent", {AgentCapability.TASK_VERIFICATION}),
-        ]
+        # 2p. Nova Cybersecurity & Security Specialist Agent
+        self.register_agent(AgentDescriptor(
+            agent_id        = "security_agent",
+            name            = "Nova Cybersecurity & Autonomous Protection Specialist Agent",
+            version         = "1.0.0",
+            status          = AgentStatus.ONLINE,
+            capabilities    = {AgentCapability.SECURITY_AUDIT, AgentCapability.TASK_VERIFICATION},
+            tools           = [
+                "threat_detection_engine",
+                "authorization_policy_engine",
+                "secret_scanner_engine",
+                "prompt_injection_guard",
+                "command_security_firewall",
+                "file_path_sanitizer",
+                "process_integrity_monitor",
+                "security_audit_logger",
+            ],
+            database_reference = "nova_security_agent.db",
+            memory_reference   = "security_memory",
+            risk_classes    = {"LOW", "MEDIUM", "HIGH", "CRITICAL", "SAFE", "READ_ONLY", "PRIVILEGED"},
+            supported_task_types = [
+                "security_task", "security_audit", "threat_detection", "secret_scan",
+                "authorization_check", "prompt_injection_check", "command_firewall",
+                "vulnerability_scan", "compliance_audit", "incident_response",
+            ],
+            availability    = True,
+            adapter         = _security_agent_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2q. Task Verification Agent (Phase 4 Specialist #16 — Supreme Reality Gate)
+        self.register_agent(AgentDescriptor(
+            agent_id        = "task_verification_agent",
+            name            = "Task Verification & Reality Agent",
+            version         = "1.0.0",
+            status          = AgentStatus.ONLINE,
+            capabilities    = {
+                AgentCapability.TASK_VERIFICATION,
+                AgentCapability.SYSTEM_DIAGNOSTICS,
+                AgentCapability.SECURITY_AUDIT,
+            },
+            tools           = [
+                "physical_file_verifier",
+                "process_state_verifier",
+                "browser_dom_verifier",
+                "syntax_ast_verifier",
+                "database_record_verifier",
+                "temporal_freshness_engine",
+                "conflict_resolution_engine",
+                "shutdown_integrity_verifier",
+                "proof_object_generator",
+            ],
+            database_reference = "nova_task_verification.db",
+            memory_reference   = "verification_memory",
+            risk_classes    = {"LOW", "MEDIUM", "HIGH", "CRITICAL", "SAFE", "READ_ONLY"},
+            supported_task_types = [
+                "task_verification", "reality_check", "outcome_verification",
+                "evidence_collection", "conflict_detection", "stale_check",
+                "shutdown_verification", "graph_verification",
+            ],
+            availability    = True,
+            adapter         = _task_verification_agent_adapter,
+            max_concurrency = 4,
+        ))
+
+        # 2r. Pre-register Future Specialists (None currently pending)
+        future_agents: List[Tuple[str, str, Set[AgentCapability]]] = []
 
         for aid, aname, caps in future_agents:
             self.register_agent(AgentDescriptor(
@@ -1175,6 +1297,10 @@ class AgentRegistry:
                 key = "video_media_agent"
             elif key in ("financial_agent", "fin_agent", "finance_analyst_agent", "finance_intelligence_agent", "nova_finance_agent"):
                 key = "finance_agent"
+            elif key in ("sec_agent", "cybersecurity_agent", "nova_security_agent", "security_analyst_agent"):
+                key = "security_agent"
+            elif key in ("verification_agent", "task_verifier", "reality_agent", "truth_agent", "task_verification"):
+                key = "task_verification_agent"
             return self._agents.get(key) or self._agents.get(agent_id)
 
     def resolve_agent_name(self, agent_name: str) -> Optional[str]:
@@ -1309,6 +1435,13 @@ class AgentSelectionEngine:
         goal_lower = goal.lower()
         if not req_caps and not req_tools:
             if any(k in goal_lower for k in [
+                "security", "vulnerability", "threat", "secret", "leakage",
+                "penetration", "malware", "injection", "authorization", "permission",
+                "firewall", "quarantine", "credential", "sanitiz", "attack", "policy",
+                "incident", "cve", "compromise", "privilege"
+            ]):
+                req_caps.add(AgentCapability.SECURITY_AUDIT)
+            elif any(k in goal_lower for k in [
                 "finance", "financial", "budget", "revenue", "profit", "cash flow",
                 "cagr", "roi", "npv", "irr", "balance sheet", "income statement",
                 "ebitda", "gross margin", "net margin", "operating margin", "break even",

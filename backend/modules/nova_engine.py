@@ -63,9 +63,15 @@ GROQ_API_URL     = "https://api.groq.com/openai/v1/chat/completions"
 
 # ElevenLabs — TTS
 ELEVENLABS_API_KEY  = os.environ.get("ELEVENLABS_API_KEY", "")
-# Sarah (EXAVITQu4vr4xnSDxMaL) is the default female voice — confirmed available.
-# Override via ELEVENLABS_VOICE_ID env var if you have a cloned voice.
-ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "EXAVITQu4vr4xnSDxMaL")
+# Voice ID resolved through canonical NovaVoiceManager — DO NOT hardcode here.
+# Nova's female voice identity is locked at: 1OdiWcH5rqjTEaU7fGu0
+# NovaVoiceManager is the single source of truth (Spec Sections 42-45, 84).
+try:
+    from modules.nova_voice_manager import NOVA_CANONICAL_VOICE_ID
+    ELEVENLABS_VOICE_ID = NOVA_CANONICAL_VOICE_ID
+except Exception:
+    # Fallback to env var — still resolves to canonical ID if env is set correctly
+    ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "1OdiWcH5rqjTEaU7fGu0")
 ELEVENLABS_MODEL    = "eleven_multilingual_v2"
 
 router = APIRouter(prefix="/api/nova", tags=["nova-engine"])
