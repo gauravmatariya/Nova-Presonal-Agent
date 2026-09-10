@@ -216,6 +216,108 @@ const registerIpcHandlers = (mainWindow) => {
     return { success: false, url: null, error: 'VRM_RESOURCE_MISSING' };
   });
 
+
+  // ── Wake Layer IPC Handlers ────────────────────────────────────────
+
+  // Wake background window detected a wake phrase → show overlay
+  ipcMain.on('wake:detected', (event, data) => {
+    const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
+    console.log(`[Nova Wake IPC] Wake detected: phrase="${data?.wakePhrase}" session=${data?.sessionId}`);
+
+    // Show the overlay (repositions to current mouse monitor)
+    showWakeOverlay();
+
+    // Tell overlay renderer to start the waking animation
+    setTimeout(() => {
+      sendToOverlay('overlay:setState', { state: 'WAKING', ...data });
+    }, 50);
+
+    // Update tray
+    if (app.__novaUpdateTray) {
+      app.__novaUpdateTray({ statusLabel: 'Listening', voiceState: 'WAKE_ACTIVE' });
+    }
+  });
+
+  // Wake background window is ready
+  ipcMain.on('wake:runtime-ready', (event, data) => {
+    console.log('[Nova Wake IPC] Wake runtime ready at', new Date(data?.timestamp).toLocaleTimeString());
+    if (app.__novaUpdateTray) {
+      app.__novaUpdateTray({ statusLabel: 'Ready', voiceState: 'LIVE_OFF' });
+    }
+  });
+
+  // Wake runtime error
+  ipcMain.on('wake:error', (event, data) => {
+    console.warn('[Nova Wake IPC] Wake error:', data?.reason);
+  });
+
+  // Wake disabled confirmation
+  ipcMain.on('wake:disabled', (event) => {
+    console.log('[Nova Wake IPC] Wake detection disabled');
+    if (app.__novaUpdateTray) {
+      app.__novaUpdateTray({ statusLabel: 'Wake Disabled', voiceState: 'LIVE_OFF' });
+    }
+  });
+
+  // Overlay renderer state change update
+  ipcMain.on('wake:state-change', (event, data) => {
+    const { state } = data || {};
+    if (app.__novaUpdateTray) {
+      const labelMap = {
+        LISTENING:   'Listening',
+        PROCESSING:  'Processing',
+        SPEAKING:    'Speaking',
+        STANDBY:     'Ready',
+        COMPLETING:  'Completing',
+        ERROR:       'Error',
+      };
+      app.__novaUpdateTray({ statusLabel: labelMap[state] || 'Ready' });
+    }
+
+    // When overlay collapses back to standby — hide the overlay window and re-enable wake listener
+    if (state === 'STANDBY' || state === 'RETURNING_TO_STANDBY') {
+      const { hideWakeOverlay } = require('../window/wake_overlay.cjs');
+      hideWakeOverlay();
+      const { enableWake } = require('../window/wake_background.cjs');
+      enableWake();
+    }
+  });
+
+  // TTS speaking start → trigger AEC guard in wake background window
+  ipcMain.on('wake:tts-speaking-start', () => {
+    const { notifySpeakingStart } = require('../window/wake_background.cjs');
+    notifySpeakingStart();
+    // Also forward to overlay
+    const { sendToOverlay } = require('../window/wake_overlay.cjs');
+    sendToOverlay('overlay:setState', { state: 'SPEAKING' });
+  });
+
+  // TTS speaking done → resume wake detection
+  ipcMain.on('wake:tts-speaking-done', () => {
+    const { notifySpeakingDone } = require('../window/wake_background.cjs');
+    notifySpeakingDone();
+  });
+
+  // Request to disable wake detection (from tray or renderer)
+  ipcMain.on('wake:disable-request', () => {
+    const { disableWake } = require('../window/wake_background.cjs');
+    disableWake();
+  });
+
+  // Request to enable wake detection
+  ipcMain.on('wake:enable-request', () => {
+    const { enableWake } = require('../window/wake_background.cjs');
+    enableWake();
+  });
+
+  // Lazily create + show the main window when user says "Nova software kholo"
+  ipcMain.on('wake:open-main-window', () => {
+    console.log('[Nova Wake IPC] Main window requested by wake command');
+    if (app.__novaOpenMainWindow) {
+      app.__novaOpenMainWindow();
+    }
+  });
+
 };
 
 module.exports = {

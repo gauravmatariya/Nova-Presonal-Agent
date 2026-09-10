@@ -1,0 +1,47 @@
+/**
+ * wake_preload.cjs — Preload for Nova Wake Background Window
+ * ──────────────────────────────────────────────────────────
+ * Exposes a minimal IPC bridge for the wake_background.html page.
+ * The renderer communicates wake detections and state via this bridge.
+ */
+
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+// Expose wake IPC to the background page's global scope
+contextBridge.exposeInMainWorld('__novaWakeIPC', {
+  /**
+   * Send a message from the wake renderer to the main process.
+   * @param {string} channel
+   * @param {any} data
+   */
+  send: (channel, data) => {
+    const allowed = [
+      'wake:detected',
+      'wake:error',
+      'wake:runtime-ready',
+      'wake:disabled',
+    ];
+    if (allowed.includes(channel)) {
+      ipcRenderer.send(channel, data);
+    }
+  },
+
+  /**
+   * Listen for messages from the main process to the wake renderer.
+   * @param {string} channel
+   * @param {Function} callback
+   */
+  on: (channel, callback) => {
+    const allowed = [
+      'wake:disable',
+      'wake:enable',
+      'wake:nova-speaking-start',
+      'wake:nova-speaking-done',
+    ];
+    if (allowed.includes(channel)) {
+      ipcRenderer.on(channel, (event, data) => callback(data));
+    }
+  },
+});

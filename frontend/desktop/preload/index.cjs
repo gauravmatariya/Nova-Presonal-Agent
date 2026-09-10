@@ -106,7 +106,56 @@ contextBridge.exposeInMainWorld('novaDesktop', {
     const handler = (e, val) => callback(val);
     ipcRenderer.on('avatar:setMouth', handler);
     return () => ipcRenderer.removeListener('avatar:setMouth', handler);
-  }
+  },
+
+  // ── Wake Layer APIs ───────────────────────────────────────────────
+
+  /** Called by renderer (overlay or main) when Nova TTS starts speaking.
+   *  Triggers AEC guard in the wake background window. */
+  notifyWakeSpeakingStart: () => ipcRenderer.send('wake:tts-speaking-start'),
+
+  /** Called by renderer when Nova TTS finishes speaking. */
+  notifyWakeSpeakingDone: () => ipcRenderer.send('wake:tts-speaking-done'),
+
+  /** Disable wake detection (tray or settings). */
+  disableWake: () => ipcRenderer.send('wake:disable-request'),
+
+  /** Enable wake detection. */
+  enableWake: () => ipcRenderer.send('wake:enable-request'),
+
+  /** Request main window to be shown (lazy creation if needed). */
+  openMainWindow: () => ipcRenderer.send('wake:open-main-window'),
+
+  /** Notify main process of wake overlay state for tray updates. */
+  notifyWakeState: (state, data) => ipcRenderer.send('wake:state-change', { state, ...data }),
+
+  /** Listen for wake overlay show event. */
+  onWakeOverlayShow: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('wake-overlay:show', handler);
+    return () => ipcRenderer.removeListener('wake-overlay:show', handler);
+  },
+
+  /** Listen for wake overlay hide event. */
+  onWakeOverlayHide: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('wake-overlay:hide', handler);
+    return () => ipcRenderer.removeListener('wake-overlay:hide', handler);
+  },
+
+  /** Listen for overlay state updates from main process. */
+  onOverlayStateUpdate: (callback) => {
+    const handler = (e, data) => callback(data);
+    ipcRenderer.on('overlay:setState', handler);
+    return () => ipcRenderer.removeListener('overlay:setState', handler);
+  },
+
+  /** Listen for overlay transcript updates from main process. */
+  onOverlayTranscriptUpdate: (callback) => {
+    const handler = (e, data) => callback(data);
+    ipcRenderer.on('overlay:setTranscript', handler);
+    return () => ipcRenderer.removeListener('overlay:setTranscript', handler);
+  },
 });
 
 

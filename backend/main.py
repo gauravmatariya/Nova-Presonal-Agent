@@ -682,6 +682,15 @@ try:
 except Exception as _nee:
     print(f"[NOVA] WARN: nova_engine failed to load: {_nee}")
 
+# ── Local Offline Wake Word Engine (Vosk Kaldi) ───────────────────
+try:
+    from modules.wake_engine import wake_router, handle_wake_websocket
+    app.include_router(wake_router)
+    app.websocket("/ws/wake-stream")(handle_wake_websocket)
+    print("[NOVA] OK: Local Wake Engine v1.0 loaded → GET /api/wake/diagnostics, WS /api/wake/stream & /ws/wake-stream")
+except Exception as _wke:
+    print(f"[NOVA] WARN: Local wake engine failed to load: {_wke}")
+
 # ── Request ID middleware ─────────────────────────────────────────
 @app.middleware("http")
 async def add_request_id(request: Request, call_next):

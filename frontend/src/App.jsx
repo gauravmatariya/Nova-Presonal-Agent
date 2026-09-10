@@ -28,6 +28,7 @@ import React, {
 import NovaHUD from './components/NovaHUD.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import HologramView from './components/HologramView.jsx';
+import WakeOverlay from './components/WakeOverlay.jsx';
 import { askBrainStream, abortBrainRequest } from './services/brain.js';
 import { getNovaTTS } from './services/voice.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
@@ -582,6 +583,8 @@ function NovaMainApp() {
     // Tell the voice engine Nova is about to speak (pauses listening loop)
     engineRef.current?.notifySpeakingStart();
     voiceController.notifySpeakingStart();
+    // AEC guard: tell wake background window to stop listening while Nova speaks
+    window.novaDesktop?.notifyWakeSpeakingStart?.();
 
     try {
       const res = await fetch(`${BACKEND}/api/tts`, {
@@ -622,6 +625,8 @@ function NovaMainApp() {
     // Tell the voice engine Nova finished speaking (resumes live listening loop)
     engineRef.current?.notifySpeakingDone();
     voiceController.notifySpeakingDone();
+    // AEC guard: resume wake detection after Nova finishes speaking
+    window.novaDesktop?.notifyWakeSpeakingDone?.();
   }, [hideSub]);
 
   // ── Send a message to Nova brain (shared by chat, voice, live mode) ─
@@ -638,11 +643,15 @@ function NovaMainApp() {
 
     // ONLY open chat panel if user explicitly asks for it
     const lower = trimmed.toLowerCase();
-    const chatIntents = ['open chat', 'show chat', 'open chatbot', 'let me talk to you', 'chat kholo', 'chat open karo', 'show nova', 'open nova', 'nova kholo', 'show me what you', 'show me'];
+    const chatIntents = ['open chat', 'show chat', 'open chatbot', 'let me talk to you', 'chat kholo', 'chat open karo', 'show nova', 'open nova', 'nova kholo', 'show me what you', 'show me', 'nova software kholo', 'nova software open karo', 'open nova software'];
     if (chatIntents.some(intent => lower.includes(intent))) {
       setIsChatOpen(true);
       if (window.novaDesktop?.wakeUp) {
         window.novaDesktop.wakeUp();
+      }
+      // Wake overlay: open the main window
+      if (window.novaDesktop?.openMainWindow) {
+        window.novaDesktop.openMainWindow();
       }
     }
 
@@ -1991,9 +2000,24 @@ function NovaMainApp() {
 }
 
 export default function App() {
-  const isHologramMode = typeof window !== 'undefined' && (new URLSearchParams(window.location.search).get('mode') === 'hologram');
-  if (isHologramMode) {
+  const params = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search)
+    : new URLSearchParams('');
+  const mode = params.get('mode');
+
+  if (mode === 'hologram') {
     return <HologramView />;
   }
+
+  if (mode === 'wake-overlay') {
+    // Cinematic wake overlay — compact transparent window, no full Nova UI
+    return (
+      <ErrorBoundary>
+        <WakeOverlay />
+      </ErrorBoundary>
+    );
+  }
+
+  // Full Nova application
   return <NovaMainApp />;
 }

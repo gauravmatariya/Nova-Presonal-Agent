@@ -370,31 +370,39 @@ class DesktopVoiceController {
       return { available: false, error: 'NO_MEDIA_DEVICES' };
     }
 
-    try {
-      const testStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      console.log('[VOICE_PERMISSION] Microphone access verified');
-
-      let devices = [];
-      if (navigator.mediaDevices.enumerateDevices) {
-        const all = await navigator.mediaDevices.enumerateDevices();
-        devices = all.filter(d => d.kind === 'audioinput');
-        devices.forEach((mic, idx) => {
-          console.log(`[VOICE_DEVICE] #${idx + 1}: ${mic.label || 'Default Mic'} (${mic.deviceId || 'default'})`);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const testStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
         });
-      }
+        console.log('[VOICE_PERMISSION] Microphone access verified');
 
-      testStream.getTracks().forEach(t => t.stop());
-      return { available: true, devices };
-    } catch (err) {
-      console.error(`[VOICE_ERROR] Mic permission/hardware error: ${err.name} - ${err.message}`);
-      return { available: false, error: err.name };
+        let devices = [];
+        if (navigator.mediaDevices.enumerateDevices) {
+          const all = await navigator.mediaDevices.enumerateDevices();
+          devices = all.filter(d => d.kind === 'audioinput');
+          devices.forEach((mic, idx) => {
+            console.log(`[VOICE_DEVICE] #${idx + 1}: ${mic.label || 'Default Mic'} (${mic.deviceId || 'default'})`);
+          });
+        }
+
+        testStream.getTracks().forEach(t => t.stop());
+        return { available: true, devices };
+      } catch (err) {
+        if (err.name === 'NotReadableError' && attempt < 3) {
+          console.warn(`[VOICE_INIT] Mic busy (attempt ${attempt}/3) — retrying in 250ms...`);
+          await new Promise(r => setTimeout(r, 250));
+          continue;
+        }
+        console.error(`[VOICE_ERROR] Mic permission/hardware error: ${err.name} - ${err.message}`);
+        return { available: false, error: err.name };
+      }
     }
+    return { available: false, error: 'TIMEOUT' };
   }
 
   // ── Session Generation ────────────────────────────────────────────

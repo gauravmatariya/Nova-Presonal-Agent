@@ -618,6 +618,7 @@ class SQLiteAdapter(BaseDatabaseAdapter):
             if not self.is_connected():
                 self.connect()
             start = time.perf_counter()
+            # pyrefly: ignore [missing-attribute]
             cursor = self._conn.cursor()
             p = params or ()
             cursor.execute(query, p)
@@ -633,6 +634,7 @@ class SQLiteAdapter(BaseDatabaseAdapter):
                     "duration_ms": duration_ms,
                 }
             else:
+                # pyrefly: ignore [missing-attribute]
                 self._conn.commit()
                 return {
                     "success": True,
@@ -1340,6 +1342,7 @@ def database_agent_adapter(packet: Any) -> Dict[str, Any]:
             objective=goal,
             subgoal=subgoal,
             database_type=context.get("database_type", "sqlite"),
+            # pyrefly: ignore [bad-argument-type]
             connection_reference=context.get("connection_reference", context.get("path", "")),
             database_name=context.get("database_name", "main"),
             environment=context.get("environment", "LOCAL"),
@@ -1370,3 +1373,4 @@ def database_agent_adapter(packet: Any) -> Dict[str, Any]:
             "errors": [str(exc)],
             "verification": {"passed": False},
         }
+                                                                                                                        

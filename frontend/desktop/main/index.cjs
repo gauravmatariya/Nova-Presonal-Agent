@@ -3,7 +3,10 @@ const path = require('path');
 const { startPythonBackend, stopPythonBackend, waitForBackendReady } = require('../services/python_backend.cjs');
 const { createMainWindow } = require('../window/index.cjs');
 const { createHologramWindow } = require('../window/hologram.cjs');
+const { createWakeBackgroundWindow, destroyWakeBackgroundWindow, disableWake, enableWake } = require('../window/wake_background.cjs');
+const { createWakeOverlayWindow, destroyWakeOverlayWindow } = require('../window/wake_overlay.cjs');
 const { registerIpcHandlers } = require('../ipc/index.cjs');
+
 
 
 // Register custom protocol for local asset loading
@@ -48,7 +51,21 @@ if (!gotTheLock) {
       console.warn('[Nova Shutdown] Error unregistering shortcuts:', e.message);
     }
 
-    // 3. Destroy Tray icon immediately to prevent ghost tray icon
+    // 3. Destroy Wake Windows (background + overlay) — prevents zombie mic listeners
+    try {
+      destroyWakeBackgroundWindow();
+      console.log('[Nova Shutdown] Wake background window destroyed');
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error destroying wake background:', e.message);
+    }
+    try {
+      destroyWakeOverlayWindow();
+      console.log('[Nova Shutdown] Wake overlay window destroyed');
+    } catch (e) {
+      console.warn('[Nova Shutdown] Error destroying wake overlay:', e.message);
+    }
+
+    // 4. Destroy Tray icon immediately to prevent ghost tray icon
     try {
       if (tray && !tray.isDestroyed()) {
         tray.destroy();
@@ -58,14 +75,14 @@ if (!gotTheLock) {
       console.warn('[Nova Shutdown] Error destroying tray:', e.message);
     }
 
-    // 4. Terminate Python backend sidecar process tree cleanly (nova_core.exe / python.exe)
+    // 5. Terminate Python backend sidecar process tree cleanly (nova_core.exe / python.exe)
     try {
       stopPythonBackend();
     } catch (e) {
       console.warn('[Nova Shutdown] Error stopping python backend:', e.message);
     }
 
-    // 5. Destroy Hologram auxiliary window and all other browser windows
+    // 6. Destroy Hologram auxiliary window and all other browser windows
     try {
       if (app.__novaHologram) {
         const hw = app.__novaHologram.getWindow();
@@ -90,19 +107,19 @@ if (!gotTheLock) {
       console.warn('[Nova Shutdown] Error destroying main/other windows:', e.message);
     }
 
-    // 6. Release single instance lock explicitly so immediate restarts never report "already running"
+    // 7. Release single instance lock explicitly so immediate restarts never report "already running"
     try {
       app.releaseSingleInstanceLock();
     } catch (e) {
       console.warn('[Nova Shutdown] Error releasing single instance lock:', e.message);
     }
 
-    // 7. Complete Electron termination
+    // 8. Complete Electron termination
     try {
       app.quit();
     } catch (_) {}
 
-    // 8. Controlled bounded fallback: guarantee process tree exits within 300ms
+    // 9. Controlled bounded fallback: guarantee process tree exits within 300ms
     setTimeout(() => {
       try {
         app.exit(0);
@@ -111,6 +128,7 @@ if (!gotTheLock) {
       }
     }, 300);
   };
+
 
   app.__requestFullShutdown = requestFullShutdown;
 
@@ -200,22 +218,77 @@ if (!gotTheLock) {
       return callback(true);
     });
 
-    // 1. Start backend sidecar
+    // 1. Start backend sidecar (async — wake can start before it's ready)
     startPythonBackend();
 
-    // 2. Wait for Health Check
-    const isReady = await waitForBackendReady();
-    if (!isReady) {
-      console.error('[Nova] CRITICAL ERROR: Core services failed health check. UI may not function correctly.');
-    }
-
-    // 3. Create Main Window
-    mainWindow = createMainWindow();
-
-    // Forward renderer console logs to terminal for diagnostic tracking
-    mainWindow.webContents.on('console-message', (event, level, message) => {
-      console.log(`[Renderer] ${message}`);
+    // 2. Create Wake Background Window (hidden 1×1 — BEFORE main window)
+    //    The wake engine starts immediately without waiting for backend.
+    //    Backend-dependent features activate when backend becomes ready.
+    const wakeBackground = createWakeBackgroundWindow({
+      onCrash: (details) => {
+        console.error('[Nova] Wake background window crashed:', details.reason, '— attempting recovery');
+        // Don't restart automatically if crash loops — will be reinit on next wake if needed
+      },
+      onReady: () => {
+        console.log('[Nova] Wake background runtime confirmed ready');
+      },
     });
+    console.log('[Nova] Wake background window created (hidden, 1x1px)');
+
+    // 3. Create Wake Overlay Window (compact, transparent, starts hidden)
+    createWakeOverlayWindow({
+      onCrash: (details) => {
+        console.warn('[Nova] Wake overlay renderer crashed:', details.reason, '— audio/task system unaffected');
+      },
+      onClosed: () => {
+        console.log('[Nova] Wake overlay window closed');
+      },
+    });
+    console.log('[Nova] Wake overlay window created (hidden, ready for first wake)');
+
+    // 3b. Health check runs async — wake already listening
+    waitForBackendReady().then((isReady) => {
+      if (!isReady) {
+        console.error('[Nova] CRITICAL: Backend health check failed. Voice commands requiring AI will be degraded.');
+      } else {
+        console.log('[Nova] Backend ready — full capabilities available');
+      }
+    });
+
+    // ── Lazy Main Window Factory ─────────────────────────────────────
+    // The main window (full Nova UI) is NOT shown at startup.
+    // It's created/shown only when the user explicitly requests it,
+    // e.g. via "Nova software kholo" or tray "Open Nova".
+    const openMainWindow = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        // Already created — just show it
+        mainWindow.setOpacity(1);
+        mainWindow.setIgnoreMouseEvents(false);
+        mainWindow.webContents.send('window-shown');
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        updateTray();
+        return;
+      }
+
+      // Lazy creation of main window
+      console.log('[Nova] Lazily creating main window on user request');
+      mainWindow = createMainWindow();
+
+      mainWindow.webContents.on('console-message', (event, level, message) => {
+        console.log(`[Renderer] ${message}`);
+      });
+
+      // Sync hologram state when main window is created late
+      mainWindow.webContents.on('did-finish-load', () => {
+        if (hologramVisible && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('hologram:stateChanged', hologramVisible);
+        }
+      });
+    };
+
+    // Expose lazy main window opener globally for IPC handler
+    app.__novaOpenMainWindow = openMainWindow;
 
     // 3b. Setup Authoritative Hologram Presentation Manager
     let hologramWindow = null;
@@ -314,15 +387,19 @@ if (!gotTheLock) {
 
     app.__novaHologram = hologramManager;
 
-    // 4. Register IPC Handlers
+    // 4. Register IPC Handlers (pass null — main window is lazy now)
     registerIpcHandlers(mainWindow);
 
     // Forward system resume events (Windows sleep/wake recovery)
     powerMonitor.on('resume', () => {
-      console.log('[Nova] Windows resumed from sleep — notifying renderer');
+      console.log('[Nova] Windows resumed from sleep — notifying renderers');
+      // Notify main window if it exists
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('system-resume');
       }
+      // Always notify wake background to resume listening
+      const { sendToWakeBackground } = require('../window/wake_background.cjs');
+      sendToWakeBackground('wake:enable', {});
     });
 
     // 5. Setup Tray with Real-Time Authoritative State
@@ -385,9 +462,12 @@ if (!gotTheLock) {
     };
     app.__novaUpdateTray = updateTray;
 
+    let isWakeEnabled = true;  // tracks wake enable state for tray display
+
     const buildContextMenu = () => {
-      const isVisible = mainWindow && !mainWindow.isDestroyed() && mainWindow.getOpacity() === 1;
-      const isTop = mainWindow && !mainWindow.isDestroyed() && mainWindow.isAlwaysOnTop();
+      const isMainWindowOpen = mainWindow && !mainWindow.isDestroyed();
+      const isVisible = isMainWindowOpen && mainWindow.getOpacity() === 1;
+      const isTop = isMainWindowOpen && mainWindow.isAlwaysOnTop();
       const loginSettings = app.getLoginItemSettings();
       const autoStart = loginSettings.openAtLogin;
 
@@ -398,64 +478,65 @@ if (!gotTheLock) {
         },
         { type: 'separator' },
         {
-          label: isVisible ? 'Hide Nova' : 'Show Nova',
+          // Open Nova UI (lazy window creation if needed)
+          label: 'Open Nova',
           click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              if (isVisible) {
-                mainWindow.setOpacity(0);
-                mainWindow.setIgnoreMouseEvents(true, { forward: true });
-                mainWindow.webContents.send('window-hidden');
-              } else {
-                mainWindow.setOpacity(1);
-                mainWindow.setIgnoreMouseEvents(false);
-                mainWindow.webContents.send('window-shown');
-                mainWindow.focus();
-              }
-              updateTray();
+            openMainWindow();
+          }
+        },
+        {
+          label: isVisible ? 'Hide Nova' : 'Show Nova',
+          enabled: isMainWindowOpen,
+          click: () => {
+            if (!isMainWindowOpen) { openMainWindow(); return; }
+            if (isVisible) {
+              mainWindow.setOpacity(0);
+              mainWindow.setIgnoreMouseEvents(true, { forward: true });
+              mainWindow.webContents.send('window-hidden');
+            } else {
+              mainWindow.setOpacity(1);
+              mainWindow.setIgnoreMouseEvents(false);
+              mainWindow.webContents.send('window-shown');
+              mainWindow.focus();
             }
+            updateTray();
           }
         },
         {
           label: 'Open Chat',
           click: () => {
+            openMainWindow();
+            // After window is ready, open chat
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.setOpacity(1);
               mainWindow.setIgnoreMouseEvents(false);
-              mainWindow.webContents.send('window-shown');
-              mainWindow.webContents.send('open-chat');
-              if (mainWindow.isMinimized()) mainWindow.restore();
-              mainWindow.focus();
+              setTimeout(() => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.webContents.send('window-shown');
+                  mainWindow.webContents.send('open-chat');
+                  mainWindow.focus();
+                }
+              }, 300);
               updateTray();
             }
           }
         },
         { type: 'separator' },
         {
-          label: runtimeState.isLive ? 'Stop Live Mode' : 'Start Live Mode',
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send(runtimeState.isLive ? 'stop-live-voice' : 'start-live-voice');
-            }
-          }
-        },
-        {
-          label: 'Pause Voice',
+          // Wake Word toggle — enables/disables wake detection without full restart
+          label: isWakeEnabled ? '🎤 Wake Detection: ON' : '🔇 Wake Detection: OFF',
           type: 'checkbox',
-          checked: isVoicePaused,
+          checked: isWakeEnabled,
           click: (item) => {
-            isVoicePaused = item.checked;
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send(isVoicePaused ? 'pause-voice' : 'resume-voice');
+            isWakeEnabled = item.checked;
+            if (isWakeEnabled) {
+              enableWake();
+              runtimeState.statusLabel = 'Ready';
+            } else {
+              disableWake();
+              runtimeState.statusLabel = 'Wake Disabled';
             }
             updateTray();
-          }
-        },
-        {
-          label: 'Restart Voice Engine',
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('restart-voice-engine');
-            }
           }
         },
         { type: 'separator' },
@@ -469,6 +550,7 @@ if (!gotTheLock) {
           label: 'Always on Top',
           type: 'checkbox',
           checked: isTop,
+          enabled: isMainWindowOpen,
           click: (item) => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.setAlwaysOnTop(item.checked);
@@ -491,9 +573,9 @@ if (!gotTheLock) {
         { type: 'separator' },
         {
           label: 'Exit Nova',
-          click: () => { 
+          click: () => {
             requestFullShutdown('TRAY_EXIT');
-          } 
+          }
         }
       ]);
     };
