@@ -141,19 +141,11 @@ if (!gotTheLock) {
       return;
     }
 
-    const hasTestOverlayArg = commandLine.some(arg => /--test-overlay|-to/i.test(arg));
+    const hasTestOverlayArg = commandLine.some(arg => /--test-overlay|-to|--show-wake-ui|SHOW_NOVA_WAKE_UI/i.test(arg));
     if (hasTestOverlayArg) {
-      console.log('[MANUAL_VISUAL_TEST] Second instance requested --test-overlay — showing overlay');
-      const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
-      showWakeOverlay();
-      setTimeout(() => {
-        sendToOverlay('overlay:setState', {
-          state: 'LISTENING',
-          sessionId: `MANUAL_TEST_${Date.now()}`,
-          wakePhrase: 'Manual Test',
-          rawText: 'Manual Visual Test',
-        });
-      }, 60);
+      console.log('[MANUAL_VISUAL_TEST] Second instance requested SHOW_NOVA_WAKE_UI — showing overlay');
+      const { showManualTestOverlay } = require('../window/wake_overlay.cjs');
+      showManualTestOverlay();
       return;
     }
 
@@ -262,22 +254,14 @@ if (!gotTheLock) {
     });
     console.log('[Nova] Wake overlay window created (hidden, ready for first wake)');
 
-    // Direct developer test on launch: --test-overlay or TEST_OVERLAY=true
-    const hasInitialTestOverlay = process.argv.some(arg => /--test-overlay|-to/i.test(arg)) || process.env.TEST_OVERLAY === 'true';
+    // Direct developer test on launch: --show-wake-ui, --test-overlay or TEST_OVERLAY=true
+    const hasInitialTestOverlay = process.argv.some(arg => /--test-overlay|-to|--show-wake-ui|SHOW_NOVA_WAKE_UI/i.test(arg)) || process.env.TEST_OVERLAY === 'true';
     if (hasInitialTestOverlay) {
-      console.log('[MANUAL_VISUAL_TEST] Initial startup requested --test-overlay — triggering SHOW_NOVA_WAKE_OVERLAY in 1200ms');
+      console.log('[MANUAL_VISUAL_TEST] Initial startup requested SHOW_NOVA_WAKE_UI — triggering overlay');
       setTimeout(() => {
-        const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
-        showWakeOverlay();
-        setTimeout(() => {
-          sendToOverlay('overlay:setState', {
-            state: 'LISTENING',
-            sessionId: `MANUAL_TEST_${Date.now()}`,
-            wakePhrase: 'Manual Test',
-            rawText: 'Nova Assistant Online (Test Mode)',
-          });
-        }, 80);
-      }, 1200);
+        const { showManualTestOverlay } = require('../window/wake_overlay.cjs');
+        showManualTestOverlay();
+      }, 500);
     }
 
     // 3b. Health check runs async — wake already listening
@@ -581,19 +565,11 @@ if (!gotTheLock) {
           }
         },
         {
-          label: '⚡ Test Nova Wake Visual (Ctrl+Shift+O)',
+          label: '⚡ Show Nova Wake Visual (SHOW_NOVA_WAKE_UI)',
           click: () => {
             console.log('[MANUAL_VISUAL_TEST] Tray test clicked — showing overlay');
-            const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
-            showWakeOverlay();
-            setTimeout(() => {
-              sendToOverlay('overlay:setState', {
-                state: 'LISTENING',
-                sessionId: `MANUAL_TEST_${Date.now()}`,
-                wakePhrase: 'Manual Test',
-                rawText: 'Manual Visual Test',
-              });
-            }, 60);
+            const { showManualTestOverlay } = require('../window/wake_overlay.cjs');
+            showManualTestOverlay();
           }
         },
         { type: 'separator' },
@@ -659,19 +635,11 @@ if (!gotTheLock) {
       }
     });
 
-    // 3. Manual Wake Visual Test (Ctrl+Shift+O) — SHOW_NOVA_WAKE_OVERLAY
+    // 3. Manual Wake Visual Test (Ctrl+Shift+O) — SHOW_NOVA_WAKE_UI
     globalShortcut.register('CommandOrControl+Shift+O', () => {
-      console.log('[MANUAL_VISUAL_TEST] Shortcut Ctrl+Shift+O pressed — showing overlay');
-      const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
-      showWakeOverlay();
-      setTimeout(() => {
-        sendToOverlay('overlay:setState', {
-          state: 'LISTENING',
-          sessionId: `MANUAL_TEST_${Date.now()}`,
-          wakePhrase: 'Manual Test',
-          rawText: 'Manual Visual Test',
-        });
-      }, 60);
+      console.log('[MANUAL_VISUAL_TEST] Shortcut Ctrl+Shift+O pressed — executing SHOW_NOVA_WAKE_UI');
+      const { showManualTestOverlay } = require('../window/wake_overlay.cjs');
+      showManualTestOverlay();
     });
 
     app.on('activate', () => {

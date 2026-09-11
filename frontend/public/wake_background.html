@@ -76,6 +76,7 @@
   let waitingForPostWakeCommand = false;
   let activeSessionId           = null;
   let postWakeTimeout           = null;
+  let isLiveModeActive          = false;
 
   // ── Local Vosk Wake Engine WebSocket ───────────────────────────
   let wakeWs = null;
@@ -506,14 +507,15 @@
 
       log('Transcribed: "' + text + '"');
 
-      // If user had already awakened Nova and is speaking their command:
-      if (waitingForPostWakeCommand) {
+      // If Live Mode is ON or user had already awakened Nova and is speaking their command:
+      if (isLiveModeActive || waitingForPostWakeCommand) {
         waitingForPostWakeCommand = false;
         clearTimeout(postWakeTimeout);
         isPaused = true;
-        log('★★★ CAPTURED POST-WAKE USER COMMAND ★★★: "' + text + '"');
+        log('★★★ CAPTURED USER COMMAND (' + (isLiveModeActive ? 'LIVE MODE' : 'POST-WAKE') + ') ★★★: "' + text + '"');
         sendToMain('wake:command-captured', {
           command: text,
+          isLiveMode: isLiveModeActive,
           sessionId: activeSessionId || ('CMD-' + Date.now()),
           timestamp: Date.now()
         });
@@ -530,14 +532,26 @@
 
         log('*** WAKE DETECTED *** phrase="' + match.wakePhrase + '" command="' + match.remainder + '" fullText="' + match.fullText + '"');
 
-        // Pause wake listening while overlay handles active session
-        isPaused = true;
+        // Arm for follow-up command if pure wake phrase without command
+        const hasCmd = !!(match.remainder && match.remainder.trim());
+        if (!hasCmd) {
+          waitingForPostWakeCommand = true;
+          isPaused = false;
+          clearTimeout(postWakeTimeout);
+          postWakeTimeout = setTimeout(function() {
+            if (waitingForPostWakeCommand) {
+              waitingForPostWakeCommand = false;
+              sendToMain('wake:timeout', {});
+            }
+          }, 9000);
+        } else {
+          waitingForPostWakeCommand = false;
+          isPaused = true;
+        }
+
         isCapturing = false;
         activePcm = [];
         preRoll.length = 0;
-
-        // Release microphone hardware cleanly so overlay window has exclusive access on Windows
-        releaseMicrophoneHardware();
 
         sendToMain('wake:detected', {
           wakePhrase: match.wakePhrase,
@@ -772,7 +786,21 @@
       setTimeout(function() {
         isSpeaking = false;
         preRoll.length = 0;
+        if (isLiveModeActive) {
+          isPaused = false;
+          log('Live mode active — resumed listening for next command');
+        }
       }, 350);
+    });
+
+    // Live Mode state synchronization
+    window.__novaWakeIPC.on('wake:set-live-mode', function(data) {
+      isLiveModeActive = !!data?.isLive;
+      log('Live mode status set to: ' + isLiveModeActive);
+      if (isLiveModeActive) {
+        waitingForPostWakeCommand = false;
+        isPaused = false;
+      }
     });
   }
 

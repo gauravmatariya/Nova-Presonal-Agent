@@ -43,17 +43,30 @@ function getPrimaryDisplay() {
  * @param {number} overlayHeight - Desired overlay height in px
  * @returns {{ x: number, y: number, display: object }}
  */
-function getOverlayPosition(overlayWidth = 520, overlayHeight = 620) {
+/**
+ * Calculates the ideal safe position for the wake overlay window.
+ * Strictly calculates current active screen/workArea and clamps bottom-center.
+ *
+ * @param {number} overlayWidth  - Desired overlay width in px
+ * @param {number} overlayHeight - Desired overlay height in px
+ * @param {number} safeBottomMargin - Margin in px above taskbar (default 24)
+ * @returns {{ x: number, y: number, display: object }}
+ */
+function getOverlayPosition(overlayWidth = 540, overlayHeight = 460, safeBottomMargin = 24) {
   const display = getMouseDisplay();
   const { workArea } = display;
 
-  // Bottom-center of work area (respects taskbar)
-  const x = Math.round(workArea.x + (workArea.width - overlayWidth) / 2);
-  const y = Math.round(workArea.y + workArea.height - overlayHeight - 40); // 40px above taskbar
+  const screenCenterX = workArea.x + (workArea.width / 2);
+  const overlayX = Math.round(screenCenterX - (overlayWidth / 2));
+  const overlayY = Math.round(workArea.y + workArea.height - overlayHeight - safeBottomMargin);
+
+  // Strictly clamp inside the active monitor bounds
+  const clampedX = Math.max(workArea.x, Math.min(overlayX, workArea.x + workArea.width - overlayWidth));
+  const clampedY = Math.max(workArea.y, Math.min(overlayY, workArea.y + workArea.height - overlayHeight));
 
   return {
-    x: Math.max(workArea.x, x),
-    y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - overlayHeight)),
+    x: clampedX,
+    y: clampedY,
     display,
   };
 }

@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:enable',
       'wake:nova-speaking-start',
       'wake:nova-speaking-done',
+      'wake:set-live-mode',
     ];
     if (allowed.includes(channel)) {
       ipcRenderer.on(channel, (event, data) => callback(data));

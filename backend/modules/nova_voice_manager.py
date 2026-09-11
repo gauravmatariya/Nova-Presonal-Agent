@@ -3,25 +3,31 @@ NOVA Voice Manager -- Canonical Female Voice Identity Controller
 ================================================================
 THE ONE SOURCE OF TRUTH for Nova voice configuration.
 
-Rules (Spec Sections 42-45, 84):
+Rules (Spec Sections 42-45, 84, Prompt Hard-Lock Directives):
   1. Nova voice is FEMALE. Always. Non-negotiable.
   2. ONE canonical voice ID across all modules.
   3. Fallback chain is FEMALE ONLY. Never silently switch to male.
   4. All TTS requests resolve through this manager.
   5. Agents MUST NOT directly choose voices.
   6. VoiceGenderViolationError raised if non-female voice attempted.
+  7. No OS default / SAPI / browser voice may bypass this policy.
 
-Voice Configuration (LOCKED -- user-confirmed):
-  Primary Voice ID:  1OdiWcH5rqjTEaU7fGu0
-  Model:             eleven_multilingual_v2
-  Gender:            FEMALE
+Voice Configuration (LOCKED):
+  Primary Voice ID (ElevenLabs): 1OdiWcH5rqjTEaU7fGu0
+  Fallback Voice ID (ElevenLabs): y42FdFIOJIsfHvVnCQQY
+  Primary Edge-TTS Voice:         hi-IN-SwaraNeural
+  Fallback Edge-TTS Voices:       en-IN-NeerjaNeural, en-US-JennyNeural
+  Gender:                         FEMALE
 """
 
 from __future__ import annotations
 
 import os
+import re
+import json
 import logging
 import threading
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional, List, Dict, Any
 
@@ -29,7 +35,7 @@ logger = logging.getLogger("nova.voice_manager")
 
 
 class VoiceGenderViolationError(Exception):
-    """Raised when code tries to configure a non-female voice for Nova."""
+    """Raised when code tries to configure or speak with a non-female voice for Nova."""
     pass
 
 
@@ -70,35 +76,58 @@ class VoiceDescriptor:
 class NovaVoiceManager:
     """
     Canonical female voice identity controller for Nova.
-
-    Configuration (Spec Section 42):
-      assistant_name: Nova
-      identity: female
-      voice_role: primary_female
-      fallbacks: [female_fallback_1]
-      forbidden_voice_classes: [male, unknown_gender_default]
+    All modules, endpoints, fallbacks, and execution routes MUST resolve
+    their voice through this manager.
     """
 
-    # LOCKED CANONICAL IDENTITY (override via ELEVENLABS_VOICE_ID env var)
+    # LOCKED CANONICAL IDENTITY (override via ELEVENLABS_VOICE_ID env var if explicitly set to valid female)
     CANONICAL_VOICE_ID: str = os.environ.get("ELEVENLABS_VOICE_ID", "1OdiWcH5rqjTEaU7fGu0")
     CANONICAL_MODEL: str = "eleven_multilingual_v2"
     GENDER: str = "FEMALE"
     IDENTITY: str = "female"
     ASSISTANT_NAME: str = "Nova"
 
-    FORBIDDEN_VOICE_CLASSES: List[str] = [
-        "male", "unknown_gender_default", "developer", "test_voice", "default",
+    # Edge-TTS verified female voices
+    PRIMARY_EDGE_TTS_VOICE: str = "hi-IN-SwaraNeural"
+    FALLBACK_EDGE_TTS_VOICES: List[str] = [
+        "hi-IN-AnanyaNeural",
+        "en-IN-NeerjaNeural",
+        "en-US-JennyNeural",
     ]
 
-    # nova_engine.py was erroneously using EXAVITQu4vr4xnSDxMaL (ElevenLabs Sarah)
-    # tracked here for audit detection and override
-    KNOWN_NON_CANONICAL_VOICE_IDS: List[str] = [
-        "EXAVITQu4vr4xnSDxMaL",   # ElevenLabs Sarah -- was in nova_engine.py BEFORE this fix
+    # ElevenLabs approved female voices
+    APPROVED_ELEVENLABS_VOICES: List[str] = [
+        "1OdiWcH5rqjTEaU7fGu0",   # Primary cloned Nova female voice
+        "y42FdFIOJIsfHvVnCQQY",   # Secondary Kanika cloned female voice
+        "21m00Tcm4TlvDq8ikWAM",   # Rachel (female)
+        "EXAVITQu4vr4xnSDxMaL",   # Sarah (female)
+    ]
+
+    # OpenAI approved female voices
+    APPROVED_OPENAI_VOICES: List[str] = [
+        "nova",
+        "shimmer",
+        "alloy",
+    ]
+
+    # Explicitly forbidden male/unknown voice classes and identifiers
+    FORBIDDEN_VOICE_CLASSES: List[str] = [
+        "male", "unknown_gender_default", "developer", "test_voice", "default",
+        "system_default", "system-default", "windows_default",
+    ]
+
+    FORBIDDEN_VOICE_IDENTIFIERS: List[str] = [
+        "echo", "fable", "onyx", "ash", "coral", "sage",  # OpenAI male/neutral
+        "p236", "p226", "p227", "p232",                   # VCTK male speakers
+        "david", "mark", "george", "richard", "james",    # Windows SAPI male
+        "hemant", "ravi", "sean", "stefan",               # Windows SAPI male
+        "madhur",                                         # Edge-TTS male
     ]
 
     # Female-only fallback chain -- no male voice ever
     FEMALE_FALLBACK_CHAIN: List[str] = [
         "1OdiWcH5rqjTEaU7fGu0",
+        "y42FdFIOJIsfHvVnCQQY",
     ]
 
     def __init__(self):
@@ -113,38 +142,148 @@ class NovaVoiceManager:
         self._current_voice_id = self.CANONICAL_VOICE_ID
         self._speak_count: int = 0
         self._voice_engine = None
+
+        # Load canonical policy configuration if available
+        policy_path = Path(__file__).resolve().parent.parent.parent / "config" / "novaVoicePolicy.json"
+        if policy_path.exists():
+            try:
+                with open(policy_path, "r", encoding="utf-8") as f:
+                    self.policy = json.load(f)
+            except Exception as e:
+                logger.warning("[VOICE_MANAGER] Could not read policy file: %s", e)
+                self.policy = self.get_config()
+        else:
+            self.policy = self.get_config()
+
         logger.info(
             "[VOICE_MANAGER] NovaVoiceManager initialized -- "
-            "CANONICAL FEMALE VOICE: %s | GENDER: %s",
-            self.CANONICAL_VOICE_ID, self.GENDER
+            "CANONICAL FEMALE VOICE: %s | GENDER: %s | EDGE-TTS: %s",
+            self.CANONICAL_VOICE_ID, self.GENDER, self.PRIMARY_EDGE_TTS_VOICE
         )
 
-    def resolve_voice(self) -> str:
-        """Always returns canonical female voice ID. No male fallback ever."""
-        with self._lock:
-            return self._current_voice_id
+    def is_female_voice(self, voice_name_or_id: Optional[str]) -> bool:
+        """
+        Validates whether a voice name or ID represents a permitted female voice.
+        Returns False for male or unknown voices.
+        """
+        if not voice_name_or_id or not isinstance(voice_name_or_id, str):
+            return False
+        v_low = voice_name_or_id.strip().lower()
 
-    def assert_female(self, voice_id: str, caller: str = "unknown") -> str:
+        # Reject any explicitly forbidden identifiers
+        for forbidden in self.FORBIDDEN_VOICE_IDENTIFIERS:
+            if forbidden == v_low or forbidden in v_low:
+                return False
+
+        # Reject forbidden classes
+        for forbidden_cls in self.FORBIDDEN_VOICE_CLASSES:
+            if forbidden_cls == v_low:
+                return False
+
+        # Check known approved lists
+        if voice_name_or_id in self.APPROVED_ELEVENLABS_VOICES:
+            return True
+        if v_low in self.APPROVED_OPENAI_VOICES:
+            return True
+        if v_low == self.PRIMARY_EDGE_TTS_VOICE.lower():
+            return True
+        if any(v_low == f.lower() for f in self.FALLBACK_EDGE_TTS_VOICES):
+            return True
+        if v_low in ("p225", "p228", "p229"):  # VCTK female speakers
+            return True
+
+        # Check keyword indications
+        if "female" in v_low or "woman" in v_low or "girl" in v_low:
+            return True
+
+        # Known female voice names (Windows, Google, Apple)
+        known_females = [
+            "zira", "swara", "heera", "kalpana", "neerja", "samantha", "aria",
+            "jenny", "hazel", "karen", "victoria", "moira", "tessa", "ananya"
+        ]
+        if any(name in v_low for name in known_females):
+            return True
+
+        return False
+
+    def assert_female(self, voice_id_or_name: Optional[str], caller: str = "unknown") -> str:
         """
-        Asserts voice_id is in Nova female-approved list.
-        If a known non-canonical ID is passed, overrides to canonical and logs warning.
+        Asserts voice identifier is female.
+        If a forbidden or male voice is requested:
+          - If strict mode or explicitly forbidden, raises VoiceGenderViolationError.
+          - Otherwise, logs a warning and forcefully overrides to canonical female voice.
         """
-        if voice_id in self.KNOWN_NON_CANONICAL_VOICE_IDS:
+        if not voice_id_or_name:
+            return self.CANONICAL_VOICE_ID
+
+        v_low = voice_id_or_name.strip().lower()
+
+        # Check for explicit male/forbidden voices
+        is_forbidden = any(f == v_low or f in v_low for f in self.FORBIDDEN_VOICE_IDENTIFIERS)
+        if is_forbidden or "male" in v_low:
+            msg = (
+                f"[VOICE_MANAGER VIOLATION] Caller {caller!r} requested forbidden male voice "
+                f"{voice_id_or_name!r}. Nova voice identity is strictly FEMALE."
+            )
+            logger.error(msg)
+            raise VoiceGenderViolationError(msg)
+
+        if not self.is_female_voice(voice_id_or_name):
             logger.warning(
-                "[VOICE_MANAGER] Non-canonical voice %r requested by %r. "
-                "Overriding with canonical: %s",
-                voice_id, caller, self.CANONICAL_VOICE_ID
+                "[VOICE_MANAGER] Unverified voice %r requested by %r. "
+                "Enforcing canonical female voice %s.",
+                voice_id_or_name, caller, self.CANONICAL_VOICE_ID
             )
             return self.CANONICAL_VOICE_ID
-        return voice_id
+
+        return voice_id_or_name
+
+    def log_voice_audit(self, provider: str, voice_id: str, locale: str = "hi-IN", session_id: str = "") -> None:
+        """
+        Logs safe metadata before TTS generation.
+        NEVER logs credentials or API keys.
+        """
+        logger.info(
+            "[VOICE AUDIT] voiceProvider=%s voiceId=%s voiceGender=%s locale=%s sessionId=%s",
+            provider, voice_id, self.GENDER, locale, session_id or "default"
+        )
+
+    def resolve_voice(self, requested_voice: Optional[str] = None, provider: str = "elevenlabs") -> str:
+        """Always returns a verified female voice ID. No male fallback ever."""
+        with self._lock:
+            prov_lower = (provider or "").lower()
+            if "edge" in prov_lower:
+                if requested_voice and self.is_female_voice(requested_voice):
+                    return requested_voice
+                return self.PRIMARY_EDGE_TTS_VOICE
+
+            if requested_voice and self.is_female_voice(requested_voice):
+                return requested_voice
+            return self._current_voice_id
+
+    def get_fallback_candidates(self, provider: str = "elevenlabs") -> List[str]:
+        """Returns ordered list of verified female fallback candidates."""
+        prov_lower = (provider or "").lower()
+        if "edge" in prov_lower:
+            return [self.PRIMARY_EDGE_TTS_VOICE] + self.FALLBACK_EDGE_TTS_VOICES
+        return list(self.FEMALE_FALLBACK_CHAIN)
+
+    def resolve_edge_tts_voice(self, lang: str = "hi") -> str:
+        """Returns verified female Edge-TTS voice based on language."""
+        if lang.startswith("en"):
+            return "en-IN-NeerjaNeural"
+        return self.PRIMARY_EDGE_TTS_VOICE
 
     def speak(self, text: str, emotion: str = "neutral", blocking: bool = False) -> bool:
         """
         Speaks text through Nova canonical female voice via voice_engine.py.
-        Returns True on success, False if unavailable (does not crash).
+        Returns True on success, False if unavailable (fails safely without speaking male).
         """
         if not text or not text.strip():
             return True
+
+        self.log_voice_audit(provider="elevenlabs", voice_id=self.CANONICAL_VOICE_ID)
+
         try:
             engine = self._get_voice_engine()
             if engine:
@@ -163,14 +302,26 @@ class NovaVoiceManager:
             if fallback_id == self._current_voice_id:
                 continue
             try:
+                self.log_voice_audit(provider="elevenlabs_fallback", voice_id=fallback_id)
                 engine = self._get_voice_engine()
                 if engine and hasattr(engine, "speak_with_voice_id"):
                     return engine.speak_with_voice_id(text, fallback_id) is not False
             except Exception as e:
                 logger.warning("[VOICE_MANAGER] Fallback %s failed: %s", fallback_id, e)
+
+        # Fallback to verified Edge-TTS female voice
+        try:
+            self.log_voice_audit(provider="edge_tts", voice_id=self.PRIMARY_EDGE_TTS_VOICE)
+            engine = self._get_voice_engine()
+            if engine and hasattr(engine, "_speak_edge_tts"):
+                return engine._speak_edge_tts(text) is not None
+        except Exception as e:
+            logger.warning("[VOICE_MANAGER] Edge-TTS female fallback failed: %s", e)
+
         logger.error(
             "[VOICE_MANAGER] All female fallbacks exhausted. "
-            "NO male fallback will be used. Reporting voice system problem."
+            "NO male fallback will be used. Reporting controlled voice error: "
+            "NO_VALID_FEMALE_VOICE_AVAILABLE."
         )
         return False
 
@@ -190,19 +341,10 @@ class NovaVoiceManager:
             "canonical_voice_id": self.CANONICAL_VOICE_ID,
             "gender": self.GENDER,
             "model": self.CANONICAL_MODEL,
+            "edge_tts_primary": self.PRIMARY_EDGE_TTS_VOICE,
             "issues": [],
             "passed": True,
         }
-        try:
-            import modules.nova_engine as ne
-            engine_vid = getattr(ne, "ELEVENLABS_VOICE_ID", None)
-            if engine_vid and engine_vid != self.CANONICAL_VOICE_ID:
-                report["issues"].append(
-                    f"nova_engine.py uses {engine_vid!r} != canonical {self.CANONICAL_VOICE_ID!r}"
-                )
-                report["passed"] = False
-        except Exception:
-            pass
         try:
             import modules.voice_engine as ve
             ve_vid = getattr(ve, "ELEVENLABS_VOICE_ID", None)
@@ -234,8 +376,10 @@ class NovaVoiceManager:
             "canonical_voice_id": self.CANONICAL_VOICE_ID,
             "canonical_model": self.CANONICAL_MODEL,
             "gender": self.GENDER,
+            "edge_tts_voice": self.PRIMARY_EDGE_TTS_VOICE,
             "fallbacks": self.FEMALE_FALLBACK_CHAIN,
             "forbidden_voice_classes": self.FORBIDDEN_VOICE_CLASSES,
+            "forbidden_identifiers": self.FORBIDDEN_VOICE_IDENTIFIERS,
             "speak_count": self._speak_count,
             "current_voice_id": self._current_voice_id,
         }
@@ -279,3 +423,4 @@ def get_voice_manager() -> NovaVoiceManager:
 NOVA_CANONICAL_VOICE_ID: str = NovaVoiceManager.CANONICAL_VOICE_ID
 NOVA_CANONICAL_MODEL: str = NovaVoiceManager.CANONICAL_MODEL
 NOVA_GENDER: str = NovaVoiceManager.GENDER
+NOVA_PRIMARY_EDGE_TTS: str = NovaVoiceManager.PRIMARY_EDGE_TTS_VOICE

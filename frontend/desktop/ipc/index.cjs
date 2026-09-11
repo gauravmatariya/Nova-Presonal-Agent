@@ -1,4 +1,4 @@
-const { ipcMain, app } = require('electron');
+const { ipcMain, app, BrowserWindow } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -22,6 +22,7 @@ const saveSettings = (settings) => {
 };
 
 let _ipcHandlersRegistered = false;
+let _isLiveMode = false;
 
 const registerIpcHandlers = (mainWindow) => {
   if (_ipcHandlersRegistered) {
@@ -31,11 +32,15 @@ const registerIpcHandlers = (mainWindow) => {
   _ipcHandlersRegistered = true;
   // Toggle Hologram / Wake Overlay click-through
   ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
-    const senderWin = BrowserWindow.fromWebContents(event.sender);
-    if (senderWin && !senderWin.isDestroyed()) {
-      senderWin.setIgnoreMouseEvents(ignore, options);
-    } else if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setIgnoreMouseEvents(ignore, options);
+    try {
+      const senderWin = BrowserWindow.fromWebContents(event.sender);
+      if (senderWin && !senderWin.isDestroyed()) {
+        senderWin.setIgnoreMouseEvents(ignore, options);
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setIgnoreMouseEvents(ignore, options);
+      }
+    } catch (err) {
+      console.warn('[Nova IPC] set-ignore-mouse-events error:', err.message);
     }
   });
 
@@ -222,37 +227,41 @@ const registerIpcHandlers = (mainWindow) => {
 
   // ── Wake Layer IPC Handlers ────────────────────────────────────────
 
-  // Wake background window detected a wake phrase → show overlay
+  // ── Wake Layer IPC Handlers ────────────────────────────────────────
+
+  // Wake background window detected a real wake phrase → show overlay immediately
   ipcMain.on('wake:detected', (event, data) => {
     const { showWakeOverlay, sendToOverlay, hideWakeOverlay } = require('../window/wake_overlay.cjs');
     const { executeCommand } = require('../services/command_executor.cjs');
-    console.log(`[Nova Wake IPC] Wake detected: phrase="${data?.wakePhrase}" command="${data?.command || ''}" session=${data?.sessionId}`);
+    console.log(`[WAKE_DETECTED ✓] phrase="${data?.wakePhrase}" command="${data?.command || ''}" session=${data?.sessionId}`);
 
-    // Show the overlay (repositions to current mouse monitor)
+    // Direct connection: Show the overlay (repositions to active screen bottom-center)
     showWakeOverlay();
+    sendToOverlay('overlay:setLiveMode', { isLive: _isLiveMode });
 
     const rawCmd = (data?.command || '').trim();
 
     if (rawCmd && rawCmd.length >= 2) {
       // Same-breath command: "Hey Nova YouTube kholo"
-      setTimeout(() => {
-        executeCommand(rawCmd, { sendToOverlay, hideOverlay: hideWakeOverlay }, { isLiveMode: false });
-      }, 150);
+      sendToOverlay('overlay:setState', {
+        state: 'LISTENING',
+        ...data,
+        rawText: rawCmd,
+      });
+      executeCommand(rawCmd, { sendToOverlay, hideOverlay: hideWakeOverlay }, { isLiveMode: _isLiveMode });
     } else {
       // Pure wake phrase ("Hey Nova", "Nova", "Okay Nova")
       // Canonical Spec: ZERO SPOKEN GREETING. Immediately enters LISTENING mode.
-      setTimeout(() => {
-        sendToOverlay('overlay:setState', {
-          state: 'LISTENING',
-          ...data,
-          rawText: ''
-        });
-      }, 50);
+      sendToOverlay('overlay:setState', {
+        state: 'LISTENING',
+        ...data,
+        rawText: '',
+      });
     }
 
     // Update tray
     if (app.__novaUpdateTray) {
-      app.__novaUpdateTray({ statusLabel: 'Listening', voiceState: 'WAKE_ACTIVE' });
+      app.__novaUpdateTray({ statusLabel: _isLiveMode ? 'Live Mode Active' : 'Listening', voiceState: 'WAKE_ACTIVE' });
     }
   });
 
@@ -261,9 +270,9 @@ const registerIpcHandlers = (mainWindow) => {
     const { sendToOverlay, hideWakeOverlay } = require('../window/wake_overlay.cjs');
     const { executeCommand } = require('../services/command_executor.cjs');
     const text = (data?.command || data?.text || '').trim();
-    console.log(`[Nova Wake IPC] Follow-up command captured: "${text}"`);
+    console.log(`[Nova Wake IPC] Follow-up command captured: "${text}" (LiveMode: ${_isLiveMode})`);
     if (text && text.length >= 2) {
-      executeCommand(text, { sendToOverlay, hideOverlay: hideWakeOverlay }, { isLiveMode: !!data?.isLiveMode });
+      executeCommand(text, { sendToOverlay, hideOverlay: hideWakeOverlay }, { isLiveMode: _isLiveMode });
     }
   });
 
@@ -273,29 +282,52 @@ const registerIpcHandlers = (mainWindow) => {
     sendToOverlay('overlay:setVolume', data);
   });
 
+  // Live Mode toggle from wake overlay UI button
+  ipcMain.on('wake:toggle-live-mode', (event, data) => {
+    _isLiveMode = typeof data?.isLive === 'boolean' ? data.isLive : !_isLiveMode;
+    console.log(`[Nova Wake IPC] Live Mode toggled: ${_isLiveMode}`);
+    const { sendToWakeBackground } = require('../window/wake_background.cjs');
+    sendToWakeBackground('wake:set-live-mode', { isLive: _isLiveMode });
+    const { sendToOverlay } = require('../window/wake_overlay.cjs');
+    sendToOverlay('overlay:setLiveMode', { isLive: _isLiveMode });
+    if (app.__novaUpdateTray) {
+      app.__novaUpdateTray({ statusLabel: _isLiveMode ? 'Live Mode Active' : 'Ready', isLive: _isLiveMode });
+    }
+  });
+
+  // Explicit hide request from overlay dismiss button (✕)
+  ipcMain.on('wake:hide-overlay', () => {
+    const { hideWakeOverlay } = require('../window/wake_overlay.cjs');
+    hideWakeOverlay();
+  });
+
+  // Explicit show request
+  ipcMain.on('wake:show-overlay', () => {
+    const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
+    showWakeOverlay();
+    sendToOverlay('overlay:setLiveMode', { isLive: _isLiveMode });
+    sendToOverlay('overlay:setState', { state: 'LISTENING', rawText: '' });
+  });
+
   // Wake wait timeout (user woke Nova but said nothing)
   ipcMain.on('wake:timeout', () => {
+    if (_isLiveMode) {
+      console.log('[Nova Wake IPC] Post-wake silence timeout ignored — Live Mode active');
+      return;
+    }
     const { sendToOverlay, hideWakeOverlay } = require('../window/wake_overlay.cjs');
     console.log('[Nova Wake IPC] Post-wake silence timeout — collapsing overlay');
     sendToOverlay('overlay:setState', { state: 'COLLAPSING' });
     setTimeout(() => {
       hideWakeOverlay();
-    }, 700);
+    }, 400);
   });
 
-  // Manual developer visual test trigger (SHOW_NOVA_WAKE_OVERLAY)
+  // Manual developer visual test trigger: SHOW_NOVA_WAKE_UI
   ipcMain.on('wake:manual-test-overlay', () => {
-    console.log('[MANUAL_VISUAL_TEST] Triggering SHOW_NOVA_WAKE_OVERLAY directly via IPC');
-    const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
-    showWakeOverlay();
-    setTimeout(() => {
-      sendToOverlay('overlay:setState', {
-        state: 'LISTENING',
-        sessionId: `MANUAL_TEST_${Date.now()}`,
-        wakePhrase: 'Manual Test',
-        rawText: 'Nova Assistant Online (Test Mode)',
-      });
-    }, 60);
+    console.log('[MANUAL_VISUAL_TEST] Triggering SHOW_NOVA_WAKE_UI directly via IPC');
+    const { showManualTestOverlay } = require('../window/wake_overlay.cjs');
+    showManualTestOverlay();
   });
 
   // Wake background window is ready

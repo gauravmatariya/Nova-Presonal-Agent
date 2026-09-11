@@ -48,6 +48,22 @@ function cleanTextForTTS(text) {
   return cleaned;
 }
 
+export const FORBIDDEN_MALE_NAMES = [
+  'david', 'male', 'mark', 'george', 'hemant', 'ravi',
+  'sean', 'stefan', 'richard', 'james', 'echo', 'fable', 'onyx', 'p236'
+];
+
+export function isFemaleVoice(voiceOrName) {
+  if (!voiceOrName) return false;
+  const name = (typeof voiceOrName === 'string' ? voiceOrName : (voiceOrName.name || '')).toLowerCase();
+  if (FORBIDDEN_MALE_NAMES.some(f => name.includes(f))) return false;
+  const femaleKeywords = [
+    'female', 'zira', 'swara', 'heera', 'kalpana', 'neerja',
+    'jenny', 'aria', 'samantha', 'hazel', 'karen', 'victoria', 'veena', 'siri'
+  ];
+  return femaleKeywords.some(f => name.includes(f));
+}
+
 export class DesktopTTSQueue {
   constructor(options = {}) {
     this.options = options;
@@ -278,17 +294,40 @@ export class DesktopTTSQueue {
         const u = new SpeechSynthesisUtterance(text.slice(0, 500));
         const voices = window.speechSynthesis.getVoices();
 
-        // Strictly prefer natural Indian / Hindi female voices; canonical Nova voice DNA
-        const preferredVoice = voices.find(v => (v.lang?.startsWith('hi') || v.lang?.includes('IN')) && (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera') || v.name.toLowerCase().includes('kalpana'))) ||
-                               voices.find(v => v.lang?.startsWith('hi') || v.name.toLowerCase().includes('hindi') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera')) ||
-                               voices.find(v => (v.lang?.startsWith('en-IN') || v.name.toLowerCase().includes('india')) && (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('neerja') || v.name.toLowerCase().includes('veena'))) ||
-                               voices.find(v => v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('zira') || v.name.toLowerCase().includes('aria') || v.name.toLowerCase().includes('jenny') || v.name.toLowerCase().includes('siri') || v.name.toLowerCase().includes('samantha')) ||
-                               voices.find(v => !v.name.toLowerCase().includes('david') && !v.name.toLowerCase().includes('male') && !v.name.toLowerCase().includes('mark') && !v.name.toLowerCase().includes('george')) ||
-                               voices[0];
+        // Strictly filter eligible female voices using isFemaleVoice validator
+        const eligibleFemaleVoices = voices.filter(v => isFemaleVoice(v));
 
-        if (preferredVoice) u.voice = preferredVoice;
-        u.rate = 1.05;
-        u.pitch = 1.0;
+        // 1. Strictly prefer natural Indian / Hindi female voices
+        const preferredVoice =
+          eligibleFemaleVoices.find(v =>
+            (v.lang?.startsWith('hi') || v.lang?.includes('IN')) &&
+            (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera') || v.name.toLowerCase().includes('kalpana'))
+          ) ||
+          eligibleFemaleVoices.find(v =>
+            (v.lang?.startsWith('en-IN') || v.name.toLowerCase().includes('india')) &&
+            (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('neerja') || v.name.toLowerCase().includes('veena'))
+          ) ||
+          eligibleFemaleVoices.find(v =>
+            v.name.toLowerCase().includes('female') ||
+            v.name.toLowerCase().includes('zira') ||
+            v.name.toLowerCase().includes('aria') ||
+            v.name.toLowerCase().includes('jenny') ||
+            v.name.toLowerCase().includes('siri') ||
+            v.name.toLowerCase().includes('samantha') ||
+            v.name.toLowerCase().includes('hazel')
+          );
+
+        // HARD ASSERTION: Never speak with default voice or male voice
+        if (!preferredVoice) {
+          console.error('[DESKTOP_TTS_QUEUE] NO_VALID_FEMALE_VOICE_AVAILABLE — Refusing to speak with male default voice');
+          resolve();
+          return;
+        }
+
+        console.log(`[DESKTOP_TTS_QUEUE AUDIT] Speaking via verified female voice: ${preferredVoice.name} | Gender: FEMALE`);
+        u.voice = preferredVoice;
+        u.rate = 1.0;
+        u.pitch = 1.05;
 
         let ampInterval = setInterval(() => {
           if (this._isStopped) {

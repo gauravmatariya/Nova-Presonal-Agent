@@ -650,8 +650,87 @@ class NovaVoiceEngine:
             if result is not None:
                 return result
 
-        # Fallback: Coqui TTS (offline) → edge-tts (online)
+        # Fallback: Edge-TTS (online natural female) → Coqui TTS (offline female p225)
+        edge_result = self._speak_edge_tts(clean_text)
+        if edge_result is not None:
+            return edge_result
+
         return self._speak_coqui(clean_text)
+
+    # ── Fallback Tier 2: Edge-TTS (online Microsoft Natural Female TTS) ──
+
+    def _speak_edge_tts(self, text: str) -> Optional[bytes]:
+        """
+        Online fallback using Microsoft Edge TTS.
+        Natural Indian Hindi/Hinglish — strictly female (hi-IN-SwaraNeural).
+        """
+        try:
+            import edge_tts
+            import asyncio
+
+            # FEMALE VOICE HARD ASSERTION
+            voice = "hi-IN-SwaraNeural"
+
+            async def _generate():
+                communicate = edge_tts.Communicate(
+                    text,
+                    voice=voice,
+                    rate="+5%",
+                    pitch="+0Hz",
+                )
+                chunks = []
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        chunks.append(chunk["data"])
+                return b"".join(chunks)
+
+            audio = asyncio.run(_generate())
+            if audio:
+                AudioPlayer.play_bytes_nonblocking(audio)
+                logger.info(f"[VOICE AUDIT] edge-tts female fallback used ({len(audio)} bytes, voice={voice})")
+                return audio
+
+        except ImportError:
+            logger.warning("[VOICE] edge-tts not installed.")
+        except Exception as e:
+            logger.error(f"[VOICE] edge-tts failed: {e}")
+
+        return None
+
+    # ── Fallback Tier 3: Coqui TTS (fully offline, verified FEMALE speaker) ───
+
+    def _speak_coqui(self, text: str) -> Optional[bytes]:
+        """
+        Offline fallback using Coqui TTS.
+        Strictly enforces FEMALE speaker p225 (rejects male p236).
+        """
+        try:
+            from TTS.api import TTS as CoquiTTS
+            import wave
+
+            tts = CoquiTTS(model_name="tts_models/en/vctk/vits", progress_bar=False)
+            out_path = Path(__file__).parent.parent.parent / "voice" / "_nova_tmp.wav"
+            out_path.parent.mkdir(exist_ok=True)
+
+            # VCTK corpus speaker p225 is verified FEMALE (p236 was male and is forbidden)
+            tts.tts_to_file(
+                text=text,
+                speaker="p225",
+                file_path=str(out_path)
+            )
+
+            audio_bytes = out_path.read_bytes()
+            AudioPlayer.play_bytes_nonblocking(audio_bytes)
+            logger.info(f"[VOICE AUDIT] Coqui TTS female fallback used ({len(audio_bytes)} bytes, speaker=p225)")
+            return audio_bytes
+
+        except ImportError:
+            logger.warning("[VOICE] Coqui TTS not installed")
+        except Exception as e:
+            logger.error(f"[VOICE] Coqui TTS failed: {e}")
+
+        logger.error("[VOICE] All female fallbacks exhausted. Refusing to produce male speech.")
+        return None
 
     def _stream_elevenlabs(self, text: str, emotion: str = "neutral",
                             blocking: bool = False) -> Optional[bytes]:
@@ -768,7 +847,6 @@ class NovaVoiceEngine:
         except Exception as e:
             logger.error(f"[VOICE] Async generate failed: {e}")
 
-    # ── Fallback Tier 2: Coqui TTS (fully offline, local model) ───
 
     def _speak_coqui(self, text: str) -> Optional[bytes]:
         """
@@ -786,7 +864,7 @@ class NovaVoiceEngine:
 
             tts.tts_to_file(
                 text=text,
-                speaker="p236",          # Same speaker as voice_test.py
+                speaker="p225",          # Verified FEMALE speaker (VCTK p225)
                 file_path=str(out_path)
             )
 

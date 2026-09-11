@@ -48,19 +48,19 @@
     /* ── Orb Container ── */
     #orb-container {
       position: relative;
-      width: 220px;
-      height: 220px;
+      width: 240px;
+      height: 240px;
       display: flex;
       align-items: center;
       justify-content: center;
-      margin-bottom: -22px;
+      margin-bottom: -18px;
       pointer-events: none;
-      filter: drop-shadow(0 0 20px rgba(0, 229, 255, 0.55));
+      filter: drop-shadow(0 0 24px rgba(0, 229, 255, 0.55));
     }
 
     #orb-canvas {
-      width: 220px;
-      height: 220px;
+      width: 240px;
+      height: 240px;
       display: block;
       pointer-events: none;
     }
@@ -70,10 +70,11 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      max-width: 480px;
-      width: 92%;
+      max-width: 490px;
+      width: 94%;
       gap: 8px;
       pointer-events: auto;
+      transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.4s ease;
     }
 
     /* ── Glass Voice Capsule ── */
@@ -90,6 +91,8 @@
       box-shadow: 0 8px 32px rgba(0, 0, 0, 0.75), 0 0 24px rgba(0, 229, 255, 0.35);
       transition: border-color 0.3s ease, box-shadow 0.3s ease;
       cursor: default;
+      -webkit-app-region: no-drag;
+      pointer-events: auto;
     }
 
     /* ── Soundwave Bars Equalizer ── */
@@ -123,14 +126,14 @@
     .eq-bar:nth-child(7) { animation-duration: 0.40s; animation-delay: 0.04s; }
 
     @keyframes barBounce {
-      0%   { transform: scaleY(0.3); }
+      0%   { transform: scaleY(0.35); }
       100% { transform: scaleY(1.0); }
     }
 
     /* ── Status Label ── */
     #status-label {
       font-family: 'Orbitron', sans-serif;
-      font-size: 0.72rem;
+      font-size: 0.74rem;
       font-weight: 700;
       letter-spacing: 0.18em;
       color: #00e5ff;
@@ -143,35 +146,38 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 5px 12px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      color: rgba(255, 255, 255, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: rgba(255, 255, 255, 0.85);
       font-family: 'Space Grotesk', sans-serif;
-      font-size: 0.65rem;
+      font-size: 0.68rem;
       font-weight: 700;
       letter-spacing: 0.08em;
       cursor: pointer;
       transition: all 0.2s ease;
       outline: none;
+      -webkit-app-region: no-drag;
+      pointer-events: auto;
+      user-select: none;
     }
 
     #live-mode-toggle:hover {
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.15);
       border-color: rgba(0, 229, 255, 0.5);
     }
 
     #live-mode-toggle.active {
       background: rgba(16, 255, 170, 0.22);
-      border: 1px solid #10ffaa;
+      border: 1.5px solid #10ffaa;
       color: #10ffaa;
-      box-shadow: 0 0 12px rgba(16, 255, 170, 0.5);
+      box-shadow: 0 0 14px rgba(16, 255, 170, 0.5);
     }
 
     #live-dot {
-      width: 6px;
-      height: 6px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: #888888;
       transition: all 0.2s ease;
@@ -179,7 +185,7 @@
 
     #live-mode-toggle.active #live-dot {
       background: #10ffaa;
-      box-shadow: 0 0 6px #10ffaa;
+      box-shadow: 0 0 8px #10ffaa;
       animation: livePulse 1.4s ease-in-out infinite;
     }
 
@@ -193,7 +199,7 @@
       background: transparent;
       border: none;
       color: rgba(255, 255, 255, 0.45);
-      font-size: 0.85rem;
+      font-size: 0.9rem;
       cursor: pointer;
       padding: 0 4px;
       line-height: 1;
@@ -201,6 +207,9 @@
       align-items: center;
       transition: color 0.2s ease;
       outline: none;
+      -webkit-app-region: no-drag;
+      pointer-events: auto;
+      user-select: none;
     }
 
     #dismiss-btn:hover {
@@ -212,10 +221,10 @@
       display: none;
       padding: 8px 18px;
       border-radius: 16px;
-      background: rgba(8, 16, 36, 0.88);
+      background: rgba(8, 16, 36, 0.90);
       backdrop-filter: blur(24px);
       -webkit-backdrop-filter: blur(24px);
-      border: 1px solid rgba(0, 229, 255, 0.3);
+      border: 1px solid rgba(0, 229, 255, 0.35);
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
       max-width: 100%;
       animation: cardFadeIn 0.25s ease;
@@ -242,8 +251,8 @@
       right: 12px;
       font-size: 0.58rem;
       font-family: monospace;
-      color: rgba(0, 229, 255, 0.7);
-      background: rgba(0, 0, 0, 0.6);
+      color: rgba(0, 229, 255, 0.75);
+      background: rgba(0, 0, 0, 0.65);
       padding: 2px 6px;
       border-radius: 4px;
       pointer-events: none;
@@ -254,7 +263,7 @@
 <body>
 
   <div id="overlay-root">
-    <div id="debug-badge">NOVA WAKE VISUAL v3.1 • 60 FPS</div>
+    <div id="debug-badge">NOVA WAKE VISUAL • 60 FPS</div>
 
     <!-- Procedural Siri / Assistant Fluid Energy Orb -->
     <div id="orb-container">
@@ -306,9 +315,12 @@
       LISTENING:  { primary: '#10ffaa', secondary: '#00e5ff', label: 'LISTENING...', glow: 'rgba(16, 255, 170, 0.50)' },
       CAPTURING:  { primary: '#00e5ff', secondary: '#10ffaa', label: 'HEARING...', glow: 'rgba(0, 229, 255, 0.55)' },
       LIVE:       { primary: '#10ffaa', secondary: '#00e5ff', label: 'LIVE LISTENING...', glow: 'rgba(16, 255, 170, 0.65)' },
-      PROCESSING: { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      PROCESSING: { primary: '#8b5cf6', secondary: '#ec4899', label: 'PROCESSING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      SEARCHING:  { primary: '#fbbf24', secondary: '#00e5ff', label: 'SEARCHING...', glow: 'rgba(251, 191, 36, 0.50)' },
+      ACTING:     { primary: '#8b5cf6', secondary: '#00e5ff', label: 'ACTING...', glow: 'rgba(139, 92, 246, 0.45)' },
       EXECUTING:  { primary: '#8b5cf6', secondary: '#00e5ff', label: 'EXECUTING...', glow: 'rgba(139, 92, 246, 0.45)' },
       SPEAKING:   { primary: '#00e5ff', secondary: '#10ffaa', label: 'NOVA SPEAKING', glow: 'rgba(0, 229, 255, 0.50)' },
+      COLLAPSING: { primary: '#00e5ff', secondary: '#8b5cf6', label: '', glow: 'rgba(0, 229, 255, 0.15)' },
       ERROR:      { primary: '#ff3366', secondary: '#f59e0b', label: 'TRY AGAIN', glow: 'rgba(255, 51, 102, 0.45)' },
     };
 
@@ -318,13 +330,13 @@
     let isManualTest   = false;
     let audioVolume    = 0;
     let targetVolume   = 0;
-    let collapseTimer  = null;
-    let silenceTimer   = null;
+    let wakeStartTime  = performance.now();
 
     // DOM Elements
     const rootEl         = document.getElementById('overlay-root');
     const canvas         = document.getElementById('orb-canvas');
     const ctx            = canvas.getContext('2d', { alpha: true });
+    const capsuleArea    = document.getElementById('capsule-container');
     const capsule        = document.getElementById('voice-capsule');
     const statusLabel    = document.getElementById('status-label');
     const liveToggle     = document.getElementById('live-mode-toggle');
@@ -339,6 +351,22 @@
     function setVisualState(state, transcript) {
       currentState = state || 'LISTENING';
       const theme = THEMES[currentState] || THEMES.LISTENING;
+
+      if (currentState === 'COLLAPSING') {
+        statusLabel.textContent = '';
+        rootEl.classList.add('hidden');
+        debugBadge.textContent = `STATE: COLLAPSING • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+        setTimeout(() => {
+          if (window.novaDesktop?.hideWakeOverlay) {
+            window.novaDesktop.hideWakeOverlay();
+          }
+        }, 350);
+        return;
+      }
+
+      if (currentState === 'WAKING' || currentState === 'LISTENING') {
+        wakeStartTime = performance.now();
+      }
 
       statusLabel.textContent = isLiveMode && currentState === 'LISTENING' ? 'LIVE LISTENING...' : theme.label;
       statusLabel.style.color = theme.primary;
@@ -363,7 +391,8 @@
       debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
     }
 
-    // ── Toggle Live Mode ──
+    // ── Toggle Live Mode (Real Integration) ──
+    let liveModeIdleTimer = null;
     function toggleLiveMode(forceVal) {
       isLiveMode = typeof forceVal === 'boolean' ? forceVal : !isLiveMode;
       liveToggle.classList.toggle('active', isLiveMode);
@@ -372,8 +401,21 @@
         statusLabel.textContent = isLiveMode ? 'LIVE LISTENING...' : 'LISTENING...';
       }
       debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
-      if (window.novaDesktop?.notifyWakeState) {
+      if (window.novaDesktop?.toggleLiveMode) {
+        window.novaDesktop.toggleLiveMode(isLiveMode);
+      } else if (window.novaDesktop?.notifyWakeState) {
         window.novaDesktop.notifyWakeState(currentState, { isLiveMode });
+      }
+
+      if (!isLiveMode && currentState === 'LISTENING') {
+        clearTimeout(liveModeIdleTimer);
+        liveModeIdleTimer = setTimeout(() => {
+          if (!isLiveMode && currentState === 'LISTENING') {
+            closeOverlay();
+          }
+        }, 2000);
+      } else {
+        clearTimeout(liveModeIdleTimer);
       }
     }
 
@@ -391,12 +433,14 @@
     function closeOverlay() {
       if (rootEl.classList.contains('hidden')) return;
       rootEl.classList.add('hidden');
-      if (window.novaDesktop?.notifyWakeState) {
+      if (window.novaDesktop?.hideWakeOverlay) {
+        window.novaDesktop.hideWakeOverlay();
+      } else if (window.novaDesktop?.notifyWakeState) {
         window.novaDesktop.notifyWakeState('STANDBY', {});
       }
     }
 
-    // ── Procedural Real-Time Nova Energy Orb Canvas (60fps) ──
+    // ── Procedural Real-Time Nova Energy Orb Canvas (60 FPS) ──
     const width = canvas.width = 240;
     const height = canvas.height = 240;
     const cx = width / 2;
@@ -410,72 +454,119 @@
       // Smooth volume interpolation
       audioVolume += (targetVolume - audioVolume) * 0.22;
 
+      // Update soundwave equalizer bars to volume
+      if (currentState === 'LISTENING' || currentState === 'SPEAKING' || currentState === 'LIVE') {
+        eqBars.forEach((bar, idx) => {
+          const factor = 0.35 + (audioVolume * 0.65) * (0.8 + Math.sin(step * 2 + idx) * 0.2);
+          bar.style.transform = `scaleY(${Math.max(0.25, Math.min(1.0, factor))})`;
+        });
+      }
+
+      // ── Staged Wake Animation Build-Up (2.2 seconds total, simultaneous audio capture) ──
+      const elapsedMs = performance.now() - wakeStartTime;
+      const buildProgress = Math.min(1.0, elapsedMs / 2200);
+
       const isListening = currentState === 'LISTENING' || currentState === 'CAPTURING' || currentState === 'LIVE';
       const isSpeaking  = currentState === 'SPEAKING';
-      const isThinking  = currentState === 'PROCESSING' || currentState === 'EXECUTING';
+      const isThinking  = currentState === 'PROCESSING' || currentState === 'EXECUTING' || currentState === 'ACTING';
+      const isSearching = currentState === 'SEARCHING';
+      const isCollapsing = currentState === 'COLLAPSING';
 
       const dynVol = isSpeaking ? audioVolume : (isListening ? Math.max(0.16, audioVolume * 1.6) : (isThinking ? 0.30 : 0.12));
-      const baseRadius = 52 + dynVol * 28;
 
-      // 1. Ambient Outer Glow Aura
-      const outerGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, baseRadius * 1.85);
-      if (isListening) {
-        outerGrad.addColorStop(0, 'rgba(16, 255, 170, 0.45)');
-        outerGrad.addColorStop(0.5, 'rgba(0, 229, 255, 0.25)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else if (isThinking) {
-        outerGrad.addColorStop(0, 'rgba(139, 92, 246, 0.50)');
-        outerGrad.addColorStop(0.6, 'rgba(236, 72, 153, 0.22)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else if (isSpeaking) {
-        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.55)');
-        outerGrad.addColorStop(0.5, 'rgba(16, 255, 170, 0.30)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      // Scale base radius smoothly through build stages
+      const targetRadius = 52 + dynVol * 28;
+      let baseRadius;
+      if (isCollapsing) {
+        baseRadius = Math.max(8, targetRadius * 0.4);
+      } else if (buildProgress < 0.25) {
+        // Stage 1: small central core
+        baseRadius = 14 + (buildProgress / 0.25) * 18;
       } else {
-        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.40)');
-        outerGrad.addColorStop(0.6, 'rgba(251, 191, 36, 0.20)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        baseRadius = 32 + (buildProgress - 0.25) * (targetRadius - 32) / 0.75;
       }
-      ctx.fillStyle = outerGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 1.85, 0, Math.PI * 2);
-      ctx.fill();
 
-      // 2. Multi-layered Fluid Wave Undulation Ribbons
-      const layers = [
-        { color: 'rgba(0, 229, 255, 0.85)', glow: 'rgba(0, 229, 255, 0.90)', freq: 3, speed: 1.2, offset: 0, radMod: 1.0 },
-        { color: 'rgba(139, 92, 246, 0.80)', glow: 'rgba(139, 92, 246, 0.85)', freq: 4, speed: -0.9, offset: Math.PI / 3, radMod: 0.92 },
-        { color: 'rgba(16, 255, 170, 0.75)', glow: 'rgba(16, 255, 170, 0.85)', freq: 5, speed: 1.5, offset: Math.PI / 2, radMod: 0.85 },
-      ];
-
-      layers.forEach((layer) => {
+      // Stage 2: Core pulse wave shockwaves (at buildProgress 0.2 to 0.5)
+      if (buildProgress >= 0.2 && buildProgress < 0.6) {
+        const pulseProgress = (buildProgress - 0.2) / 0.4;
         ctx.save();
         ctx.beginPath();
-        const pts = 36;
-        for (let i = 0; i <= pts; i++) {
-          const theta = (i / pts) * Math.PI * 2;
-          const wobble = Math.sin(theta * layer.freq + step * layer.speed + layer.offset);
-          const amp = (isSpeaking || isListening) ? (8 + dynVol * 18) : (isThinking ? 7 : 4);
-          const r = (baseRadius * layer.radMod) + wobble * amp;
-          const x = cx + Math.cos(theta) * r;
-          const y = cy + Math.sin(theta) * r;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.closePath();
-        ctx.fillStyle = layer.color;
-        ctx.shadowColor = layer.glow;
-        ctx.shadowBlur = 14;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fill();
+        ctx.arc(cx, cy, baseRadius * (1.0 + pulseProgress * 0.8), 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(0, 229, 255, ${Math.max(0, 0.8 - pulseProgress)})`;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
         ctx.restore();
-      });
+      }
 
-      // 3. Inner Radiant Core
+      // 1. Ambient Outer Glow Aura (Stage 3: expands from 0.35 onward)
+      if (buildProgress > 0.3) {
+        const auraAlpha = Math.min(1.0, (buildProgress - 0.3) / 0.4);
+        const outerGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, baseRadius * 1.85);
+        if (isListening) {
+          outerGrad.addColorStop(0, `rgba(16, 255, 170, ${0.45 * auraAlpha})`);
+          outerGrad.addColorStop(0.5, `rgba(0, 229, 255, ${0.25 * auraAlpha})`);
+          outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else if (isThinking) {
+          outerGrad.addColorStop(0, `rgba(139, 92, 246, ${0.50 * auraAlpha})`);
+          outerGrad.addColorStop(0.6, `rgba(236, 72, 153, ${0.22 * auraAlpha})`);
+          outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else if (isSearching) {
+          outerGrad.addColorStop(0, `rgba(251, 191, 36, ${0.50 * auraAlpha})`);
+          outerGrad.addColorStop(0.5, `rgba(0, 229, 255, ${0.25 * auraAlpha})`);
+          outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else if (isSpeaking) {
+          outerGrad.addColorStop(0, `rgba(0, 229, 255, ${0.55 * auraAlpha})`);
+          outerGrad.addColorStop(0.5, `rgba(16, 255, 170, ${0.30 * auraAlpha})`);
+          outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else {
+          outerGrad.addColorStop(0, `rgba(0, 229, 255, ${0.40 * auraAlpha})`);
+          outerGrad.addColorStop(0.6, `rgba(251, 191, 36, ${0.20 * auraAlpha})`);
+          outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        }
+        ctx.fillStyle = outerGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, baseRadius * 1.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 2. Multi-layered Fluid Wave Undulation Ribbons (Stage 4: starts from 0.5 onward)
+      if (buildProgress > 0.45) {
+        const ringAlpha = Math.min(1.0, (buildProgress - 0.45) / 0.35);
+        const layers = [
+          { color: `rgba(0, 229, 255, ${0.85 * ringAlpha})`, glow: 'rgba(0, 229, 255, 0.90)', freq: 3, speed: 1.2, offset: 0, radMod: 1.0 },
+          { color: `rgba(139, 92, 246, ${0.80 * ringAlpha})`, glow: 'rgba(139, 92, 246, 0.85)', freq: 4, speed: -0.9, offset: Math.PI / 3, radMod: 0.92 },
+          { color: `rgba(16, 255, 170, ${0.75 * ringAlpha})`, glow: 'rgba(16, 255, 170, 0.85)', freq: 5, speed: 1.5, offset: Math.PI / 2, radMod: 0.85 },
+        ];
+
+        layers.forEach((layer) => {
+          ctx.save();
+          ctx.beginPath();
+          const pts = 36;
+          for (let i = 0; i <= pts; i++) {
+            const theta = (i / pts) * Math.PI * 2;
+            const wobble = Math.sin(theta * layer.freq + step * layer.speed + layer.offset);
+            const amp = (isSpeaking || isListening) ? (8 + dynVol * 18) : (isThinking ? 7 : 4);
+            const r = (baseRadius * layer.radMod) + wobble * amp;
+            const x = cx + Math.cos(theta) * r;
+            const y = cy + Math.sin(theta) * r;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = layer.color;
+          ctx.shadowColor = layer.glow;
+          ctx.shadowBlur = 14;
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+
+      // 3. Inner Radiant Core (Small Central Core always visible)
       ctx.save();
       const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseRadius * 0.75);
       coreGrad.addColorStop(0, '#ffffff');
-      coreGrad.addColorStop(0.3, isListening ? '#10ffaa' : (isThinking ? '#c084fc' : '#00e5ff'));
+      coreGrad.addColorStop(0.3, isListening ? '#10ffaa' : (isThinking ? '#c084fc' : (isSearching ? '#fcd34d' : '#00e5ff')));
       coreGrad.addColorStop(0.85, isThinking ? '#7c3aed' : '#0066cc');
       coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = coreGrad;
@@ -484,23 +575,36 @@
       ctx.fill();
       ctx.restore();
 
-      // 4. Rotating Energy Particles
-      ctx.save();
-      const particleCount = isThinking ? 12 : 8;
-      for (let p = 0; p < particleCount; p++) {
-        const pAngle = (p / particleCount) * Math.PI * 2 + (step * (isThinking ? 2.2 : 0.8));
-        const pDist = baseRadius * (0.95 + Math.sin(step * 2 + p) * 0.15);
-        const px = cx + Math.cos(pAngle) * pDist;
-        const py = cy + Math.sin(pAngle) * pDist;
+      // 4. Rotating Energy Particles (Stage 5: appears from 0.7 onward)
+      if (buildProgress > 0.65) {
+        const partAlpha = Math.min(1.0, (buildProgress - 0.65) / 0.35);
+        ctx.save();
+        const particleCount = isThinking ? 12 : (isSearching ? 10 : 8);
+        for (let p = 0; p < particleCount; p++) {
+          const pAngle = (p / particleCount) * Math.PI * 2 + (step * (isThinking ? 2.2 : 0.8));
+          const pDist = baseRadius * (0.95 + Math.sin(step * 2 + p) * 0.15);
+          const px = cx + Math.cos(pAngle) * pDist;
+          const py = cy + Math.sin(pAngle) * pDist;
 
-        ctx.fillStyle = '#ffffff';
-        ctx.shadowColor = isListening ? '#10ffaa' : '#00e5ff';
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.fillStyle = `rgba(255, 255, 255, ${partAlpha})`;
+          ctx.shadowColor = isListening ? '#10ffaa' : '#00e5ff';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
-      ctx.restore();
+
+      // Stage 6: Glass capsule slide-in effect
+      if (buildProgress < 1.0) {
+        const capsuleY = Math.round((1.0 - buildProgress) * 16);
+        capsuleArea.style.transform = `translateY(${capsuleY}px)`;
+        capsuleArea.style.opacity = `${0.3 + buildProgress * 0.7}`;
+      } else {
+        capsuleArea.style.transform = 'translateY(0)';
+        capsuleArea.style.opacity = '1';
+      }
 
       requestAnimationFrame(renderOrb);
     }
@@ -508,24 +612,39 @@
     requestAnimationFrame(renderOrb);
 
     // ── Mouse Click-Through Handler ──
-    const capsuleArea = document.getElementById('capsule-container');
     capsuleArea.addEventListener('mouseenter', () => {
-      window.novaDesktop?.setIgnoreMouseEvents?.(false);
+      try {
+        window.novaDesktop?.setIgnoreMouseEvents?.(false);
+      } catch (_) {}
     });
     capsuleArea.addEventListener('mouseleave', () => {
-      window.novaDesktop?.setIgnoreMouseEvents?.(true, { forward: true });
+      try {
+        window.novaDesktop?.setIgnoreMouseEvents?.(true, { forward: true });
+      } catch (_) {}
     });
 
     // ── Listen for Electron Preload IPC Events ──
     if (window.novaDesktop) {
       window.novaDesktop.onWakeOverlayShow(() => {
-        console.log('[Wake Overlay Page] onWakeOverlayShow received');
+        console.log('[Wake Overlay Page] onWakeOverlayShow received — initiating visual build');
         setVisualState('LISTENING');
       });
 
       window.novaDesktop.onWakeOverlayHide(() => {
         console.log('[Wake Overlay Page] onWakeOverlayHide received');
         rootEl.classList.add('hidden');
+      });
+
+      window.novaDesktop.onOverlayLiveModeUpdate?.((data) => {
+        if (typeof data?.isLive === 'boolean') {
+          isLiveMode = data.isLive;
+          liveToggle.classList.toggle('active', isLiveMode);
+          liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE MODE';
+          debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+          if (currentState === 'LISTENING') {
+            statusLabel.textContent = isLiveMode ? 'LIVE LISTENING...' : 'LISTENING...';
+          }
+        }
       });
 
       window.novaDesktop.onOverlayStateUpdate((data) => {
@@ -552,15 +671,17 @@
       });
     }
 
-    // ── Global Manual Visual Trigger (Accessible from DevTools / Node) ──
-    window.SHOW_NOVA_WAKE_OVERLAY = function (state = 'LISTENING', transcript = 'Nova Assistant Online') {
+    // ── Global Manual Visual Triggers ──
+    window.SHOW_NOVA_WAKE_UI = function (state = 'LISTENING', transcript = 'Nova Online — SHOW_NOVA_WAKE_UI') {
       isManualTest = true;
+      wakeStartTime = performance.now();
       setVisualState(state, transcript);
       rootEl.classList.remove('hidden');
-      console.log('SHOW_NOVA_WAKE_OVERLAY executed successfully');
+      console.log('[SHOW_NOVA_WAKE_UI] Executed successfully');
     };
+    window.SHOW_NOVA_WAKE_OVERLAY = window.SHOW_NOVA_WAKE_UI;
 
-    // Default initialization: show in active state immediately on load
+    // Default initialization: armed and ready immediately on load
     setVisualState('LISTENING', 'Nova Wake System Armed');
     console.log('[Wake Overlay Page] Initialized and fully rendered');
   })();

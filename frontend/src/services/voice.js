@@ -44,6 +44,22 @@ function cleanForSpeech(text) {
     .trim();
 }
 
+export const FORBIDDEN_MALE_NAMES = [
+  'david', 'male', 'mark', 'george', 'hemant', 'ravi',
+  'sean', 'stefan', 'richard', 'james', 'echo', 'fable', 'onyx', 'p236'
+];
+
+export function isFemaleVoice(voiceOrName) {
+  if (!voiceOrName) return false;
+  const name = (typeof voiceOrName === 'string' ? voiceOrName : (voiceOrName.name || '')).toLowerCase();
+  if (FORBIDDEN_MALE_NAMES.some(f => name.includes(f))) return false;
+  const femaleKeywords = [
+    'female', 'zira', 'swara', 'heera', 'kalpana', 'neerja',
+    'jenny', 'aria', 'samantha', 'hazel', 'karen', 'victoria', 'veena', 'siri'
+  ];
+  return femaleKeywords.some(f => name.includes(f));
+}
+
 class NovaTTS {
   constructor(config = {}) {
     this.voice = config.openai_voice || config.voice_name || 'nova';
@@ -221,43 +237,54 @@ class NovaTTS {
       const detectedLang = _detectIndianLang(text);
       const voices = window.speechSynthesis.getVoices();
 
+      // Strictly filter out forbidden male voices
+      const eligibleFemaleVoices = voices.filter(v => isFemaleVoice(v));
+
       let voice = null;
-      let rate = 0.72;       // Slower = sweeter, more natural (fixed 'jaldi jaldi' issue)
+      let rate = 0.72;       // Slower = sweeter, more natural
       const pitch = 1.15;    // Slightly higher = softer/warmer
 
       if (detectedLang === 'hi') {
-        voice = voices.find(v => v.lang === 'hi-IN') ||
-                voices.find(v => v.lang?.startsWith('hi')) ||
-                voices.find(v => v.name.includes('Hindi'));
+        voice = eligibleFemaleVoices.find(v => (v.lang === 'hi-IN' || v.lang?.startsWith('hi')) && (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('kalpana') || v.name.toLowerCase().includes('heera'))) ||
+                eligibleFemaleVoices.find(v => v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera'));
         u.lang = 'hi-IN';
         rate = 0.72;
       } else if (detectedLang === 'gu') {
-        voice = voices.find(v => v.lang === 'gu-IN') ||
-                voices.find(v => v.lang?.startsWith('gu')) ||
-                voices.find(v => v.name.includes('Gujarati')) ||
-                voices.find(v => v.lang === 'hi-IN');
+        voice = eligibleFemaleVoices.find(v => (v.lang === 'gu-IN' || v.lang?.startsWith('gu')) && v.name.toLowerCase().includes('female')) ||
+                eligibleFemaleVoices.find(v => (v.lang === 'hi-IN' || v.name.toLowerCase().includes('swara')));
         u.lang = 'gu-IN';
         rate = 0.72;
       }
 
       if (!voice) {
-        // Prefer the sweetest, softest female voices available
-        const PREFERRED = [
+        // Prefer verified female voices
+        const PREFERRED_FEMALE = [
           'Microsoft Zira Desktop',
           'Microsoft Zira',
           'Google UK English Female',
+          'Google हिन्दी',
           'Samantha',
+          'Microsoft Jenny Online (Natural)',
+          'Microsoft Neerja Online (Natural)',
           'Microsoft Hazel',
           'Karen', 'Moira', 'Tessa',
           'Victoria',
         ];
-        voice = PREFERRED.reduce((found, name) =>
-          found || voices.find(v => v.name.includes(name)), null
-        ) || voices.find(v => v.lang?.startsWith('en') && v.name.toLowerCase().includes('female'))
-          || voices.find(v => v.lang?.startsWith('en'));
+        voice = PREFERRED_FEMALE.reduce((found, name) =>
+          found || eligibleFemaleVoices.find(v => v.name.includes(name)), null
+        ) || eligibleFemaleVoices.find(v => v.name.toLowerCase().includes('female'));
       }
 
-      if (voice) u.voice = voice;
+      // HARD ASSERTION: Never speak if no verified female voice exists (prevents male fallback)
+      if (!voice) {
+        console.error('[NOVA TTS AUDIT] NO_VALID_FEMALE_VOICE_AVAILABLE — Aborting browser speech to prevent male voice output');
+        onEnd?.();
+        resolve();
+        return;
+      }
+
+      console.log(`[NOVA TTS AUDIT] Selected verified female voice: ${voice.name} | Gender: FEMALE`);
+      u.voice = voice;
       u.rate  = rate;
       u.pitch = pitch;
 

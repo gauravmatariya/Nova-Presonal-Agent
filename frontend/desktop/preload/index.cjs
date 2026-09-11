@@ -163,6 +163,25 @@ contextBridge.exposeInMainWorld('novaDesktop', {
     ipcRenderer.on('overlay:setVolume', handler);
     return () => ipcRenderer.removeListener('overlay:setVolume', handler);
   },
+
+  /** Listen for live mode status updates from main process. */
+  onOverlayLiveModeUpdate: (callback) => {
+    const handler = (e, data) => callback(data);
+    ipcRenderer.on('overlay:setLiveMode', handler);
+    return () => ipcRenderer.removeListener('overlay:setLiveMode', handler);
+  },
+
+  /** Toggles continuous live conversation mode from overlay button. */
+  toggleLiveMode: (isLive) => ipcRenderer.send('wake:toggle-live-mode', { isLive }),
+
+  /** Explicitly hides the wake overlay window. */
+  hideWakeOverlay: () => ipcRenderer.send('wake:hide-overlay'),
+
+  /** Shows the wake overlay window. */
+  showWakeOverlay: () => ipcRenderer.send('wake:show-overlay'),
+
+  /** Triggers developer manual visual test SHOW_NOVA_WAKE_UI. */
+  triggerManualWakeUI: () => ipcRenderer.send('wake:manual-test-overlay'),
 });
 
 

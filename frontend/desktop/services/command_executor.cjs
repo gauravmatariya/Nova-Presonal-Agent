@@ -31,32 +31,17 @@ function cleanCommandText(text) {
   return t;
 }
 
+const novaVoiceManager = require('./nova_voice_manager.cjs');
+
 /**
- * Speaks text using canonical female voice.
- * Tries Python backend TTS first, falls back to Windows PowerShell SpeechSynthesizer.
+ * Speaks text using canonical female voice manager.
+ * Routes through backend /api/tts (natural female voice) or strictly verified female SAPI.
  * @param {string} text
  * @param {Function} onDone
+ * @param {object} [overlayBridge]
  */
-function speakResponse(text, onDone) {
-  if (!text || typeof text !== 'string') {
-    if (onDone) onDone();
-    return;
-  }
-
-  // Windows SAPI fallback / female voice selection
-  // Zira is the standard Windows female English voice
-  const psCommand = `Add-Type -AssemblyName System.Speech; $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v = $synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Gender -eq 'Female' } | Select-Object -First 1; if ($v) { $synth.SelectVoice($v.VoiceInfo.Name) }; $synth.Speak('${text.replace(/'/g, "''")}');`;
-
-  const child = spawn('powershell.exe', ['-NoProfile', '-Command', psCommand], { windowsHide: true });
-
-  child.on('close', () => {
-    if (onDone) onDone();
-  });
-
-  child.on('error', (err) => {
-    console.warn('[CommandExecutor] Speech error:', err.message);
-    if (onDone) onDone();
-  });
+function speakResponse(text, onDone, overlayBridge = null) {
+  novaVoiceManager.speak(text, onDone, { overlayBridge });
 }
 
 /**
@@ -104,6 +89,8 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
   const lower = cleaned.toLowerCase();
 
   console.log(`[CommandExecutor] Executing: "${cleaned}" (LiveMode: ${isLive})`);
+
+  const speakWithOverlay = (text, onDone) => speakResponse(text, onDone, overlayBridge);
 
   // Update overlay to show transcript and processing state
   sendToOverlay('overlay:setTranscript', { text: cleaned });
@@ -254,20 +241,24 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
 function handleTaskComplete(overlayBridge, isLive) {
   const { sendToOverlay, hideOverlay } = overlayBridge;
   if (isLive) {
+    console.log('[CommandExecutor] Task complete — Live Mode active, staying in LISTENING mode');
     setTimeout(() => {
       sendToOverlay('overlay:setState', { state: 'LISTENING' });
-    }, 600);
+    }, 400);
   } else {
+    console.log('[CommandExecutor] Task complete — Normal mode, collapsing overlay and hiding window');
     setTimeout(() => {
       sendToOverlay('overlay:setState', { state: 'COLLAPSING' });
       setTimeout(() => {
-        hideOverlay();
+        if (typeof hideOverlay === 'function') {
+          hideOverlay();
+        }
         try {
           const { enableWake } = require('../window/wake_background.cjs');
           enableWake();
         } catch (_) {}
-      }, 700);
-    }, 1800);
+      }, 350);
+    }, 500);
   }
 }
 

@@ -1,0 +1,84 @@
+{
+  "assistant": "Nova",
+  "gender": "female",
+  "policy": "STRICT_FEMALE_HARD_LOCK",
+  "primaryVoice": "1OdiWcH5rqjTEaU7fGu0",
+  "fallbackVoices": [
+    "y42FdFIOJIsfHvVnCQQY",
+    "hi-IN-SwaraNeural",
+    "en-IN-NeerjaNeural"
+  ],
+  "forbiddenVoices": [
+    "male",
+    "system-default",
+    "Microsoft David Desktop",
+    "David",
+    "Mark",
+    "George",
+    "Hemant",
+    "Ravi",
+    "Sean",
+    "Stefan",
+    "Richard",
+    "James",
+    "echo",
+    "fable",
+    "onyx",
+    "p236"
+  ],
+  "elevenlabs": {
+    "primary_voice_id": "1OdiWcH5rqjTEaU7fGu0",
+    "fallback_voice_ids": [
+      "y42FdFIOJIsfHvVnCQQY"
+    ],
+    "model_id": "eleven_multilingual_v2",
+    "stability": 0.40,
+    "similarity_boost": 0.85,
+    "style": 0.30,
+    "speaker_boost": true
+  },
+  "edge_tts": {
+    "primary_voice": "hi-IN-SwaraNeural",
+    "fallback_voices": [
+      "en-IN-NeerjaNeural",
+      "en-US-JennyNeural"
+    ],
+    "rate": "+5%",
+    "pitch": "+0Hz"
+  },
+  "browser_sapi": {
+    "preferred_female_names": [
+      "hi-IN-SwaraNeural",
+      "Microsoft Swara Online (Natural) - Hindi (India)",
+      "Microsoft Heera",
+      "Microsoft Kalpana",
+      "Microsoft Neerja Online (Natural) - English (India)",
+      "Microsoft Zira Desktop",
+      "Microsoft Zira",
+      "Google UK English Female",
+      "Google हिन्दी",
+      "Samantha",
+      "Microsoft Jenny Online (Natural) - English (United States)",
+      "Microsoft Hazel",
+      "Victoria",
+      "Karen"
+    ],
+    "forbidden_voices": [
+      "david",
+      "male",
+      "mark",
+      "george",
+      "hemant",
+      "ravi",
+      "sean",
+      "stefan",
+      "richard",
+      "james",
+      "echo",
+      "fable",
+      "onyx",
+      "p236",
+      "system-default"
+    ]
+  }
+}

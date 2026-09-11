@@ -587,34 +587,12 @@ function NovaMainApp() {
     window.novaDesktop?.notifyWakeSpeakingStart?.();
 
     try {
-      const res = await fetch(`${BACKEND}/api/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, emotion }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.audio_b64 && novaRef.current?.isReady()) {
-          await novaRef.current.playBase64Audio(data.audio_b64, emotion);
-        } else {
-          await ttsRef.current?.speak(text, {
-            onAmplitude: (v) => { window.__novaMouth = v; },
-            onEnd: () => { window.__novaMouth = 0; },
-          });
-        }
-      } else {
-        await ttsRef.current?.speak(text, {
-          onAmplitude: (v) => { window.__novaMouth = v; },
-          onEnd: () => { window.__novaMouth = 0; },
-        });
-      }
-    } catch {
       await ttsRef.current?.speak(text, {
         onAmplitude: (v) => { window.__novaMouth = v; },
         onEnd: () => { window.__novaMouth = 0; },
       });
+    } catch (err) {
+      console.warn('[App] speakResponse error:', err);
     }
 
     hideSub();
