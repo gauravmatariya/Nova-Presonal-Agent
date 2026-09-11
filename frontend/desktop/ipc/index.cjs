@@ -29,9 +29,12 @@ const registerIpcHandlers = (mainWindow) => {
     return;
   }
   _ipcHandlersRegistered = true;
-  // Toggle Hologram click-through
+  // Toggle Hologram / Wake Overlay click-through
   ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    const senderWin = BrowserWindow.fromWebContents(event.sender);
+    if (senderWin && !senderWin.isDestroyed()) {
+      senderWin.setIgnoreMouseEvents(ignore, options);
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setIgnoreMouseEvents(ignore, options);
     }
   });
@@ -221,21 +224,78 @@ const registerIpcHandlers = (mainWindow) => {
 
   // Wake background window detected a wake phrase → show overlay
   ipcMain.on('wake:detected', (event, data) => {
-    const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
-    console.log(`[Nova Wake IPC] Wake detected: phrase="${data?.wakePhrase}" session=${data?.sessionId}`);
+    const { showWakeOverlay, sendToOverlay, hideWakeOverlay } = require('../window/wake_overlay.cjs');
+    const { executeCommand } = require('../services/command_executor.cjs');
+    console.log(`[Nova Wake IPC] Wake detected: phrase="${data?.wakePhrase}" command="${data?.command || ''}" session=${data?.sessionId}`);
 
     // Show the overlay (repositions to current mouse monitor)
     showWakeOverlay();
 
-    // Tell overlay renderer to start the waking animation
-    setTimeout(() => {
-      sendToOverlay('overlay:setState', { state: 'WAKING', ...data });
-    }, 50);
+    const rawCmd = (data?.command || '').trim();
+
+    if (rawCmd && rawCmd.length >= 2) {
+      // Same-breath command: "Hey Nova YouTube kholo"
+      setTimeout(() => {
+        executeCommand(rawCmd, { sendToOverlay, hideOverlay: hideWakeOverlay }, { isLiveMode: false });
+      }, 150);
+    } else {
+      // Pure wake phrase ("Hey Nova", "Nova", "Okay Nova")
+      // Canonical Spec: ZERO SPOKEN GREETING. Immediately enters LISTENING mode.
+      setTimeout(() => {
+        sendToOverlay('overlay:setState', {
+          state: 'LISTENING',
+          ...data,
+          rawText: ''
+        });
+      }, 50);
+    }
 
     // Update tray
     if (app.__novaUpdateTray) {
       app.__novaUpdateTray({ statusLabel: 'Listening', voiceState: 'WAKE_ACTIVE' });
     }
+  });
+
+  // Follow-up speech command after wake (e.g. user said "Hey Nova" -> wait -> "YouTube kholo")
+  ipcMain.on('wake:command-captured', (event, data) => {
+    const { sendToOverlay, hideWakeOverlay } = require('../window/wake_overlay.cjs');
+    const { executeCommand } = require('../services/command_executor.cjs');
+    const text = (data?.command || data?.text || '').trim();
+    console.log(`[Nova Wake IPC] Follow-up command captured: "${text}"`);
+    if (text && text.length >= 2) {
+      executeCommand(text, { sendToOverlay, hideOverlay: hideWakeOverlay }, { isLiveMode: !!data?.isLiveMode });
+    }
+  });
+
+  // Real-time audio amplitude forwarded to overlay visualizer
+  ipcMain.on('wake:audio-level', (event, data) => {
+    const { sendToOverlay } = require('../window/wake_overlay.cjs');
+    sendToOverlay('overlay:setVolume', data);
+  });
+
+  // Wake wait timeout (user woke Nova but said nothing)
+  ipcMain.on('wake:timeout', () => {
+    const { sendToOverlay, hideWakeOverlay } = require('../window/wake_overlay.cjs');
+    console.log('[Nova Wake IPC] Post-wake silence timeout — collapsing overlay');
+    sendToOverlay('overlay:setState', { state: 'COLLAPSING' });
+    setTimeout(() => {
+      hideWakeOverlay();
+    }, 700);
+  });
+
+  // Manual developer visual test trigger (SHOW_NOVA_WAKE_OVERLAY)
+  ipcMain.on('wake:manual-test-overlay', () => {
+    console.log('[MANUAL_VISUAL_TEST] Triggering SHOW_NOVA_WAKE_OVERLAY directly via IPC');
+    const { showWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
+    showWakeOverlay();
+    setTimeout(() => {
+      sendToOverlay('overlay:setState', {
+        state: 'LISTENING',
+        sessionId: `MANUAL_TEST_${Date.now()}`,
+        wakePhrase: 'Manual Test',
+        rawText: 'Nova Assistant Online (Test Mode)',
+      });
+    }, 60);
   });
 
   // Wake background window is ready

@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:error',
       'wake:runtime-ready',
       'wake:disabled',
+      'wake:manual-test-overlay',
+      'wake:command-captured',
+      'wake:audio-level',
+      'wake:timeout',
     ];
     if (allowed.includes(channel)) {
       ipcRenderer.send(channel, data);

@@ -1083,15 +1083,18 @@ class DesktopVoiceController {
     }
 
     // Cleanly strip optional wake word prefix if user said "Hey Nova, open..."
-    const wakeRegex = /^(hey|ok|okay|hi|hello|oh)?\s*(nova|nava|no\s+va|नोवा|नौवा)[,.\s]*/i;
+    const wakeRegex = /^(hey|hay|ok|okay|okie|hi|hello|oh|wake\s+up|yo|हे|ओह|अरे)?\s*(nova|nava|no\s+va|नोवा|नौवा|नोभा)[,.\s]*/i;
     if (wakeRegex.test(text)) {
       const stripped = text.replace(wakeRegex, '').replace(/^[.,;:!?\-_'"]+/, '').trim();
       if (stripped.length >= 2) {
+        // Command in same breath: "Hey Nova YouTube kholo" -> "YouTube kholo"
         text = stripped;
       } else {
-        // Pure wake word without command — trigger wake acknowledgment
+        // Pure wake word without command ("Hey Nova", "Nova", "Okay Nova")
+        // Master Spec: Wake phrase is a control signal ONLY, NEVER a task or chat message!
+        console.log(`[VOICE_CONTROL] Pure wake phrase detected ("${raw}") — control signal only, zero task dispatch`);
         this._listeners.onWakeWord?.();
-        text = 'Hey Nova';
+        return '';
       }
     }
 

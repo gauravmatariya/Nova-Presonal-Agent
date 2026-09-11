@@ -278,12 +278,12 @@ export class DesktopTTSQueue {
         const u = new SpeechSynthesisUtterance(text.slice(0, 500));
         const voices = window.speechSynthesis.getVoices();
 
-        // Prefer natural Indian / Hindi voices; never robotic Zira
-        const preferredVoice = voices.find(v => (v.lang?.startsWith('hi') || v.lang?.includes('IN')) && v.name.toLowerCase().includes('female')) ||
+        // Strictly prefer natural Indian / Hindi female voices; canonical Nova voice DNA
+        const preferredVoice = voices.find(v => (v.lang?.startsWith('hi') || v.lang?.includes('IN')) && (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera') || v.name.toLowerCase().includes('kalpana'))) ||
                                voices.find(v => v.lang?.startsWith('hi') || v.name.toLowerCase().includes('hindi') || v.name.toLowerCase().includes('swara') || v.name.toLowerCase().includes('heera')) ||
-                               voices.find(v => v.lang?.startsWith('en-IN') || v.name.toLowerCase().includes('india')) ||
-                               voices.find(v => v.lang?.startsWith('en') && v.name.toLowerCase().includes('female') && !v.name.includes('Zira')) ||
-                               voices.find(v => !v.name.includes('Zira')) ||
+                               voices.find(v => (v.lang?.startsWith('en-IN') || v.name.toLowerCase().includes('india')) && (v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('neerja') || v.name.toLowerCase().includes('veena'))) ||
+                               voices.find(v => v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('zira') || v.name.toLowerCase().includes('aria') || v.name.toLowerCase().includes('jenny') || v.name.toLowerCase().includes('siri') || v.name.toLowerCase().includes('samantha')) ||
+                               voices.find(v => !v.name.toLowerCase().includes('david') && !v.name.toLowerCase().includes('male') && !v.name.toLowerCase().includes('mark') && !v.name.toLowerCase().includes('george')) ||
                                voices[0];
 
         if (preferredVoice) u.voice = preferredVoice;

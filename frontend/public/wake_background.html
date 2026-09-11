@@ -73,6 +73,10 @@
   let sttCallCount  = 0;       // Diagnostic: total STT calls made
   let sttSuccessCount = 0;     // Diagnostic: STT calls that returned text
 
+  let waitingForPostWakeCommand = false;
+  let activeSessionId           = null;
+  let postWakeTimeout           = null;
+
   // ── Local Vosk Wake Engine WebSocket ───────────────────────────
   let wakeWs = null;
   let wsConnected = false;
@@ -111,6 +115,9 @@
           if (msg.event === 'WAKE_DETECTED') {
             log('★★★ LOCAL VOSK WAKE DETECTED ★★★ phrase="' + msg.wakePhrase + '" session=' + msg.sessionId);
             handleWakeDetected(msg);
+          } else if (msg.event === 'SHOW_MANUAL_OVERLAY') {
+            log('★★★ MANUAL TEST OVERLAY TRIGGERED ★★★');
+            sendToMain('wake:manual-test-overlay', {});
           } else if (msg.event === 'WAKE_ENGINE_READY') {
             log('Local Vosk engine confirmed READY: ' + (msg.data ? msg.data.model : 'OK'));
           }
@@ -135,6 +142,17 @@
     }
   }
 
+  function isWakeOnlyString(text) {
+    if (!text || typeof text !== 'string') return true;
+    var t = text.trim().toLowerCase().replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
+    if (t.length < 2) return true;
+    var pats = [
+      /^(?:hey|hay|hi|hello|oh|wake\s*up|yo|ok|okay|okie)?\s*(?:nova|noah|noba|nowa|novah|lova|नोवा|नौवा|नोभा)$/i,
+      /^(?:nova|noah|noba|nowa|novah|lova|नोवा)$/i
+    ];
+    return pats.some(function(p) { return p.test(t); });
+  }
+
   function handleWakeDetected(wakeData) {
     const now = Date.now();
     if (now - lastWakeTime < DEBOUNCE_MS) {
@@ -144,20 +162,35 @@
     lastWakeTime = now;
 
     log('*** DISPATCHING REAL LOCAL WAKE TO MAIN PROCESS ***');
-    isPaused = true;
-    isCapturing = false;
-    activePcm = [];
-    preRoll.length = 0;
 
-    // Release microphone hardware cleanly so overlay window has exclusive access on Windows
-    releaseMicrophoneHardware();
+    var rawCmd = (wakeData.command || '').trim();
+    var finalCmd = isWakeOnlyString(rawCmd) ? '' : rawCmd;
+    activeSessionId = wakeData.sessionId || ('NOVA-WAKE-' + now);
+
+    if (!finalCmd) {
+      // Pure wake phrase ("Hey Nova") — remain armed to capture next utterance
+      waitingForPostWakeCommand = true;
+      isPaused = false;
+      isCapturing = false;
+      log('Pure wake detected — microphone stays ARMED for user command');
+      clearTimeout(postWakeTimeout);
+      postWakeTimeout = setTimeout(function() {
+        if (waitingForPostWakeCommand) {
+          waitingForPostWakeCommand = false;
+          log('Post-wake command listening timed out');
+        }
+      }, 9000);
+    } else {
+      waitingForPostWakeCommand = false;
+      isPaused = true;
+    }
 
     sendToMain('wake:detected', {
       wakePhrase: wakeData.wakePhrase || 'Hey Nova',
       rawText:    wakeData.rawText || 'hey nova',
-      command:    wakeData.command || '',
+      command:    finalCmd,
       confidence: wakeData.confidence || 0.98,
-      sessionId:  wakeData.sessionId || ('NOVA-WAKE-' + Date.now()),
+      sessionId:  activeSessionId,
       timestamp:  now,
       engine:     'VOSK_LOCAL_OFFLINE'
     });
@@ -286,7 +319,7 @@
     if (clean.includes('नोवा') || clean.includes('हे नोवा') || clean.includes('लोवा') || clean.includes('वेकप')) {
       log('Hindi wake match in: "' + lower + '"');
       var hindiRemainder = clean.replace(/हे\s*नोवा|नोवा|हे\s*लोवा|लोवा|वेकप,?\s*/g, '').trim();
-      return { wakePhrase: 'नोवा', remainder: hindiRemainder, fullText: clean };
+      return { wakePhrase: 'नोवा', remainder: isWakeOnlyString(hindiRemainder) ? '' : hindiRemainder, fullText: clean };
     }
 
     // 3. Prefix match: "Hey Nova, open chrome" → phrase="Hey Nova", remainder="open chrome"
@@ -294,7 +327,7 @@
     if (prefixMatch && prefixMatch[0].length > 0) {
       var remainder1 = clean.slice(prefixMatch[0].length).trim().replace(/^[,.\s]+/, '');
       log('Prefix wake match in: "' + lower + '"');
-      return { wakePhrase: 'Nova', remainder: remainder1, fullText: clean };
+      return { wakePhrase: 'Nova', remainder: isWakeOnlyString(remainder1) ? '' : remainder1, fullText: clean };
     }
 
     // 4. Inline substring match
@@ -302,14 +335,14 @@
     if (inlineMatch) {
       var remainder2 = clean.replace(inlineMatch[0], '').trim().replace(/^[,.\s]+/, '');
       log('Inline wake match in: "' + lower + '"');
-      return { wakePhrase: 'Nova', remainder: remainder2, fullText: clean };
+      return { wakePhrase: 'Nova', remainder: isWakeOnlyString(remainder2) ? '' : remainder2, fullText: clean };
     }
 
     // 5. Keyword presence: if "nova" or "noah" appears as a distinct word
     if (/\b(?:nova|noah)\b/i.test(clean)) {
       log('Keyword wake match in: "' + lower + '"');
       var kwRemainder = clean.replace(/.*?\b(?:hey\s*nova|ok\s*nova|okay\s*nova|hey\s*noah|nova|noah)[,.\s]*/i, '').trim();
-      return { wakePhrase: 'Nova', remainder: kwRemainder, fullText: clean };
+      return { wakePhrase: 'Nova', remainder: isWakeOnlyString(kwRemainder) ? '' : kwRemainder, fullText: clean };
     }
 
     return null;
@@ -473,6 +506,20 @@
 
       log('Transcribed: "' + text + '"');
 
+      // If user had already awakened Nova and is speaking their command:
+      if (waitingForPostWakeCommand) {
+        waitingForPostWakeCommand = false;
+        clearTimeout(postWakeTimeout);
+        isPaused = true;
+        log('★★★ CAPTURED POST-WAKE USER COMMAND ★★★: "' + text + '"');
+        sendToMain('wake:command-captured', {
+          command: text,
+          sessionId: activeSessionId || ('CMD-' + Date.now()),
+          timestamp: Date.now()
+        });
+        return;
+      }
+
       const match = matchWakeWord(text);
       if (match) {
         if (now - lastWakeTime < DEBOUNCE_MS) {
@@ -573,6 +620,11 @@
         // Log every 500 frames (~42 seconds at 48kHz/4096) for diagnostics
         if (frameCount % 500 === 0) {
           log('Audio health: frame=' + frameCount + ', rms=' + rms.toFixed(5) + ', noise=' + runningNoiseFloor.toFixed(5) + ', threshold=' + dynamicThreshold.toFixed(5) + ', paused=' + isPaused + ', speaking=' + isSpeaking + ', capturing=' + isCapturing + ', sttCalls=' + sttCallCount + ', sttSuccess=' + sttSuccessCount);
+        }
+
+        // Live visualizer reactivity for overlay during listening
+        if (waitingForPostWakeCommand && frameCount % 2 === 0) {
+          sendToMain('wake:audio-level', { volume: Math.min(1.0, rms * 8) });
         }
 
         // AEC guard or paused (overlay active) — maintain circular pre-roll only

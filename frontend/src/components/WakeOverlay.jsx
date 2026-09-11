@@ -1,14 +1,21 @@
 /**
- * WakeOverlay.jsx — Nova Premium Voice Wake Overlay (Siri & Google Assistant Style)
- * ══════════════════════════════════════════════════════════════════════════════════════
+ * WakeOverlay.jsx — Nova Master UX + Voice + Listening + Live Mode Experience
+ * ══════════════════════════════════════════════════════════════════════════════
  *
- * Provides a stunning, fluid, organic assistant wake experience for Windows:
- *   - Luminous multi-spectral fluid energy orb (Cyan, Emerald, Violet, Gold)
- *   - Audio-reactive frequency ripples and breathing core
- *   - Sleek frosted-glass floating dynamic island pill
- *   - Real-time speech transcript streaming
- *   - Seamless bidirectional state machine integration (STANDBY ↔ WAKING ↔ LISTENING ↔ PROCESSING ↔ SPEAKING)
- *   - Reliable auto-collapse and zero session locking
+ * Requirements Guarantee:
+ *   1. WAKE PHRASE IS NOT A TASK: "Hey Nova", "Nova", "Okay Nova" are control signals
+ *      only. They NEVER produce chat messages, tasks, LLM requests, or TTS responses.
+ *   2. ZERO VOICE ON WAKE: On wake detection, Nova visually wakes, enters LISTENING
+ *      state immediately, and produces ZERO spoken voice response.
+ *   3. REAL-TIME PROCEDURAL CORE: Siri / Assistant organic fluid energy orb animated
+ *      in real-time canvas with multi-spectral aura (Cyan, Emerald, Violet, Gold).
+ *   4. COMPACT GLASS CAPSULE: Translucent glassmorphism capsule docked at bottom-center
+ *      with real-time microphone audio visualizer, dynamic status text, and live transcript.
+ *   5. SAME-BREATH COMMANDS: "Hey Nova YouTube kholo" strips wake phrase and routes
+ *      only "YouTube kholo" to Nova Master for execution.
+ *   6. CONTINUOUS LIVE MODE: Multi-turn continuous conversation mode toggled via UI button
+ *      or voice command ("Live mode on" / "Live mode band karo").
+ *   7. CANONICAL FEMALE VOICE: Nova speaks strictly using canonical female voice.
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -29,7 +36,8 @@ const STATE_THEMES = {
   STANDBY:    { primary: '#00e5ff', secondary: '#8b5cf6', label: 'STANDBY', glow: 'rgba(0, 229, 255, 0.2)' },
   WAKING:     { primary: '#00e5ff', secondary: '#fbbf24', label: 'WAKING UP', glow: 'rgba(0, 229, 255, 0.4)' },
   LISTENING:  { primary: '#10ffaa', secondary: '#00e5ff', label: 'LISTENING...', glow: 'rgba(16, 255, 170, 0.45)' },
-  CAPTURING:  { primary: '#10ffaa', secondary: '#00e5ff', label: 'HEARING YOU...', glow: 'rgba(16, 255, 170, 0.45)' },
+  CAPTURING:  { primary: '#00e5ff', secondary: '#10ffaa', label: 'HEARING...', glow: 'rgba(0, 229, 255, 0.5)' },
+  LIVE:       { primary: '#10ffaa', secondary: '#00e5ff', label: 'LIVE LISTENING...', glow: 'rgba(16, 255, 170, 0.6)' },
   PROCESSING: { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.45)' },
   HANDOFF:    { primary: '#8b5cf6', secondary: '#00e5ff', label: 'ROUTING...', glow: 'rgba(139, 92, 246, 0.4)' },
   EXECUTING:  { primary: '#8b5cf6', secondary: '#00e5ff', label: 'EXECUTING...', glow: 'rgba(139, 92, 246, 0.4)' },
@@ -39,15 +47,46 @@ const STATE_THEMES = {
   ERROR:      { primary: '#ff3366', secondary: '#f59e0b', label: 'TRY AGAIN', glow: 'rgba(255, 51, 102, 0.4)' },
 };
 
+// ── Wake Word Helpers (Control Signal Protection) ───────────────────
+export function isPureWakePhrase(text) {
+  if (!text || typeof text !== 'string') return false;
+  const clean = text.trim().toLowerCase().replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
+  const purePatterns = [
+    /^(?:hey|hay|hi|hello|oh|wake\s*up|yo|ok|okay|okie)?\s*(?:nova|noah|noba|nowa|novah|lova|नोवा|नौवा|नोभा)[.!?]*$/i,
+    /^(?:nova|noah|noba|nowa|novah|lova|नोवा)$/i,
+    /^(?:hey\s*nova|ok\s*nova|okay\s*nova|hi\s*nova|hello\s*nova|हे\s*नोवा)$/i,
+  ];
+  return purePatterns.some((p) => p.test(clean));
+}
+
+export function stripWakePhrase(text) {
+  if (!text || typeof text !== 'string') return '';
+  const wakePrefix = /^(?:hey|hay|hi|hello|oh|wake\s*up|yo|ok|okay|okie|हे|ओह|अरे)?\s*(?:nova|noah|noba|nowa|novah|lova|नोवा|नौवा|नोभा)[,.\s]*/i;
+  const stripped = text.replace(wakePrefix, '').replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
+  return stripped;
+}
+
 // ── Siri / Assistant Organic Fluid Orb Canvas ───────────────────────
 function SiriOrbCanvas({ wakeState, mouthVal }) {
   const canvasRef = useRef(null);
+  const mouthRef  = useRef(mouthVal);
+  const stateRef  = useRef(wakeState);
+
+  useEffect(() => {
+    mouthRef.current = mouthVal;
+  }, [mouthVal]);
+
+  useEffect(() => {
+    stateRef.current = wakeState;
+  }, [wakeState]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const ctx = canvas.getContext('2d');
+    console.log('[ANIMATION_INIT_STARTED] Initializing SiriOrbCanvas 2D context');
+
+    const ctx = canvas.getContext('2d', { alpha: true });
     const width = canvas.width = 240;
     const height = canvas.height = 240;
     const cx = width / 2;
@@ -56,52 +95,61 @@ function SiriOrbCanvas({ wakeState, mouthVal }) {
     let animId;
     let step = 0;
     let currentVol = 0;
+    let hasLoggedStart = false;
+
+    console.log('[ANIMATION_INIT_COMPLETE] Context ready, starting render loop');
 
     const render = () => {
+      if (!hasLoggedStart) {
+        console.log('[ANIMATION_STARTED] Render frame loop actively running');
+        hasLoggedStart = true;
+      }
+
       step += 0.04;
       ctx.clearRect(0, 0, width, height);
 
-      // Target volume smoothing
-      const targetVol = typeof mouthVal === 'number' ? mouthVal : 0;
+      // Target volume smoothing from real microphone or TTS audio
+      const targetVol = typeof mouthRef.current === 'number' ? mouthRef.current : 0;
       currentVol += (targetVol - currentVol) * 0.25;
 
-      const isListening = wakeState === 'LISTENING' || wakeState === 'CAPTURING';
-      const isSpeaking  = wakeState === 'SPEAKING';
-      const isThinking  = wakeState === 'PROCESSING' || wakeState === 'HANDOFF';
+      const curr = stateRef.current;
+      const isListening = curr === 'LISTENING' || curr === 'CAPTURING' || curr === 'LIVE';
+      const isSpeaking  = curr === 'SPEAKING';
+      const isThinking  = curr === 'PROCESSING' || curr === 'HANDOFF' || curr === 'EXECUTING';
 
       // Base radius calculation
-      const dynamicVol = isSpeaking ? currentVol : (isListening ? 0.35 : (isThinking ? 0.25 : 0.15));
-      const baseRadius = 52 + dynamicVol * 30;
+      const dynamicVol = isSpeaking ? currentVol : (isListening ? Math.max(0.15, currentVol * 1.5) : (isThinking ? 0.25 : 0.12));
+      const baseRadius = 52 + dynamicVol * 28;
 
       // 1. Ambient Outer Glow Aura
-      const outerGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.4, cx, cy, baseRadius * 1.8);
+      const outerGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, baseRadius * 1.85);
       if (isListening) {
-        outerGrad.addColorStop(0, 'rgba(16, 255, 170, 0.35)');
-        outerGrad.addColorStop(0.5, 'rgba(0, 229, 255, 0.18)');
+        outerGrad.addColorStop(0, 'rgba(16, 255, 170, 0.45)');
+        outerGrad.addColorStop(0.5, 'rgba(0, 229, 255, 0.25)');
         outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       } else if (isThinking) {
-        outerGrad.addColorStop(0, 'rgba(139, 92, 246, 0.4)');
-        outerGrad.addColorStop(0.6, 'rgba(236, 72, 153, 0.15)');
+        outerGrad.addColorStop(0, 'rgba(139, 92, 246, 0.50)');
+        outerGrad.addColorStop(0.6, 'rgba(236, 72, 153, 0.22)');
         outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       } else if (isSpeaking) {
-        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.45)');
-        outerGrad.addColorStop(0.5, 'rgba(16, 255, 170, 0.22)');
+        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.55)');
+        outerGrad.addColorStop(0.5, 'rgba(16, 255, 170, 0.30)');
         outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       } else {
-        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.3)');
-        outerGrad.addColorStop(0.6, 'rgba(251, 191, 36, 0.15)');
+        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.40)');
+        outerGrad.addColorStop(0.6, 'rgba(251, 191, 36, 0.20)');
         outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       }
       ctx.fillStyle = outerGrad;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 1.8, 0, Math.PI * 2);
+      ctx.arc(cx, cy, baseRadius * 1.85, 0, Math.PI * 2);
       ctx.fill();
 
       // 2. Multi-layered Fluid Wave Layers (Siri Style Undulation)
       const layers = [
-        { color: 'rgba(0, 229, 255, 0.75)', freq: 3, speed: 1.2, offset: 0, radMod: 1.0 },
-        { color: 'rgba(139, 92, 246, 0.70)', freq: 4, speed: -0.9, offset: Math.PI / 3, radMod: 0.92 },
-        { color: 'rgba(16, 255, 170, 0.65)', freq: 5, speed: 1.5, offset: Math.PI / 2, radMod: 0.85 },
+        { color: 'rgba(0, 229, 255, 0.85)', glow: 'rgba(0, 229, 255, 0.90)', freq: 3, speed: 1.2, offset: 0, radMod: 1.0 },
+        { color: 'rgba(139, 92, 246, 0.80)', glow: 'rgba(139, 92, 246, 0.85)', freq: 4, speed: -0.9, offset: Math.PI / 3, radMod: 0.92 },
+        { color: 'rgba(16, 255, 170, 0.75)', glow: 'rgba(16, 255, 170, 0.85)', freq: 5, speed: 1.5, offset: Math.PI / 2, radMod: 0.85 },
       ];
 
       layers.forEach((layer) => {
@@ -111,7 +159,7 @@ function SiriOrbCanvas({ wakeState, mouthVal }) {
         for (let i = 0; i <= pts; i++) {
           const theta = (i / pts) * Math.PI * 2;
           const wobble = Math.sin(theta * layer.freq + step * layer.speed + layer.offset);
-          const amp = (isSpeaking || isListening) ? (8 + dynamicVol * 16) : (isThinking ? 6 : 4);
+          const amp = (isSpeaking || isListening) ? (8 + dynamicVol * 18) : (isThinking ? 6 : 4);
           const r = (baseRadius * layer.radMod) + wobble * amp;
           const x = cx + Math.cos(theta) * r;
           const y = cy + Math.sin(theta) * r;
@@ -120,8 +168,9 @@ function SiriOrbCanvas({ wakeState, mouthVal }) {
         }
         ctx.closePath();
         ctx.fillStyle = layer.color;
-        ctx.globalCompositeOperation = 'screen';
-        ctx.filter = 'blur(6px)';
+        ctx.shadowColor = layer.glow;
+        ctx.shadowBlur = 14;
+        ctx.globalCompositeOperation = 'source-over';
         ctx.fill();
         ctx.restore();
       });
@@ -162,7 +211,7 @@ function SiriOrbCanvas({ wakeState, mouthVal }) {
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [wakeState, mouthVal]);
+  }, []);
 
   return (
     <canvas
@@ -178,26 +227,35 @@ function SiriOrbCanvas({ wakeState, mouthVal }) {
   );
 }
 
-// ── Siri Soundwave Equalizer Bars ──────────────────────────────────
-function SiriWaveBars({ active, isSpeaking, color }) {
-  const bars = [0.4, 0.8, 0.6, 1.0, 0.7, 0.85, 0.5];
+// ── Siri Soundwave Equalizer Bars (Audio Reactive) ─────────────────
+function SiriWaveBars({ active, isSpeaking, mouthVal = 0, color }) {
+  const bars = [0.35, 0.75, 0.5, 0.95, 0.6, 0.85, 0.4];
+  const dynamicFactor = Math.max(0.2, Math.min(1.0, mouthVal * 2.5));
+
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 3.5, height: 18 }}>
-      {bars.map((h, i) => (
-        <div
-          key={i}
-          style={{
-            width: 3,
-            borderRadius: 99,
-            background: color,
-            boxShadow: `0 0 8px ${color}`,
-            height: active ? `${Math.max(25, h * 100)}%` : '25%',
-            animation: active ? `siriBarBounce ${0.35 + (i % 3) * 0.12}s ease-in-out infinite alternate` : 'none',
-            animationDelay: `${i * 0.08}s`,
-            transition: 'height 0.2s ease',
-          }}
-        />
-      ))}
+      {bars.map((h, i) => {
+        const heightPct = active ? Math.max(25, Math.min(100, h * dynamicFactor * 100)) : 25;
+        return (
+          <div
+            key={i}
+            style={{
+              width: 3,
+              borderRadius: 99,
+              background: color,
+              boxShadow: `0 0 8px ${color}`,
+              height: `${heightPct}%`,
+              animationName: (!mouthVal && active) ? 'siriBarBounce' : 'none',
+              animationDuration: `${0.35 + (i % 3) * 0.12}s`,
+              animationTimingFunction: 'ease-in-out',
+              animationIterationCount: 'infinite',
+              animationDirection: 'alternate',
+              animationDelay: `${i * 0.08}s`,
+              transition: 'height 0.08s ease',
+            }}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -208,9 +266,21 @@ export default function WakeOverlay() {
   const [transcript, setTranscript] = useState('');
   const [visible, setVisible]       = useState(false);
   const [mouthVal, setMouthVal]     = useState(0);
+  const [isLiveMode, setIsLiveMode] = useState(false);
 
   const collapseTimer = useRef(null);
   const silenceTimer  = useRef(null);
+  const isLiveModeRef = useRef(false);
+  const wakeStateRef  = useRef('STANDBY');
+
+  // Synchronize state references for callbacks
+  useEffect(() => {
+    isLiveModeRef.current = isLiveMode;
+  }, [isLiveMode]);
+
+  useEffect(() => {
+    wakeStateRef.current = wakeState;
+  }, [wakeState]);
 
   // ── AEC Bridge — tell IPC when TTS is speaking ──────────────────
   useEffect(() => {
@@ -244,6 +314,8 @@ export default function WakeOverlay() {
     clearTimeout(silenceTimer.current);
 
     setWakeState('COLLAPSING');
+    setIsLiveMode(false);
+    isLiveModeRef.current = false;
     voiceController.setLiveMode(false);
     window.__novaMouth = 0;
     setMouthVal(0);
@@ -269,11 +341,59 @@ export default function WakeOverlay() {
     if (!text || !text.trim()) return;
     clearTimeout(silenceTimer.current);
 
-    const lower = text.toLowerCase().trim();
-    setTranscript(text);
+    // 1. RULE #2 & #3: Wake phrase is a control signal ONLY, NEVER a task or LLM request
+    if (isPureWakePhrase(text)) {
+      console.log('[WakeOverlay] Pure wake phrase ignored as task:', text);
+      setTranscript('');
+      setWakeState(isLiveModeRef.current ? 'LIVE' : 'LISTENING');
+      return;
+    }
+
+    // 2. Clean compound wake phrases: "Hey Nova YouTube kholo" -> "YouTube kholo"
+    const cleanedCommand = stripWakePhrase(text);
+    if (!cleanedCommand || cleanedCommand.length < 2 || isPureWakePhrase(cleanedCommand)) {
+      console.log('[WakeOverlay] Empty or wake-only command after stripping:', text);
+      setTranscript('');
+      setWakeState(isLiveModeRef.current ? 'LIVE' : 'LISTENING');
+      return;
+    }
+
+    const lower = cleanedCommand.toLowerCase().trim();
+    setTranscript(cleanedCommand);
     setWakeState('PROCESSING');
 
-    // Intent: Open Main Window
+    // 3. Live Mode Voice Triggers (Requirements #30, #31, #32)
+    const liveModeStartIntents = [
+      'live mode', 'start live mode', 'live mode on', 'live mode chalu karo',
+      'live mode start karo', 'continuous mode', 'continuous conversation'
+    ];
+    if (liveModeStartIntents.some((i) => lower.includes(i))) {
+      console.log('[WakeOverlay] Live Mode enabled via voice intent');
+      setIsLiveMode(true);
+      isLiveModeRef.current = true;
+      setWakeState('LIVE');
+      setTranscript('Live Mode Active');
+      setTimeout(() => {
+        setTranscript('');
+        setWakeState('LISTENING');
+        startLiveListening();
+      }, 900);
+      return;
+    }
+
+    const liveModeStopIntents = [
+      'live mode band karo', 'live mode off', 'stop live mode', 'exit live mode',
+      'bas nova', 'nova stop'
+    ];
+    if (liveModeStopIntents.some((i) => lower.includes(i))) {
+      console.log('[WakeOverlay] Live Mode ended via voice intent');
+      setIsLiveMode(false);
+      isLiveModeRef.current = false;
+      initiateCollapse();
+      return;
+    }
+
+    // 4. Intent: Open Main Window
     const openIntents = ['open nova', 'nova kholo', 'show nova', 'nova software kholo', 'open chat', 'show chat', 'nova open karo'];
     if (openIntents.some((i) => lower.includes(i))) {
       window.novaDesktop?.openMainWindow?.();
@@ -282,17 +402,17 @@ export default function WakeOverlay() {
       return;
     }
 
-    // Intent: Dismiss / Cancel
+    // 5. Intent: Dismiss / Cancel
     const stopIntents = ['stop', 'cancel', 'never mind', 'kuch nahi', 'band karo', 'dismiss'];
     if (stopIntents.some((i) => lower.includes(i))) {
       initiateCollapse();
       return;
     }
 
-    // Route command to Nova Brain
+    // 6. Route command to Nova Master Brain
     try {
       window.novaDesktop?.notifyWakeSpeakingStart?.();
-      const payload = buildHandoffPayload(text);
+      const payload = buildHandoffPayload(cleanedCommand);
       let speakingStarted = false;
 
       desktopTtsQueue.startSession({
@@ -311,13 +431,24 @@ export default function WakeOverlay() {
           setMouthVal(0);
           window.novaDesktop?.notifyWakeSpeakingDone?.();
           setWakeState('COMPLETING');
-          collapseTimer.current = setTimeout(() => initiateCollapse(), 2200);
+
+          // Continuous Live Mode Turn-Taking
+          if (isLiveModeRef.current) {
+            setTimeout(() => {
+              setTranscript('');
+              setWakeState('LIVE');
+              startLiveListening();
+            }, 500);
+          } else {
+            // Normal Wake Mode: collapse back to standby
+            collapseTimer.current = setTimeout(() => initiateCollapse(), 1800);
+          }
         },
       });
 
       voiceController.notifySpeakingStart();
 
-      await askBrainStream(text, {
+      await askBrainStream(cleanedCommand, {
         onSentence: (sentence) => {
           if (!speakingStarted) {
             speakingStarted = true;
@@ -357,12 +488,14 @@ export default function WakeOverlay() {
         return;
       }
 
-      // Auto-dismiss if silence persists for 8 seconds
+      // Auto-dismiss if silence persists for 8 seconds (only in non-live mode)
       clearTimeout(silenceTimer.current);
-      silenceTimer.current = setTimeout(() => {
-        console.log('[WakeOverlay] Silence timeout — returning to standby');
-        initiateCollapse();
-      }, 8000);
+      if (!isLiveModeRef.current) {
+        silenceTimer.current = setTimeout(() => {
+          console.log('[WakeOverlay] Silence timeout — returning to standby');
+          initiateCollapse();
+        }, 8000);
+      }
 
       voiceController.setLiveMode(true, {
         onCommand: (text) => {
@@ -374,12 +507,21 @@ export default function WakeOverlay() {
         onInterim: (partial) => {
           if (partial?.trim()) {
             clearTimeout(silenceTimer.current);
-            setTranscript(partial);
-            setWakeState('CAPTURING');
+            if (!isPureWakePhrase(partial)) {
+              setTranscript(stripWakePhrase(partial) || partial);
+              setWakeState('CAPTURING');
+            }
+          }
+        },
+        onAmplitude: (amp) => {
+          // Dynamic microphone audio reactivity
+          if (wakeStateRef.current !== 'SPEAKING') {
+            const scaled = Math.min(1.0, amp * 3.8);
+            setMouthVal(scaled);
           }
         },
         onStatusChange: (s) => {
-          if (s === 'listening') setWakeState('LISTENING');
+          if (s === 'listening') setWakeState(isLiveModeRef.current ? 'LIVE' : 'LISTENING');
           if (s === 'thinking')  setWakeState('PROCESSING');
           if (s === 'speaking')  setWakeState('SPEAKING');
         },
@@ -396,6 +538,22 @@ export default function WakeOverlay() {
       });
     });
   }, [handleVoiceCommand, initiateCollapse]);
+
+  // ── Toggle Live Mode Button Handler ─────────────────────────────
+  const handleToggleLiveMode = useCallback((e) => {
+    e?.stopPropagation?.();
+    setIsLiveMode((prev) => {
+      const next = !prev;
+      isLiveModeRef.current = next;
+      console.log(`[WakeOverlay] Live mode clicked: ${next ? 'ON' : 'OFF'}`);
+      if (next) {
+        setWakeState('LIVE');
+      } else {
+        setWakeState('LISTENING');
+      }
+      return next;
+    });
+  }, []);
 
   // ── IPC Handlers ───────────────────────────────────────────────
   const handleStateUpdate = useCallback(({ state, sessionId, wakePhrase, rawText, command, confidence, timestamp }) => {
@@ -418,18 +576,21 @@ export default function WakeOverlay() {
         rawText: rawText || wakePhrase,
       });
 
-      const trimmedCmd = command ? command.trim() : '';
-      if (trimmedCmd) {
-        // Compound phrase like "Hey Nova what's the weather"
-        setTranscript(trimmedCmd);
-        setTimeout(() => handleVoiceCommand(trimmedCmd), 400);
+      const rawCmd = command ? command.trim() : '';
+      const cleanCmd = stripWakePhrase(rawCmd);
+
+      if (cleanCmd && cleanCmd.length >= 2 && !isPureWakePhrase(cleanCmd)) {
+        // Compound phrase like "Hey Nova YouTube kholo"
+        setTranscript(cleanCmd);
+        setTimeout(() => handleVoiceCommand(cleanCmd), 350);
       } else {
-        // Just "Hey Nova" → transition to active listening
+        // Pure wake phrase ("Hey Nova", "Nova", "Okay Nova")
+        // ZERO VOICE RESPONSE. Immediate visual transition to LISTENING!
         setTranscript('');
         setTimeout(() => {
-          setWakeState('LISTENING');
+          setWakeState(isLiveModeRef.current ? 'LIVE' : 'LISTENING');
           startLiveListening();
-        }, 350);
+        }, 250);
       }
     } else if (state === 'LISTENING') {
       startLiveListening();
@@ -446,7 +607,10 @@ export default function WakeOverlay() {
   }, [handleVoiceCommand, startLiveListening]);
 
   const handleTranscriptUpdate = useCallback(({ text, interim }) => {
-    if (text || interim) setTranscript(interim || text || '');
+    const val = interim || text || '';
+    if (!isPureWakePhrase(val)) {
+      setTranscript(stripWakePhrase(val) || val);
+    }
   }, []);
 
   useEffect(() => {
@@ -483,9 +647,10 @@ export default function WakeOverlay() {
   }, [handleStateUpdate, handleTranscriptUpdate]);
 
   const theme = STATE_THEMES[wakeState] || STATE_THEMES.WAKING;
-  const isListening = wakeState === 'LISTENING' || wakeState === 'CAPTURING';
+  const isListening = wakeState === 'LISTENING' || wakeState === 'CAPTURING' || wakeState === 'LIVE';
   const isSpeaking  = wakeState === 'SPEAKING';
   const isThinking  = wakeState === 'PROCESSING' || wakeState === 'HANDOFF' || wakeState === 'EXECUTING';
+  const isShown     = visible || (wakeState !== 'STANDBY' && wakeState !== 'COLLAPSING' && wakeState !== 'RETURNING_TO_STANDBY');
 
   return (
     <>
@@ -511,9 +676,9 @@ export default function WakeOverlay() {
           50% { transform: scale(1.06); }
         }
 
-        @keyframes siriAuraBreathe {
-          0%, 100% { opacity: 0.6; transform: scale(0.95); }
-          50% { opacity: 0.95; transform: scale(1.05); }
+        @keyframes livePulseDot {
+          0%, 100% { transform: scale(1); opacity: 1; }
+          50% { transform: scale(1.4); opacity: 0.6; }
         }
       `}</style>
 
@@ -531,12 +696,12 @@ export default function WakeOverlay() {
           paddingBottom: 24,
           background: 'transparent',
           pointerEvents: 'none',
-          opacity: visible ? 1 : 0,
-          transform: visible ? 'translateY(0) scale(1)' : 'translateY(24px) scale(0.92)',
+          opacity: isShown ? 1 : 0,
+          transform: isShown ? 'translateY(0) scale(1)' : 'translateY(24px) scale(0.92)',
           transition: 'opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
         }}
       >
-        {/* Glowing Siri / Assistant Sound Orb */}
+        {/* Real-time Procedural Siri / Assistant Fluid Energy Orb */}
         <div
           style={{
             position: 'relative',
@@ -545,43 +710,46 @@ export default function WakeOverlay() {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            marginBottom: -20,
+            marginBottom: -22,
             animation: (isListening || isSpeaking) ? 'siriOrbPulse 2.2s ease-in-out infinite' : 'none',
           }}
         >
           <SiriOrbCanvas wakeState={wakeState} mouthVal={mouthVal} />
         </div>
 
-        {/* Dynamic Glassmorphism Assistant Pill */}
+        {/* Compact Dynamic Glass Voice Capsule Container */}
         <div
+          onMouseEnter={() => window.novaDesktop?.setIgnoreMouseEvents?.(false)}
+          onMouseLeave={() => window.novaDesktop?.setIgnoreMouseEvents?.(true, { forward: true })}
           style={{
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            maxWidth: 420,
-            width: '90%',
+            maxWidth: 440,
+            width: '92%',
             gap: 8,
-            pointerEvents: 'none',
+            pointerEvents: 'auto',
           }}
         >
-          {/* Main Status Pill */}
+          {/* Main Glass Voice Capsule */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 12,
-              padding: '10px 22px',
+              padding: '10px 18px',
               borderRadius: 999,
-              background: 'rgba(6, 14, 32, 0.86)',
+              background: 'rgba(6, 14, 32, 0.88)',
               backdropFilter: 'blur(30px) saturate(180%)',
               border: `1.5px solid ${theme.primary}55`,
               boxShadow: `0 8px 32px rgba(0, 0, 0, 0.65), 0 0 24px ${theme.glow}`,
               transition: 'border-color 0.4s ease, box-shadow 0.4s ease',
+              cursor: 'default',
             }}
           >
-            {/* Equalizer Wave / Status Dot */}
+            {/* Equalizer Wave / Status Indicator */}
             {(isListening || isSpeaking) ? (
-              <SiriWaveBars active={true} isSpeaking={isSpeaking} color={theme.primary} />
+              <SiriWaveBars active={true} isSpeaking={isSpeaking} mouthVal={mouthVal} color={theme.primary} />
             ) : (
               <div
                 style={{
@@ -594,7 +762,7 @@ export default function WakeOverlay() {
               />
             )}
 
-            {/* Assistant Label */}
+            {/* Status Label */}
             <span
               style={{
                 fontFamily: "'Orbitron', sans-serif",
@@ -604,22 +772,83 @@ export default function WakeOverlay() {
                 color: theme.primary,
                 textTransform: 'uppercase',
                 textShadow: `0 0 10px ${theme.primary}88`,
+                userSelect: 'none',
               }}
             >
               {theme.label}
             </span>
+
+            {/* Interactive Live Mode Control Button */}
+            <button
+              id="nova-live-mode-toggle"
+              type="button"
+              onClick={handleToggleLiveMode}
+              title={isLiveMode ? 'Disable continuous conversation mode' : 'Enable continuous conversation mode (speak freely without wake words)'}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '4px 10px',
+                borderRadius: 999,
+                background: isLiveMode ? 'rgba(16, 255, 170, 0.22)' : 'rgba(255, 255, 255, 0.08)',
+                border: isLiveMode ? '1px solid #10ffaa' : '1px solid rgba(255, 255, 255, 0.15)',
+                boxShadow: isLiveMode ? '0 0 12px rgba(16, 255, 170, 0.5)' : 'none',
+                color: isLiveMode ? '#10ffaa' : 'rgba(255, 255, 255, 0.75)',
+                fontFamily: "'Space Grotesk', sans-serif",
+                fontSize: '0.64rem',
+                fontWeight: 700,
+                letterSpacing: '0.08em',
+                cursor: 'pointer',
+                transition: 'all 0.2s ease',
+              }}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: isLiveMode ? '#10ffaa' : '#888888',
+                  boxShadow: isLiveMode ? '0 0 6px #10ffaa' : 'none',
+                  animation: isLiveMode ? 'livePulseDot 1.4s ease-in-out infinite' : 'none',
+                }}
+              />
+              {isLiveMode ? 'LIVE: ON' : 'LIVE MODE'}
+            </button>
+
+            {/* Quick Dismiss Button */}
+            <button
+              type="button"
+              onClick={initiateCollapse}
+              title="Close wake overlay"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'rgba(255, 255, 255, 0.45)',
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+                padding: '0 4px',
+                lineHeight: 1,
+                display: 'flex',
+                alignItems: 'center',
+                transition: 'color 0.2s ease',
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ff3366'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = 'rgba(255, 255, 255, 0.45)'; }}
+            >
+              ✕
+            </button>
           </div>
 
           {/* Real-Time Live Transcript Preview */}
           {transcript && (
             <div
               style={{
-                padding: '10px 20px',
-                borderRadius: 18,
-                background: 'rgba(8, 16, 36, 0.82)',
+                padding: '8px 18px',
+                borderRadius: 16,
+                background: 'rgba(8, 16, 36, 0.86)',
                 backdropFilter: 'blur(24px)',
-                border: '1px solid rgba(0, 229, 255, 0.2)',
-                boxShadow: '0 6px 20px rgba(0, 0, 0, 0.5)',
+                border: '1px solid rgba(0, 229, 255, 0.25)',
+                boxShadow: '0 6px 20px rgba(0, 0, 0, 0.55)',
                 maxWidth: '100%',
                 animation: 'fadeIn 0.25s ease',
               }}
@@ -627,12 +856,12 @@ export default function WakeOverlay() {
               <p
                 style={{
                   fontFamily: "'Space Grotesk', sans-serif",
-                  fontSize: '0.88rem',
+                  fontSize: '0.86rem',
                   fontWeight: 600,
                   color: '#ffffff',
                   margin: 0,
                   textAlign: 'center',
-                  lineHeight: 1.4,
+                  lineHeight: 1.35,
                   textShadow: '0 2px 8px rgba(0, 0, 0, 0.8)',
                 }}
               >

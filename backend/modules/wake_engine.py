@@ -27,7 +27,7 @@ import time
 import logging
 import asyncio
 from datetime import datetime
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Request, Response
 
 logger = logging.getLogger("nova.wake")
@@ -175,8 +175,16 @@ class NovaLocalWakeEngine:
 
                 logger.info(f"[WAKE] ★★★ LOCAL WAKE DETECTED ★★★ phrase='{matched_phrase}' session={session_id}")
 
-                # Reset state so acoustic memory is fresh for the next session
-                self.reset_recognizer()
+                # Extract command if spoken in the same breath (e.g. "Hey Nova YouTube kholo")
+                cmd = re.sub(
+                    r'^(?:.*?\b)?(?:hey|hay|hi|hello|wake\s+up|yo|okay|ok|okie)?\s*(?:nova|noah|noba|nowa|novah|lova)[,.\s]*',
+                    '',
+                    text,
+                    flags=re.I
+                ).strip()
+                cmd = re.sub(r'^[.,;:!?\-_]+', '', cmd).strip()
+                if cmd.lower() in ["nova", "noah", "noba", "nowa", "novah", "hey nova", "okay nova", "hi nova", "hello nova", ""]:
+                    cmd = ""
 
                 return {
                     "event": "WAKE_DETECTED",
@@ -184,6 +192,7 @@ class NovaLocalWakeEngine:
                     "confidence": 0.98,
                     "sessionId": session_id,
                     "rawText": text,
+                    "command": cmd,
                     "timestamp": now_ms,
                     "engine": "VOSK_LOCAL_OFFLINE"
                 }
@@ -250,6 +259,48 @@ async def process_audio_chunk(request: Request):
     return {"detected": bool(result), "data": result}
 
 
+_active_ws_clients: List[WebSocket] = []
+
+@wake_router.post("/trigger")
+async def trigger_wake_event(phrase: str = "Hey Nova", command: str = ""):
+    """Manually triggers and broadcasts a wake event to all connected WebSocket clients."""
+    payload = {
+        "event": "WAKE_DETECTED",
+        "wakePhrase": phrase,
+        "command": command,
+        "rawText": phrase + (" " + command if command else ""),
+        "confidence": 1.0,
+        "sessionId": f"WAKE_TEST_{int(time.time() * 1000)}",
+        "timestamp": time.time(),
+        "engine": "LOCAL_VOSK_STREAM"
+    }
+    sent = 0
+    for ws in list(_active_ws_clients):
+        try:
+            await ws.send_text(json.dumps(payload))
+            sent += 1
+        except Exception as err:
+            logger.warning(f"[WAKE] Failed to push trigger to WS client: {err}")
+    return {"success": True, "clients_notified": sent, "payload": payload}
+
+
+@wake_router.post("/show_overlay")
+async def show_overlay_event():
+    """Broadcasts a manual visual overlay request to all connected Electron wake background clients."""
+    payload = {
+        "event": "SHOW_MANUAL_OVERLAY",
+        "timestamp": time.time()
+    }
+    sent = 0
+    for ws in list(_active_ws_clients):
+        try:
+            await ws.send_text(json.dumps(payload))
+            sent += 1
+        except Exception as err:
+            logger.warning(f"[WAKE] Failed to push SHOW_MANUAL_OVERLAY to WS client: {err}")
+    return {"success": True, "clients_notified": sent, "payload": payload}
+
+
 @wake_router.websocket("/stream")
 async def handle_wake_websocket(websocket: WebSocket):
     """
@@ -257,7 +308,8 @@ async def handle_wake_websocket(websocket: WebSocket):
     Streams 16kHz Int16 PCM audio frames directly from Electron wake background.
     """
     await websocket.accept()
-    logger.info(f"[WAKE WS] Client connected: {websocket.client}")
+    _active_ws_clients.append(websocket)
+    logger.info(f"[WAKE WS] Client connected: {websocket.client} (total: {len(_active_ws_clients)})")
 
     session_rec = _wake_engine.create_session_recognizer()
 
@@ -304,3 +356,7 @@ async def handle_wake_websocket(websocket: WebSocket):
         logger.info(f"[WAKE WS] Client disconnected: {websocket.client}")
     except Exception as e:
         logger.warning(f"[WAKE WS] Error: {e}")
+    finally:
+        if websocket in _active_ws_clients:
+            _active_ws_clients.remove(websocket)
+            logger.info(f"[WAKE WS] Client removed (remaining: {len(_active_ws_clients)})")

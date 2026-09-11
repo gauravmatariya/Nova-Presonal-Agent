@@ -156,6 +156,13 @@ contextBridge.exposeInMainWorld('novaDesktop', {
     ipcRenderer.on('overlay:setTranscript', handler);
     return () => ipcRenderer.removeListener('overlay:setTranscript', handler);
   },
+
+  /** Listen for live audio volume level updates. */
+  onOverlayVolumeUpdate: (callback) => {
+    const handler = (e, data) => callback(data);
+    ipcRenderer.on('overlay:setVolume', handler);
+    return () => ipcRenderer.removeListener('overlay:setVolume', handler);
+  },
 });
 
 

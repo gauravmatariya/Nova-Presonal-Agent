@@ -24,8 +24,8 @@ const path = require('path');
 const { isDev } = require('../config/index.cjs');
 const { getOverlayPosition } = require('../services/display_utils.cjs');
 
-const OVERLAY_WIDTH  = 480;
-const OVERLAY_HEIGHT = 420;
+const OVERLAY_WIDTH  = 540;
+const OVERLAY_HEIGHT = 460;
 
 let _overlayWindow     = null;
 let _crashCallback     = null;
@@ -46,6 +46,9 @@ function createWakeOverlayWindow(callbacks = {}) {
     return _overlayWindow;
   }
 
+  const timestamp = Date.now();
+  console.log(`[OVERLAY_CREATE_STARTED] timestamp=${timestamp}`);
+
   _crashCallback  = callbacks.onCrash;
   _closedCallback = callbacks.onClosed;
 
@@ -53,21 +56,21 @@ function createWakeOverlayWindow(callbacks = {}) {
   const pos = getOverlayPosition(OVERLAY_WIDTH, OVERLAY_HEIGHT);
 
   const win = new BrowserWindow({
-    width:       OVERLAY_WIDTH,
-    height:      OVERLAY_HEIGHT,
-    x:           pos.x,
-    y:           pos.y,
-    show:        false,            // Starts hidden — shown by IPC
-    frame:       false,
-    transparent: true,
-    hasShadow:   false,
-    resizable:   false,
-    movable:     false,
-    minimizable: false,
-    maximizable: false,
-    skipTaskbar: true,             // No taskbar button
-    alwaysOnTop: true,
-    focusable:   false,            // Non-modal — doesn't steal focus
+    width:                OVERLAY_WIDTH,
+    height:               OVERLAY_HEIGHT,
+    x:                    pos.x,
+    y:                    pos.y,
+    show:                 false,            // Starts hidden — shown by IPC
+    frame:                false,
+    transparent:          true,
+    backgroundColor:      '#00000000',      // Explicit transparent hex required for Windows DWM DirectComposition
+    hasShadow:            false,
+    resizable:            false,
+    movable:              false,
+    minimizable:          false,
+    maximizable:          false,
+    skipTaskbar:          true,             // No taskbar button
+    alwaysOnTop:          true,
     webPreferences: {
       preload:              path.join(__dirname, '..', 'preload', 'index.cjs'),
       contextIsolation:     true,
@@ -77,8 +80,7 @@ function createWakeOverlayWindow(callbacks = {}) {
     },
   });
 
-  // Click-through: the overlay should not block the user's mouse interactions
-  win.setIgnoreMouseEvents(true, { forward: true });
+  console.log(`[OVERLAY_CREATED] id=${win.id} bounds=`, win.getBounds());
 
   // Crash isolation
   win.webContents.on('render-process-gone', (event, details) => {
@@ -95,30 +97,28 @@ function createWakeOverlayWindow(callbacks = {}) {
     console.log(`[Wake Overlay] ${msg}`);
   });
 
+  win.webContents.on('did-finish-load', () => {
+    console.log('[OVERLAY_DOM_READY] Wake overlay webContents loaded successfully');
+  });
+
   win.on('closed', () => {
     _overlayWindow  = null;
     _overlayVisible = false;
     _closedCallback?.();
   });
 
-  // Load the main Nova app in wake-overlay mode with retry for Vite startup
+  // Load the dedicated, self-contained Nova wake overlay HTML
   const loadOverlay = () => {
     if (win.isDestroyed()) return;
-    if (isDev) {
-      win.loadURL('http://localhost:5173/?mode=wake-overlay').catch(() => {
-        setTimeout(() => { if (!win.isDestroyed()) loadOverlay(); }, 500);
-      });
-    } else {
-      win.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'), {
-        query: { mode: 'wake-overlay' },
-      }).catch((err) => {
-        console.error('[Nova Wake Overlay] Failed to load overlay page:', err.message);
-      });
-    }
+    const overlayHtml = path.join(__dirname, '..', '..', 'public', 'wake_overlay.html');
+    console.log('[OVERLAY_LOAD_STARTED] Loading dedicated wake overlay HTML from:', overlayHtml);
+    win.loadFile(overlayHtml).catch((err) => {
+      console.error('[Nova Wake Overlay] Failed to load overlay page:', err.message);
+    });
   };
 
   win.webContents.on('did-fail-load', (event, errorCode) => {
-    if (isDev && !win.isDestroyed()) {
+    if (!win.isDestroyed()) {
       setTimeout(() => { if (!win.isDestroyed()) loadOverlay(); }, 500);
     }
   });
@@ -133,7 +133,11 @@ function createWakeOverlayWindow(callbacks = {}) {
  * Shows the wake overlay, repositioned to the current active monitor.
  */
 function showWakeOverlay() {
-  if (!_overlayWindow || _overlayWindow.isDestroyed()) return false;
+  if (!_overlayWindow || _overlayWindow.isDestroyed()) {
+    console.warn('[Nova Wake Overlay] showWakeOverlay called but window does not exist — recreating');
+    createWakeOverlayWindow();
+    if (!_overlayWindow || _overlayWindow.isDestroyed()) return false;
+  }
 
   if (_hideTimeout) {
     clearTimeout(_hideTimeout);
@@ -149,16 +153,47 @@ function showWakeOverlay() {
       width:  OVERLAY_WIDTH,
       height: OVERLAY_HEIGHT,
     });
-  } catch (_) {}
+    console.log(`[OVERLAY_BOUNDS_SET] x=${pos.x} y=${pos.y} w=${OVERLAY_WIDTH} h=${OVERLAY_HEIGHT}`);
+  } catch (err) {
+    console.warn('[Nova Wake Overlay] setBounds error:', err.message);
+  }
 
   try {
-    _overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    // Elevate on Windows using 'status' level and keep topmost
+    _overlayWindow.setAlwaysOnTop(true, 'status');
     _overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  } catch (_) {}
+    _overlayWindow.setOpacity(1);
+  } catch (err) {
+    console.warn('[Nova Wake Overlay] setAlwaysOnTop error:', err.message);
+  }
 
-  _overlayWindow.showInactive();
+  // Use show() to force Windows DWM to paint the transparent layered DirectComposition surface
+  _overlayWindow.show();
   _overlayWindow.moveTop();
   _overlayVisible = true;
+
+  console.log(`[OVERLAY_SHOWN] timestamp=${Date.now()} isVisible=${_overlayWindow.isVisible()} bounds=`, _overlayWindow.getBounds());
+
+  // Capture screenshot after 400ms to verify rendered pixels
+  setTimeout(() => {
+    if (_overlayWindow && !_overlayWindow.isDestroyed() && _overlayWindow.isVisible()) {
+      _overlayWindow.webContents.capturePage().then((img) => {
+        try {
+          const fs = require('fs');
+          const png = img.toPNG();
+          const p = path.join(__dirname, '..', '..', '..', 'scratch', 'overlay_capture.png');
+          fs.writeFileSync(p, png);
+          const artifactPath = 'C:\\Users\\gaura\\.gemini\\antigravity-ide\\brain\\b022edd1-47ec-4cf2-b6c7-e335f7d4cf1d\\overlay_capture.png';
+          fs.writeFileSync(artifactPath, png);
+          console.log(`[OVERLAY_SCREENSHOT_CAPTURED] size=${img.getSize().width}x${img.getSize().height} bytes=${png.length}`);
+        } catch (e) {
+          console.warn('[Nova Wake Overlay] Screenshot write error:', e.message);
+        }
+      }).catch((e) => {
+        console.warn('[Nova Wake Overlay] capturePage error:', e.message);
+      });
+    }
+  }, 400);
 
   // Notify the renderer that the overlay is now visible
   try {
@@ -166,6 +201,26 @@ function showWakeOverlay() {
   } catch (_) {}
 
   return true;
+}
+
+/**
+ * Developer-only manual visual test (SHOW_NOVA_WAKE_OVERLAY).
+ * Forces the overlay to appear on screen and stay visible with test state.
+ */
+function showManualTestOverlay() {
+  console.log('[MANUAL_VISUAL_TEST] Executing SHOW_NOVA_WAKE_OVERLAY');
+  const ok = showWakeOverlay();
+  if (ok && _overlayWindow && !_overlayWindow.isDestroyed()) {
+    setTimeout(() => {
+      sendToOverlay('overlay:setState', {
+        state: 'LISTENING',
+        manualTest: true,
+        wakePhrase: 'Manual Test',
+        rawText: 'Nova Assistant Online (Test Mode)',
+      });
+    }, 100);
+  }
+  return ok;
 }
 
 /**
@@ -246,6 +301,7 @@ module.exports = {
   createWakeOverlayWindow,
   destroyWakeOverlayWindow,
   showWakeOverlay,
+  showManualTestOverlay,
   hideWakeOverlay,
   sendToOverlay,
   getWakeOverlayWindow,
