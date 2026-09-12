@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nova Wake Overlay</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    html, body {
+      background: transparent !important;
+      background-color: transparent !important;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    #overlay-root {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      padding-bottom: 12px;
+      pointer-events: none;
+      opacity: 1;
+      transform: translateY(0);
+      transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    #overlay-root.hidden {
+      opacity: 0;
+      transform: translateY(20px) scale(0.95);
+      pointer-events: none !important;
+    }
+
+    /* ── Compact Bixby-Style Nova Orb (68×68px) ── */
+    #orb-container {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: -10px;
+      z-index: 2;
+      pointer-events: none;
+      filter: drop-shadow(0 0 16px rgba(0, 229, 255, 0.65));
+      transition: transform 0.3s ease;
+    }
+
+    #orb-canvas {
+      width: 68px;
+      height: 68px;
+      display: block;
+      pointer-events: none;
+    }
+
+    /* ── Compact Bixby-Style Glass Capsule ── */
+    #capsule-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 470px;
+      max-width: 94%;
+      pointer-events: auto;
+      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease;
+    }
+
+    #voice-capsule {
+      position: relative;
+      width: 100%;
+      background: rgba(8, 14, 28, 0.88);
+      backdrop-filter: blur(28px) saturate(190%);
+      -webkit-backdrop-filter: blur(28px) saturate(190%);
+      border: 1.2px solid rgba(0, 229, 255, 0.40);
+      border-radius: 20px;
+      padding: 14px 18px 12px 18px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.75), 0 0 24px rgba(0, 229, 255, 0.22);
+      transition: border-color 0.25s ease, box-shadow 0.25s ease;
+      cursor: default;
+      -webkit-app-region: no-drag;
+      pointer-events: auto;
+      overflow: hidden;
+    }
+
+    /* ── Prominent Live Transcript Display ── */
+    #transcript-container {
+      min-height: 48px;
+      max-height: 76px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      margin-bottom: 10px;
+      scroll-behavior: smooth;
+    }
+
+    #transcript-container::-webkit-scrollbar {
+      width: 3px;
+    }
+    #transcript-container::-webkit-scrollbar-thumb {
+      background: rgba(0, 229, 255, 0.4);
+      border-radius: 3px;
+    }
+
+    #transcript-text {
+      font-size: 0.94rem;
+      font-weight: 500;
+      color: #ffffff;
+      line-height: 1.42;
+      letter-spacing: 0.01em;
+      word-break: break-word;
+      transition: color 0.2s ease;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+    }
+
+    #transcript-text.placeholder {
+      color: rgba(0, 229, 255, 0.65);
+      font-style: italic;
+      font-size: 0.88rem;
+    }
+
+    /* ── Bottom Metadata & Control Row ── */
+    #bottom-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+
+    #status-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Soundwave Equalizer Bars */
+    #equalizer-bars {
+      display: flex;
+      align-items: center;
+      gap: 2.5px;
+      height: 14px;
+    }
+
+    .eq-bar {
+      width: 2.5px;
+      border-radius: 99px;
+      background: #00e5ff;
+      box-shadow: 0 0 6px #00e5ff;
+      height: 35%;
+      transition: height 0.08s ease, transform 0.08s ease;
+    }
+
+    /* Status Label */
+    #status-label {
+      font-family: 'Orbitron', sans-serif;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: #00e5ff;
+      text-transform: uppercase;
+      text-shadow: 0 0 8px rgba(0, 229, 255, 0.6);
+    }
+
+    /* Controls Group (Live Badge + Dismiss) */
+    #controls-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Compact [LIVE] Badge Button */
+    #live-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      cursor: pointer;
+      outline: none;
+      transition: all 0.2s ease;
+      -webkit-app-region: no-drag;
+      pointer-events: auto;
+    }
+
+    #live-mode-toggle:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(0, 229, 255, 0.5);
+    }
+
+    #live-mode-toggle.active {
+      background: rgba(16, 255, 170, 0.18);
+      border-color: #10ffaa;
+      box-shadow: 0 0 10px rgba(16, 255, 170, 0.4);
+    }
+
+    #live-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #777777;
+      transition: background-color 0.2s ease;
+    }
+
+    #live-mode-toggle.active #live-dot {
+      background: #10ffaa;
+      box-shadow: 0 0 6px #10ffaa;
+      animation: liveDotPulse 1.2s ease-in-out infinite;
+    }
+
+    @keyframes liveDotPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50%      { transform: scale(1.3); opacity: 0.7; }
+    }
+
+    #live-text {
+      font-size: 0.64rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: rgba(255, 255, 255, 0.85);
+    }
+
+    #live-mode-toggle.active #live-text {
+      color: #10ffaa;
+    }
+
+    /* Dismiss Button */
+    #dismiss-btn {
+      background: transparent;
+      border: none;
+      color: rgba(255, 255, 255, 0.40);
+      font-size: 0.82rem;
+      cursor: pointer;
+      padding: 2px 4px;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      transition: color 0.2s ease;
+      outline: none;
+      -webkit-app-region: no-drag;
+      pointer-events: auto;
+    }
+
+    #dismiss-btn:hover {
+      color: #ff3366;
+    }
+
+    /* ── Subtle Silence Countdown Bar (4-Second Endpointing Indicator) ── */
+    #silence-progress-track {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 2.5px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    #silence-progress-bar {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #00e5ff, #10ffaa);
+      box-shadow: 0 0 8px #00e5ff;
+      opacity: 0;
+      transition: width 0.12s linear, opacity 0.2s ease;
+      transform-origin: left center;
+    }
+
+    #silence-progress-bar.active {
+      opacity: 1;
+    }
+
+    /* ── Diagnostic Badge (Dev Mode) ── */
+    #debug-badge {
+      position: absolute;
+      top: 6px;
+      right: 10px;
+      font-size: 0.54rem;
+      font-family: monospace;
+      color: rgba(0, 229, 255, 0.70);
+      background: rgba(0, 0, 0, 0.60);
+      padding: 2px 5px;
+      border-radius: 3px;
+      pointer-events: none;
+      letter-spacing: 0.05em;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="overlay-root">
+    <div id="debug-badge">NOVA NBR • COMPACT BIXBY</div>
+
+    <!-- Small Procedural Energy Core Orb (68×68px) -->
+    <div id="orb-container">
+      <canvas id="orb-canvas" width="68" height="68"></canvas>
+    </div>
+
+    <!-- Sleek Glassmorphic Voice Capsule -->
+    <div id="capsule-container">
+      <div id="voice-capsule">
+        <!-- Prominent Live Progressive Transcript -->
+        <div id="transcript-container">
+          <p id="transcript-text" class="placeholder">Listening...</p>
+        </div>
+
+        <!-- Status & Controls Row -->
+        <div id="bottom-row">
+          <!-- Left: Equalizer + Status Label -->
+          <div id="status-group">
+            <div id="equalizer-bars">
+              <div class="eq-bar"></div>
+              <div class="eq-bar"></div>
+              <div class="eq-bar"></div>
+              <div class="eq-bar"></div>
+              <div class="eq-bar"></div>
+              <div class="eq-bar"></div>
+            </div>
+            <span id="status-label">LISTENING</span>
+          </div>
+
+          <!-- Right: Compact [LIVE] Badge + Dismiss -->
+          <div id="controls-group">
+            <button id="live-mode-toggle" type="button" title="Toggle Live continuous voice mode">
+              <span id="live-dot"></span>
+              <span id="live-text">LIVE</span>
+            </button>
+            <button id="dismiss-btn" type="button" title="Close overlay">✕</button>
+          </div>
+        </div>
+
+        <!-- Subtle Silence Countdown Bar (4000ms endpointing) -->
+        <div id="silence-progress-track">
+          <div id="silence-progress-bar"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    // ── Visual Themes ──
+    const THEMES = {
+      STANDBY:              { primary: '#00e5ff', secondary: '#8b5cf6', label: 'STANDBY', glow: 'rgba(0, 229, 255, 0.20)' },
+      LISTENING:            { primary: '#00e5ff', secondary: '#10ffaa', label: 'LISTENING', glow: 'rgba(0, 229, 255, 0.45)' },
+      USER_SPEAKING:        { primary: '#10ffaa', secondary: '#00e5ff', label: 'HEARING...', glow: 'rgba(16, 255, 170, 0.55)' },
+      WAITING_FOR_ENDPOINT: { primary: '#00e5ff', secondary: '#10ffaa', label: 'PAUSED...', glow: 'rgba(0, 229, 255, 0.40)' },
+      THINKING:             { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      PROCESSING:           { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      EXECUTING:            { primary: '#00e5ff', secondary: '#8b5cf6', label: 'WORKING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      VERIFYING:            { primary: '#10ffaa', secondary: '#00e5ff', label: 'CHECKING...', glow: 'rgba(16, 255, 170, 0.50)' },
+      RESPONDING:           { primary: '#00e5ff', secondary: '#10ffaa', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
+      SPEAKING:             { primary: '#00e5ff', secondary: '#10ffaa', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
+      ERROR:                { primary: '#ff3366', secondary: '#f59e0b', label: 'TRY AGAIN', glow: 'rgba(255, 51, 102, 0.45)' },
+    };
+
+    // ── State Management ──
+    let currentState   = 'LISTENING';
+    let isLiveMode     = false;
+    let audioVolume    = 0;
+    let targetVolume   = 0;
+    let currentRawText = '';
+    const FINAL_SILENCE_MS = 4000;
+
+    // DOM Elements
+    const rootEl            = document.getElementById('overlay-root');
+    const canvas            = document.getElementById('orb-canvas');
+    const ctx               = canvas.getContext('2d', { alpha: true });
+    const capsuleArea       = document.getElementById('capsule-container');
+    const capsule           = document.getElementById('voice-capsule');
+    const transcriptBox     = document.getElementById('transcript-container');
+    const transcriptText    = document.getElementById('transcript-text');
+    const statusLabel       = document.getElementById('status-label');
+    const liveToggle        = document.getElementById('live-mode-toggle');
+    const liveText          = document.getElementById('live-text');
+    const dismissBtn        = document.getElementById('dismiss-btn');
+    const silenceBar        = document.getElementById('silence-progress-bar');
+    const debugBadge        = document.getElementById('debug-badge');
+    const eqBars            = document.querySelectorAll('.eq-bar');
+
+    // ── Transcript Updates with Smooth Auto-Scroll ──
+    function setTranscript(text) {
+      if (!text || !text.trim()) {
+        transcriptText.textContent = 'Listening for command...';
+        transcriptText.classList.add('placeholder');
+        currentRawText = '';
+        return;
+      }
+      currentRawText = text.trim();
+      transcriptText.textContent = currentRawText;
+      transcriptText.classList.remove('placeholder');
+
+      // Smooth auto-scroll to the bottom of transcript box
+      requestAnimationFrame(() => {
+        transcriptBox.scrollTop = transcriptBox.scrollHeight;
+      });
+    }
+
+    // ── Silence Countdown Bar Management ──
+    function updateSilenceCountdown(silenceElapsedMs, remainingMs) {
+      if (currentState === 'WAITING_FOR_ENDPOINT' && remainingMs > 0) {
+        const pct = Math.max(0, Math.min(100, (remainingMs / FINAL_SILENCE_MS) * 100));
+        silenceBar.style.width = pct + '%';
+        silenceBar.classList.add('active');
+      } else {
+        silenceBar.classList.remove('active');
+        silenceBar.style.width = '100%';
+      }
+    }
+
+    // ── Visual State Transitions ──
+    function setVisualState(state, text) {
+      currentState = state || 'LISTENING';
+      const theme = THEMES[currentState] || THEMES.LISTENING;
+
+      if (currentState === 'COLLAPSING' || currentState === 'CLOSING' || currentState === 'RETURN_TO_STANDBY') {
+        rootEl.classList.add('hidden');
+        currentState = 'STANDBY';
+        setTranscript('');
+        silenceBar.classList.remove('active');
+        debugBadge.textContent = `STATE: STANDBY • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+        return;
+      }
+
+      statusLabel.textContent = isLiveMode && (currentState === 'LISTENING' || currentState === 'LIVE_MODE') ? 'LIVE LISTENING' : theme.label;
+      statusLabel.style.color = theme.primary;
+      statusLabel.style.textShadow = `0 0 8px ${theme.primary}aa`;
+
+      capsule.style.borderColor = `${theme.primary}55`;
+      capsule.style.boxShadow = `0 12px 36px rgba(0, 0, 0, 0.75), 0 0 20px ${theme.glow}`;
+
+      eqBars.forEach((bar) => {
+        bar.style.background = theme.primary;
+        bar.style.boxShadow = `0 0 6px ${theme.primary}`;
+      });
+
+      if (text !== undefined && text !== null) {
+        setTranscript(text);
+      }
+
+      if (currentState !== 'WAITING_FOR_ENDPOINT') {
+        silenceBar.classList.remove('active');
+      }
+
+      rootEl.classList.remove('hidden');
+      debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+    }
+
+    // ── Live Mode Toggle ──
+    function toggleLiveMode(forceVal) {
+      isLiveMode = typeof forceVal === 'boolean' ? forceVal : !isLiveMode;
+      liveToggle.classList.toggle('active', isLiveMode);
+      liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE';
+      if (currentState === 'LISTENING') {
+        statusLabel.textContent = isLiveMode ? 'LIVE LISTENING' : 'LISTENING';
+      }
+      debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+      try {
+        window.novaDesktop?.toggleLiveMode?.(isLiveMode);
+      } catch (_) {}
+    }
+
+    liveToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleLiveMode();
+    });
+
+    dismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeOverlay();
+    });
+
+    function closeOverlay() {
+      if (rootEl.classList.contains('hidden')) return;
+      rootEl.classList.add('hidden');
+      isLiveMode = false;
+      liveToggle.classList.remove('active');
+      liveText.textContent = 'LIVE';
+      silenceBar.classList.remove('active');
+      if (window.novaDesktop?.closeWakeSession) {
+        window.novaDesktop.closeWakeSession();
+      } else if (window.novaDesktop?.hideWakeOverlay) {
+        window.novaDesktop.hideWakeOverlay();
+      }
+    }
+
+    // ── Procedural Nova Core Canvas (68×68px) ──
+    const width = canvas.width = 68;
+    const height = canvas.height = 68;
+    const cx = width / 2;
+    const cy = height / 2;
+    let step = 0;
+
+    function renderOrb() {
+      step += 0.045;
+      ctx.clearRect(0, 0, width, height);
+
+      audioVolume += (targetVolume - audioVolume) * 0.24;
+
+      // React equalizer bars to audio volume
+      if (currentState === 'LISTENING' || currentState === 'USER_SPEAKING' || currentState === 'RESPONDING' || currentState === 'SPEAKING') {
+        eqBars.forEach((bar, idx) => {
+          const factor = 0.28 + (audioVolume * 0.72) * (0.8 + Math.sin(step * 2.5 + idx) * 0.2);
+          bar.style.transform = `scaleY(${Math.max(0.20, Math.min(1.0, factor))})`;
+        });
+      }
+
+      const isSpeaking  = currentState === 'RESPONDING' || currentState === 'SPEAKING';
+      const isListening = currentState === 'LISTENING' || currentState === 'USER_SPEAKING';
+      const isThinking  = currentState === 'THINKING' || currentState === 'PROCESSING' || currentState === 'EXECUTING' || currentState === 'VERIFYING';
+
+      const dynVol = isSpeaking ? audioVolume : (isListening ? Math.max(0.12, audioVolume * 1.5) : (isThinking ? 0.25 : 0.10));
+      const baseRadius = 14 + dynVol * 8;
+
+      // 1. Radiant Aura
+      const auraGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.3, cx, cy, baseRadius * 2.1);
+      if (isListening) {
+        auraGrad.addColorStop(0, 'rgba(0, 229, 255, 0.45)');
+        auraGrad.addColorStop(0.6, 'rgba(16, 255, 170, 0.20)');
+        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      } else if (isThinking) {
+        auraGrad.addColorStop(0, 'rgba(139, 92, 246, 0.50)');
+        auraGrad.addColorStop(0.6, 'rgba(236, 72, 153, 0.22)');
+        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      } else {
+        auraGrad.addColorStop(0, 'rgba(0, 229, 255, 0.50)');
+        auraGrad.addColorStop(0.6, 'rgba(16, 255, 170, 0.25)');
+        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      }
+      ctx.fillStyle = auraGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseRadius * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 2. Fluid Wave Undulation
+      const layers = [
+        { color: 'rgba(0, 229, 255, 0.85)', glow: 'rgba(0, 229, 255, 0.90)', freq: 3, speed: 1.4, offset: 0, radMod: 1.0 },
+        { color: 'rgba(139, 92, 246, 0.78)', glow: 'rgba(139, 92, 246, 0.85)', freq: 4, speed: -1.1, offset: Math.PI / 3, radMod: 0.92 },
+      ];
+
+      layers.forEach((layer) => {
+        ctx.save();
+        ctx.beginPath();
+        const pts = 24;
+        for (let i = 0; i <= pts; i++) {
+          const theta = (i / pts) * Math.PI * 2;
+          const wobble = Math.sin(theta * layer.freq + step * layer.speed + layer.offset);
+          const amp = (isSpeaking || isListening) ? (2.5 + dynVol * 6) : 2.0;
+          const r = (baseRadius * layer.radMod) + wobble * amp;
+          const x = cx + Math.cos(theta) * r;
+          const y = cy + Math.sin(theta) * r;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = layer.color;
+        ctx.shadowColor = layer.glow;
+        ctx.shadowBlur = 8;
+        ctx.fill();
+        ctx.restore();
+      });
+
+      // 3. Central Energy Core
+      ctx.save();
+      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseRadius * 0.7);
+      coreGrad.addColorStop(0, '#ffffff');
+      coreGrad.addColorStop(0.4, isThinking ? '#c084fc' : '#10ffaa');
+      coreGrad.addColorStop(0.9, isThinking ? '#7c3aed' : '#00e5ff');
+      coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseRadius * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      requestAnimationFrame(renderOrb);
+    }
+
+    requestAnimationFrame(renderOrb);
+
+    // ── Mouse Click-Through Handler ──
+    capsuleArea.addEventListener('mouseenter', () => {
+      try { window.novaDesktop?.setIgnoreMouseEvents?.(false); } catch (_) {}
+    });
+    capsuleArea.addEventListener('mouseleave', () => {
+      try { window.novaDesktop?.setIgnoreMouseEvents?.(true, { forward: true }); } catch (_) {}
+    });
+
+    // ── Electron Preload IPC Subscriptions ──
+    if (window.novaDesktop) {
+      window.novaDesktop.onWakeOverlayShow(() => {
+        setVisualState('LISTENING');
+      });
+
+      window.novaDesktop.onWakeOverlayHide(() => {
+        rootEl.classList.add('hidden');
+        currentState = 'STANDBY';
+        setTranscript('');
+        silenceBar.classList.remove('active');
+        debugBadge.textContent = `STATE: STANDBY • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+      });
+
+      window.novaDesktop.onOverlayLiveModeUpdate?.((data) => {
+        if (typeof data?.isLive === 'boolean') {
+          isLiveMode = data.isLive;
+          liveToggle.classList.toggle('active', isLiveMode);
+          liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE';
+          debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+          if (currentState === 'LISTENING') {
+            statusLabel.textContent = isLiveMode ? 'LIVE LISTENING' : 'LISTENING';
+          }
+        }
+      });
+
+      window.novaDesktop.onOverlayStateUpdate((data) => {
+        if (data?.state) {
+          setVisualState(data.state, data.rawText || data.command);
+        }
+      });
+
+      window.novaDesktop.onOverlayTranscriptUpdate((data) => {
+        if (data?.text) {
+          setTranscript(data.text);
+        }
+      });
+
+      window.novaDesktop.onOverlayVadUpdate?.((data) => {
+        if (data?.state === 'USER_SPEAKING') {
+          if (currentState === 'LISTENING' || currentState === 'WAITING_FOR_ENDPOINT') {
+            setVisualState('USER_SPEAKING');
+          }
+          silenceBar.classList.remove('active');
+        } else if (data?.state === 'WAITING_FOR_ENDPOINT') {
+          currentState = 'WAITING_FOR_ENDPOINT';
+          statusLabel.textContent = 'PAUSED...';
+          updateSilenceCountdown(data.silenceElapsedMs, data.remainingMs);
+        } else if (data?.state === 'PROCESSING') {
+          setVisualState('THINKING');
+          silenceBar.classList.remove('active');
+        } else if (data?.state === 'LISTENING') {
+          setVisualState('LISTENING');
+          silenceBar.classList.remove('active');
+        }
+      });
+
+      window.novaDesktop.onOverlayVolumeUpdate?.((data) => {
+        if (typeof data?.volume === 'number') {
+          targetVolume = Math.min(1.0, Math.max(0, data.volume));
+        }
+      });
+    }
+
+    // ── Global Manual Visual Trigger for Testing ──
+    window.SHOW_NOVA_WAKE_UI = function (state = 'LISTENING', transcript = 'Nova Wake System Online') {
+      setVisualState(state, transcript);
+      rootEl.classList.remove('hidden');
+    };
+    window.SHOW_NOVA_WAKE_OVERLAY = window.SHOW_NOVA_WAKE_UI;
+
+    // Armed and ready on load
+    setVisualState('LISTENING', '');
+  })();
+  </script>
+</body>
+</html>

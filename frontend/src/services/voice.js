@@ -96,6 +96,32 @@ class NovaTTS {
 
     console.log('[NOVA TTS] Speaking:', cleanText.slice(0, 80) + (cleanText.length > 80 ? '...' : ''));
 
+    // Delegate to canonical Nova Desktop Voice Manager if in Electron
+    if (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.speak === 'function') {
+      try {
+        this._isSpeaking = true;
+        onStart?.();
+        this._ampTimer = setInterval(() => {
+          if (!this._isSpeaking) return;
+          onAmplitude?.(0.3 + Math.random() * 0.45);
+        }, 50);
+
+        await window.electronAPI.speak(cleanText);
+
+        clearInterval(this._ampTimer);
+        this._ampTimer = null;
+        onAmplitude?.(0);
+        this._isSpeaking = false;
+        onEnd?.();
+        return;
+      } catch (ipcErr) {
+        console.warn('[NOVA TTS] Electron speak IPC failed, falling back:', ipcErr);
+        clearInterval(this._ampTimer);
+        this._ampTimer = null;
+        onAmplitude?.(0);
+      }
+    }
+
     // Try backend TTS first, then fallback to browser
     const backendOk = await this._speakViaBackend(cleanText, { onStart, onEnd, onAmplitude });
     if (!backendOk && !this._stopped) {
@@ -326,6 +352,11 @@ class NovaTTS {
   stop() {
     this._stopped = true;
     this._isSpeaking = false;
+
+    // Halt Desktop Canonical Voice Manager if in Electron
+    if (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.stopSpeech === 'function') {
+      try { window.electronAPI.stopSpeech(); } catch (_) {}
+    }
 
     // Cancel any in-flight TTS fetch
     if (this._currentAbort) {

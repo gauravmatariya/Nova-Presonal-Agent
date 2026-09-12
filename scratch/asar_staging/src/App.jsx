@@ -26,9 +26,9 @@ import React, {
   useState, useEffect, useRef, useCallback,
 } from 'react';
 import NovaHUD from './components/NovaHUD.jsx';
-import Nova3DCore from './components/Nova3DCore.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import HologramView from './components/HologramView.jsx';
+import WakeOverlay from './components/WakeOverlay.jsx';
 import { askBrainStream, abortBrainRequest } from './services/brain.js';
 import { getNovaTTS } from './services/voice.js';
 import { createWakeWordEngine, WAKE_PHASE } from './services/wakeWord.js';
@@ -583,36 +583,16 @@ function NovaMainApp() {
     // Tell the voice engine Nova is about to speak (pauses listening loop)
     engineRef.current?.notifySpeakingStart();
     voiceController.notifySpeakingStart();
+    // AEC guard: tell wake background window to stop listening while Nova speaks
+    window.novaDesktop?.notifyWakeSpeakingStart?.();
 
     try {
-      const res = await fetch(`${BACKEND}/api/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, emotion }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.audio_b64 && novaRef.current?.isReady()) {
-          await novaRef.current.playBase64Audio(data.audio_b64, emotion);
-        } else {
-          await ttsRef.current?.speak(text, {
-            onAmplitude: (v) => { window.__novaMouth = v; },
-            onEnd: () => { window.__novaMouth = 0; },
-          });
-        }
-      } else {
-        await ttsRef.current?.speak(text, {
-          onAmplitude: (v) => { window.__novaMouth = v; },
-          onEnd: () => { window.__novaMouth = 0; },
-        });
-      }
-    } catch {
       await ttsRef.current?.speak(text, {
         onAmplitude: (v) => { window.__novaMouth = v; },
         onEnd: () => { window.__novaMouth = 0; },
       });
+    } catch (err) {
+      console.warn('[App] speakResponse error:', err);
     }
 
     hideSub();
@@ -623,6 +603,8 @@ function NovaMainApp() {
     // Tell the voice engine Nova finished speaking (resumes live listening loop)
     engineRef.current?.notifySpeakingDone();
     voiceController.notifySpeakingDone();
+    // AEC guard: resume wake detection after Nova finishes speaking
+    window.novaDesktop?.notifyWakeSpeakingDone?.();
   }, [hideSub]);
 
   // ── Send a message to Nova brain (shared by chat, voice, live mode) ─
@@ -639,11 +621,15 @@ function NovaMainApp() {
 
     // ONLY open chat panel if user explicitly asks for it
     const lower = trimmed.toLowerCase();
-    const chatIntents = ['open chat', 'show chat', 'open chatbot', 'let me talk to you', 'chat kholo', 'chat open karo', 'show nova', 'open nova', 'nova kholo', 'show me what you', 'show me'];
+    const chatIntents = ['open chat', 'show chat', 'open chatbot', 'let me talk to you', 'chat kholo', 'chat open karo', 'show nova', 'open nova', 'nova kholo', 'show me what you', 'show me', 'nova software kholo', 'nova software open karo', 'open nova software'];
     if (chatIntents.some(intent => lower.includes(intent))) {
       setIsChatOpen(true);
       if (window.novaDesktop?.wakeUp) {
         window.novaDesktop.wakeUp();
+      }
+      // Wake overlay: open the main window
+      if (window.novaDesktop?.openMainWindow) {
+        window.novaDesktop.openMainWindow();
       }
     }
 
@@ -1991,87 +1977,25 @@ function NovaMainApp() {
   );
 }
 
-function CoreIsolatedView() {
-  const [coreState, setCoreState] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const qState = new URLSearchParams(window.location.search).get('state');
-      if (qState) return qState;
-    }
-    return 'standby';
-  });
-  const [vol, setVol] = useState(0);
-
-  // Keyboard shortcut to switch states during preview (1: standby, 2: processing, 3: speaking, 4: listening)
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === '1') setCoreState('standby');
-      if (e.key === '2') setCoreState('processing');
-      if (e.key === '3') setCoreState('speaking');
-      if (e.key === '4') setCoreState('listening');
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  // Voice amplitude oscillator for dynamic speaking equalizer simulation
-  useEffect(() => {
-    if (coreState !== 'speaking') {
-      setVol(0);
-      return;
-    }
-    let animId;
-    let t = 0;
-    const update = () => {
-      t += 0.05;
-      const v = Math.max(0, 0.45 + Math.sin(t * 3.5) * 0.35 + Math.cos(t * 7.2) * 0.2);
-      setVol(v);
-      animId = requestAnimationFrame(update);
-    };
-    animId = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(animId);
-  }, [coreState]);
-
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        width: '100vw',
-        height: '100vh',
-        background: '#010409',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        overflow: 'hidden',
-        margin: 0,
-        padding: 0,
-        cursor: 'pointer',
-      }}
-      title="Click or press 1 (Standby), 2 (Processing), 3 (Speaking) to switch states"
-      onClick={() => {
-        setCoreState(prev => prev === 'standby' ? 'processing' : prev === 'processing' ? 'speaking' : 'standby');
-      }}
-    >
-      <div style={{ width: '100%', height: '100%', maxWidth: '850px', maxHeight: '850px' }}>
-        <Nova3DCore
-          state={coreState}
-          audioVolume={vol}
-          isSpeaking={coreState === 'speaking'}
-        />
-      </div>
-    </div>
-  );
-}
-
 export default function App() {
-  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-  const mode = params?.get('mode');
+  const params = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search)
+    : new URLSearchParams('');
+  const mode = params.get('mode');
+
   if (mode === 'hologram') {
     return <HologramView />;
   }
-  if (mode === 'core') {
-    return <CoreIsolatedView />;
+
+  if (mode === 'wake-overlay') {
+    // Cinematic wake overlay — compact transparent window, no full Nova UI
+    return (
+      <ErrorBoundary>
+        <WakeOverlay />
+      </ErrorBoundary>
+    );
   }
+
+  // Full Nova application
   return <NovaMainApp />;
 }
-

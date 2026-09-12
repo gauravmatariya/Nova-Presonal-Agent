@@ -2,6 +2,85 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_a23d8a1e",
+      "goal": "CD naam ka folder banao, usko VS Code me open karo aur usme calculator banane ka code likho",
+      "status": "SUCCESS",
+      "created_at": 1789214724.0220194,
+      "updated_at": 1789214726.7841606,
+      "completed_at": 1789214726.7841606,
+      "checkpoints": [
+        {
+          "name": "checkpoint_folder_created",
+          "created_at": 1789214724.3230135
+        },
+        {
+          "name": "checkpoint_folder_verified",
+          "created_at": 1789214724.3621655
+        },
+        {
+          "name": "checkpoint_vscode_opened",
+          "created_at": 1789214726.2830489
+        },
+        {
+          "name": "checkpoint_calculator_code_written",
+          "created_at": 1789214726.4475536
+        },
+        {
+          "name": "checkpoint_calculator_file_verified",
+          "created_at": 1789214726.4960904
+        }
+      ]
+    },
+    {
+      "task_id": "task_3b0c73da",
+      "goal": "CD naam ka folder banao, usko VS Code me open karo aur usme calculator banane ka code likho",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1789214657.072477,
+      "updated_at": 1789214663.808576,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "checkpoint_folder_created",
+          "created_at": 1789214657.3352067
+        },
+        {
+          "name": "checkpoint_folder_verified",
+          "created_at": 1789214657.36827
+        },
+        {
+          "name": "checkpoint_vscode_opened",
+          "created_at": 1789214660.1954024
+        },
+        {
+          "name": "checkpoint_code_written",
+          "created_at": 1789214661.9979885
+        }
+      ]
+    },
+    {
+      "task_id": "task_57c70eaf",
+      "goal": "CD naam ka folder banao, usko VS Code me open karo aur usme calculator banane ka code likho",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1789214301.0360732,
+      "updated_at": 1789214346.3302376,
+      "completed_at": null,
+      "checkpoints": [
+        {
+          "name": "checkpoint_folder_created",
+          "created_at": 1789214316.3998218
+        }
+      ]
+    },
+    {
+      "task_id": "task_3edd49be",
+      "goal": "CD naam ka folder banao, usko VS Code me open karo aur usme calculator banane ka code likho",
+      "status": "FAILED",
+      "created_at": 1789213999.962368,
+      "updated_at": 1789214042.197244,
+      "completed_at": 1789214042.197244,
+      "checkpoints": []
+    },
+    {
       "task_id": "task_bf4a16e2",
       "goal": "Python use karke calculator banana hai",
       "status": "FAILED",
@@ -458,47 +537,6 @@
       "created_at": 1788675755.3827906,
       "updated_at": 1788675755.3906605,
       "completed_at": 1788675755.3906605,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_ebf2693f",
-      "goal": "Check system node or python",
-      "status": "SUCCESS",
-      "created_at": 1788675755.3037057,
-      "updated_at": 1788675755.3519955,
-      "completed_at": 1788675755.3519955,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_c36ad6db",
-      "goal": "Create a test folder",
-      "status": "SUCCESS",
-      "created_at": 1788675755.2549946,
-      "updated_at": 1788675755.282594,
-      "completed_at": 1788675755.282594,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_53d5fb26",
-      "goal": "Notepad kholo, \"Hello Nova\" type karo aur file Desktop par save karo.",
-      "status": "ACTIVE",
-      "created_at": 1788674859.1772437,
-      "updated_at": 1788674872.6347935,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_notepad_file_saved",
-          "created_at": 1788674872.618691
-        }
-      ]
-    },
-    {
-      "task_id": "task_f5156a69",
-      "goal": "Cancelable task sequence",
-      "status": "FAILED",
-      "created_at": 1788674869.687586,
-      "updated_at": 1788674870.0334873,
-      "completed_at": 1788674870.0334873,
       "checkpoints": []
     }
   ]

@@ -1,0 +1,14 @@
+{
+  "hasPuter": true,
+  "hasAi": true,
+  "hasTxt2Speech": true,
+  "engines": {
+    "err": "[object Object]"
+  },
+  "voicesType": "object",
+  "isVoicesArray": false,
+  "voicesCount": 0,
+  "voices": {
+    "err": "[object Object]"
+  }
+}

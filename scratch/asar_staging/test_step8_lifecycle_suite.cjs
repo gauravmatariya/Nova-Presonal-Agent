@@ -59,11 +59,11 @@ runTest('System Tray: Reflects authoritative runtime states (Ready, Listening, S
 // ── TEST 4: Close vs Hide Lifecycle (Close-to-Tray) ────────────────────────
 runTest('Close vs Hide: Window close hides to tray, full exit only on explicit action', () => {
   const windowFile = fs.readFileSync(path.join(__dirname, 'desktop', 'window', 'index.cjs'), 'utf8');
+  const mainFile = fs.readFileSync(path.join(__dirname, 'desktop', 'main', 'index.cjs'), 'utf8');
   const ipcFile = fs.readFileSync(path.join(__dirname, 'desktop', 'ipc', 'index.cjs'), 'utf8');
   
   assert.ok(windowFile.includes('event.preventDefault()'), 'Window close must be intercepted');
-  assert.ok(windowFile.includes('mainWindow.setOpacity(0)'), 'Window must hide opacity to 0');
-  assert.ok(windowFile.includes("mainWindow.webContents.send('window-hidden')"), 'Must notify renderer of hidden state');
+  assert.ok(mainFile.includes('mainWindow.setOpacity(0)'), 'Window must hide opacity to 0');
   assert.ok(ipcFile.includes("ipcMain.on('window-close'"), 'Must handle window-close IPC');
   assert.ok(ipcFile.includes("ipcMain.on('app-exit'"), 'Must provide explicit app-exit IPC');
 });

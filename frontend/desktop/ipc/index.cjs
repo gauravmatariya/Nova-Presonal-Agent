@@ -253,29 +253,28 @@ const registerIpcHandlers = (mainWindow) => {
 
     const rawCmd = (data?.command || '').trim();
 
+    // Set overlay to LISTENING state immediately.
+    // Partial transcript is previewed visually, but NEVER executed here!
+    // Execution ONLY occurs after 4s continuous silence in wake:command-captured.
+    sendToOverlay('overlay:setState', {
+      state: 'LISTENING',
+      ...data,
+      rawText: rawCmd || '',
+    });
+
     if (rawCmd && rawCmd.length >= 2) {
-      // Same-breath command: "Hey Nova YouTube kholo"
-      sendToOverlay('overlay:setState', {
-        state: 'LISTENING',
-        ...data,
-        rawText: rawCmd,
-      });
-      executeCommand(
-        rawCmd,
-        {
-          sendToOverlay,
-          hideOverlay: () => wakeLifecycle.endInteractionSession({ isLive: _isLiveMode, reason: 'SAME_BREATH_DONE' }),
-        },
-        { isLiveMode: _isLiveMode, sessionId: data?.sessionId }
-      );
-    } else {
-      // Pure wake phrase ("Hey Nova", "Nova", "Okay Nova", "Wake up Nova")
-      sendToOverlay('overlay:setState', {
-        state: 'LISTENING',
-        ...data,
-        rawText: '',
-      });
+      sendToOverlay('overlay:setTranscript', { text: rawCmd });
     }
+  });
+
+  // Streaming real-time progressive transcript from background speech capture
+  ipcMain.on('wake:partial-transcript', (event, data) => {
+    sendToOverlay('overlay:setTranscript', data);
+  });
+
+  // Forward real-time VAD state & 4-second silence countdown to overlay
+  ipcMain.on('wake:vad-state', (event, data) => {
+    sendToOverlay('overlay:setVadState', data);
   });
 
   // Follow-up speech command after wake (e.g. user said "Hey Nova" -> wait -> "YouTube kholo")
@@ -438,6 +437,34 @@ const registerIpcHandlers = (mainWindow) => {
     if (app.__novaOpenMainWindow) {
       app.__novaOpenMainWindow();
     }
+  });
+
+  // ── Canonical Nova Voice Manager IPC Bridge ────────────────────────
+  const novaVoiceManager = require('../services/nova_voice_manager.cjs');
+
+  ipcMain.handle('tts:speak', async (event, { text, options = {} }) => {
+    return new Promise((resolve) => {
+      novaVoiceManager.speak(text, () => resolve({ success: true }), options);
+    });
+  });
+
+  ipcMain.on('tts:stop', () => {
+    novaVoiceManager.stopCurrentSpeech();
+    const { sendTtsStop } = require('../window/wake_background.cjs');
+    sendTtsStop();
+  });
+
+  ipcMain.on('tts:puter-speak-done', (event, data) => {
+    novaVoiceManager.handlePuterSpeakDone(data);
+  });
+
+  ipcMain.on('tts:puter-speak-error', (event, data) => {
+    novaVoiceManager.handlePuterSpeakError(data);
+  });
+
+  ipcMain.on('tts:audio-amplitude', (event, data) => {
+    const { sendToOverlay } = require('../window/wake_overlay.cjs');
+    sendToOverlay('overlay:audio-volume', data);
   });
 
 };

@@ -143,6 +143,10 @@ contextBridge.exposeInMainWorld('novaDesktop', {
     return () => ipcRenderer.removeListener('wake-overlay:hide', handler);
   },
 
+  // ── Canonical Nova Voice Manager API (Electron <-> Main) ───────────
+  speak: (text, options) => ipcRenderer.invoke('tts:speak', { text, options }),
+  stopSpeech: () => ipcRenderer.send('tts:stop'),
+
   /** Listen for overlay state updates from main process. */
   onOverlayStateUpdate: (callback) => {
     const handler = (e, data) => callback(data);
@@ -169,6 +173,13 @@ contextBridge.exposeInMainWorld('novaDesktop', {
     const handler = (e, data) => callback(data);
     ipcRenderer.on('overlay:setLiveMode', handler);
     return () => ipcRenderer.removeListener('overlay:setLiveMode', handler);
+  },
+
+  /** Listen for real-time VAD state & silence countdown updates. */
+  onOverlayVadUpdate: (callback) => {
+    const handler = (e, data) => callback(data);
+    ipcRenderer.on('overlay:setVadState', handler);
+    return () => ipcRenderer.removeListener('overlay:setVadState', handler);
   },
 
   /** Toggles continuous live conversation mode from overlay button. */

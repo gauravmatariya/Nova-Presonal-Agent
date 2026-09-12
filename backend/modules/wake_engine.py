@@ -199,6 +199,15 @@ class NovaLocalWakeEngine:
                     "engine": "VOSK_LOCAL_OFFLINE"
                 }
 
+            # If no wake phrase was matched, emit partial transcript hypothesis for live UI streaming
+            if text and len(text) >= 2:
+                return {
+                    "event": "PARTIAL_TRANSCRIPT",
+                    "text": text,
+                    "timestamp": now_ms,
+                    "engine": "VOSK_LOCAL_OFFLINE"
+                }
+
         except Exception as err:
             logger.error(f"[WAKE] Error processing audio chunk: {err}")
 

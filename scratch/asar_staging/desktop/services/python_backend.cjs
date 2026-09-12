@@ -25,9 +25,8 @@ const startPythonBackend = async () => {
   
   console.log(`[Nova Service] Starting Python backend from: ${pythonExecutable}`);
   
-  // If pythonExecutable is python.exe, pass main.py. In prod if nova_core.exe, it runs standalone.
-  const isPythonScript = pythonExecutable.toLowerCase().endsWith('python.exe');
-  const args = isPythonScript ? ['main.py'] : [];
+  // If using python.exe (dev or local venv), pass main.py. If using compiled nova_core.exe, it runs standalone.
+  const args = pythonExecutable.toLowerCase().endsWith('python.exe') ? ['main.py'] : [];
   
   try {
     pythonProcess = spawn(pythonExecutable, args, {

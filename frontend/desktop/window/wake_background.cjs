@@ -190,6 +190,29 @@ function resetWakeToStandby() {
   sendToWakeBackground('wake:reset-to-standby', {});
 }
 
+/**
+ * Sends a Puter TTS speech synthesis request to the background audio host.
+ * @param {object} payload - { id, text, voice, model, language, instructions, token }
+ */
+function sendPuterSpeak(payload) {
+  sendToWakeBackground('tts:puter-speak', payload);
+}
+
+/**
+ * Stops active TTS speech playback across the background window.
+ */
+function sendTtsStop() {
+  sendToWakeBackground('tts:stop', {});
+}
+
+/**
+ * Queries voice discovery from Puter in the background window.
+ * @param {object} payload
+ */
+function sendTtsListVoices(payload = {}) {
+  sendToWakeBackground('tts:list-voices', payload);
+}
+
 module.exports = {
   createWakeBackgroundWindow,
   destroyWakeBackgroundWindow,
@@ -200,4 +223,7 @@ module.exports = {
   notifySpeakingStart,
   notifySpeakingDone,
   getWakeBackgroundWindow,
+  sendPuterSpeak,
+  sendTtsStop,
+  sendTtsListVoices,
 };

@@ -67,7 +67,10 @@ body {
 }
 
 body.hologram-mode,
-body.hologram-mode #root {
+body.hologram-mode #root,
+body.wake-overlay-mode,
+body.wake-overlay-mode #root,
+html.wake-overlay-mode {
   background: transparent !important;
   background-color: transparent !important;
 }

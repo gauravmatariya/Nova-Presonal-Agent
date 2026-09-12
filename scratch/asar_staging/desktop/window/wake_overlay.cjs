@@ -24,8 +24,8 @@ const path = require('path');
 const { isDev } = require('../config/index.cjs');
 const { getOverlayPosition } = require('../services/display_utils.cjs');
 
-const OVERLAY_WIDTH  = 540;
-const OVERLAY_HEIGHT = 460;
+const OVERLAY_WIDTH  = 500;
+const OVERLAY_HEIGHT = 280;
 
 let _overlayWindow     = null;
 let _crashCallback     = null;
@@ -221,9 +221,9 @@ function showWakeOverlay() {
           const fs = require('fs');
           const png = img.toPNG();
           const p = path.join(__dirname, '..', '..', '..', 'scratch', 'overlay_capture.png');
+          const scratchDir = path.dirname(p);
+          if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
           fs.writeFileSync(p, png);
-          const artifactPath = 'C:\\Users\\gaura\\.gemini\\antigravity-ide\\brain\\03bc7b8e-dd28-4391-a70b-9843e704b385\\overlay_capture.png';
-          fs.writeFileSync(artifactPath, png);
           console.log(`[OVERLAY_SCREENSHOT_CAPTURED] size=${img.getSize().width}x${img.getSize().height} bytes=${png.length}`);
         } catch (e) {
           console.warn('[Nova Wake Overlay] Screenshot write error:', e.message);
@@ -283,7 +283,7 @@ function hideWakeOverlay() {
     }
     _overlayVisible = false;
     _hideTimeout = null;
-  }, 650);
+  }, 350);
 
   return true;
 }

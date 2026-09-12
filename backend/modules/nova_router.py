@@ -525,7 +525,8 @@ _CREATION_TARGETS = re.compile(
     r"project|system|service|server|client|database|schema|"
     r"report|document|spreadsheet|chart|graph|visualization|"
     r"model|algorithm|pipeline|workflow|engine|framework|"
-    r"library|package|plugin|extension|addon"
+    r"library|package|plugin|extension|addon|"
+    r"folder|directory|file|workspace|repo|repository|codebase"
     r")\b",
     re.IGNORECASE,
 )
@@ -539,7 +540,8 @@ _TECH_CONTEXT = re.compile(
     r"html|css|sql|nosql|mongodb|postgres|mysql|redis|"
     r"docker|kubernetes|aws|azure|gcp|terraform|"
     r"git|github|npm|pip|cargo|maven|gradle|"
-    r"tkinter|pygame|kivy|qt|wx|pyqt"
+    r"tkinter|pygame|kivy|qt|wx|pyqt|"
+    r"vs\s*code|vscode|visual\s+studio\s+code|terminal|bash|powershell|editor"
     r")\b",
     re.IGNORECASE,
 )
@@ -556,8 +558,7 @@ _CREATION_CONNECTORS = re.compile(
     re.IGNORECASE,
 )
 
-# Pure OPEN-ONLY verbs — these are the ONLY verbs that indicate "launch this app"
-# If ONLY these verbs are present (without creation/modification verbs), then open.
+# Pure OPEN-ONLY verbs — these indicate "launch this app" ONLY if there are no creation/coding verbs.
 _PURE_OPEN_VERBS = re.compile(
     r"^(?:.*\b)?("
     r"open|kholo|kholdo|launch|start|chalu|show|dikhao|visit|go\s+to|navigate"
@@ -578,6 +579,7 @@ def _is_creation_or_goal_intent(msg: str) -> bool:
     Examples that return True:
       - "Python use karke calculator banana hai" → CREATE (not open Calculator)
       - "Python me calculator banao" → CREATE
+      - "CD naam ka folder banao, usko VS Code me open karo aur usme calculator banane ka code likho" → MULTI_STEP / CREATE
       - "calculator ka code fix karo" → FIX/DEBUG
       - "ek Python calculator banao aur run karke test karo" → MULTI_STEP_GOAL
       - "Python calculator banane ka best approach research karo" → RESEARCH
@@ -594,9 +596,18 @@ def _is_creation_or_goal_intent(msg: str) -> bool:
 
     has_creation_verb = bool(_CREATION_VERBS.search(msg_lower))
     if not has_creation_verb:
+        # Even without creation verb, check explicit goal/research/debug verbs
+        _EXPLICIT_GOAL_VERBS = re.compile(
+            r"\b(research\s+karo?|debug\s+karo?|fix\s+karo?|analyze\s+karo?|test\s+karo?|investigate|improve\s+karo?|optimize\s+karo?|refactor\s+karo?|samjhao?)\b",
+            re.IGNORECASE,
+        )
+        if _EXPLICIT_GOAL_VERBS.search(msg_lower):
+            logger.info(f"[INTENT_GUARD] Goal intent detected (explicit goal verb): '{msg[:60]}'")
+            return True
         return False
 
-    # If creation verb is present, check if there's also supporting context
+    # Creation verb is present!
+    # Check supporting context
     has_creation_target = bool(_CREATION_TARGETS.search(msg_lower))
     has_tech_context = bool(_TECH_CONTEXT.search(msg_lower))
     has_creation_connector = bool(_CREATION_CONNECTORS.search(msg_lower))
@@ -613,23 +624,16 @@ def _is_creation_or_goal_intent(msg: str) -> bool:
         logger.info(f"[INTENT_GUARD] Creation intent detected (verb + connector + target): '{msg[:60]}'")
         return True
 
-    # Medium signal: creation verb + creation target (and no pure-open-only context)
-    # "calculator banao" → creation verb (banao) + target (calculator)
-    # BUT NOT "calculator kholo" (that's just open)
+    # Medium signal: creation verb + creation target
+    # "calculator banao" or "CD naam ka folder banao... code likho"
+    # Even if auxiliary "open" exists (e.g. "VS Code me open karo"), creation verb takes absolute precedence
     if has_creation_verb and has_creation_target:
-        # Check if there's a pure open verb AND no other creation signal
-        has_pure_open = bool(_PURE_OPEN_VERBS.search(msg_lower))
-        if not has_pure_open:
-            logger.info(f"[INTENT_GUARD] Creation intent detected (verb + target, no open verb): '{msg[:60]}'")
-            return True
+        logger.info(f"[INTENT_GUARD] Creation intent detected (verb + target): '{msg[:60]}'")
+        return True
 
-    # Explicit research/analysis/debug intent (even without tech context)
-    _EXPLICIT_GOAL_VERBS = re.compile(
-        r"\b(research\s+karo?|debug\s+karo?|fix\s+karo?|analyze\s+karo?|test\s+karo?|investigate|improve\s+karo?|optimize\s+karo?|refactor\s+karo?|samjhao?)\b",
-        re.IGNORECASE,
-    )
-    if _EXPLICIT_GOAL_VERBS.search(msg_lower):
-        logger.info(f"[INTENT_GUARD] Goal intent detected (explicit goal verb): '{msg[:60]}'")
+    # Check for multi-step connectors combined with creation verb
+    if has_creation_verb and bool(re.search(r"\b(aur|and|then|uske\s+baad|phir|after)\b", msg_lower)):
+        logger.info(f"[INTENT_GUARD] Multi-step creation intent detected: '{msg[:60]}'")
         return True
 
     return False

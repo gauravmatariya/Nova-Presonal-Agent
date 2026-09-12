@@ -272,8 +272,8 @@ async function runTests() {
     voice._setState(LIVE_STATE.LIVE_NOVA_SPEAKING);
     voice.notifySpeakingDone();
 
-    // Wait for speakerRoomDecayMs (220ms)
-    await new Promise(r => setTimeout(r, 260));
+    // Wait for speakerRoomDecayMs
+    await new Promise(r => setTimeout(r, (voice.config.speakerRoomDecayMs || 280) + 50));
 
     assert.strictEqual(voice.getState(), LIVE_STATE.LIVE_LISTENING);
     assert.strictEqual(voice.isLiveMode(), true);

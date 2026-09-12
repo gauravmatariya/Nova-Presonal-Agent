@@ -24,8 +24,8 @@ const path = require('path');
 const { isDev } = require('../config/index.cjs');
 const { getOverlayPosition } = require('../services/display_utils.cjs');
 
-const OVERLAY_WIDTH  = 540;
-const OVERLAY_HEIGHT = 460;
+const OVERLAY_WIDTH  = 500;
+const OVERLAY_HEIGHT = 280;
 
 let _overlayWindow     = null;
 let _crashCallback     = null;

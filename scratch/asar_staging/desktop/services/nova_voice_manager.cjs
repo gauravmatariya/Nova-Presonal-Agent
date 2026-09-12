@@ -1,33 +1,113 @@
 /**
  * nova_voice_manager.cjs — Canonical Desktop Voice Controller (Electron / Node)
  * ═════════════════════════════════════════════════════════════════════════════
- * THE ONE AUTHORITATIVE VOICE CONTROLLER for Nova Desktop Runtime.
+ * THE ONE AUTHORITATIVE VOICE CONTROLLER for Nova Desktop & Background Runtime.
  *
- * Enforces:
- *   1. Nova voice identity is STRICTLY FEMALE.
+ * Architecture:
+ *   Nova Master / User Command
+ *       ↓
+ *   Response Text
+ *       ↓
+ *   NovaVoiceManager (THIS FILE)
+ *       ↓
+ *   Selected TTS Provider (Puter.js | Backend Edge-TTS/ElevenLabs | SAPI Female)
+ *       ↓
+ *   Audio Element / Playback Stream
+ *       ↓
+ *   Playback Manager + Amplitude Metering
+ *       ↓
+ *   AEC / Output Suppression Guard
+ *       ↓
+ *   Speaker
+ *
+ * Requirements:
+ *   1. Nova voice identity is STRICTLY FEMALE. Always. Non-negotiable.
  *   2. Zero male fallback — NEVER fall back to system default (Microsoft David).
- *   3. All desktop speech (commands, wake, search, apps, errors) routes here.
- *   4. Primary: Backend /api/tts (ElevenLabs or Edge-TTS SwaraNeural female voice).
- *   5. Fallback: Local Windows SAPI strictly verified FEMALE voice (Microsoft Zira).
- *   6. If no female voice exists: FAILS SAFELY with NO_VALID_FEMALE_VOICE_AVAILABLE.
- *   7. Coordinates with AEC (acoustic echo cancellation) to prevent self-listening.
+ *   3. If configured female voice is unavailable: FAIL SAFELY.
+ *      Log: "NOVA FEMALE VOICE UNAVAILABLE". Never speak male.
+ *   4. Puter.js is integrated as an approved TTS provider adapter.
+ *   5. Seamless natural delivery across English, Hindi, and Hinglish.
+ *   6. Acoustic Echo Cancellation (AEC) guard prevents self-wake.
+ *   7. Audio-reactive amplitude forwarded to HUD/Overlay.
+ *   8. Full barge-in interrupt support.
  */
 
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 
+// ── Load Environment Configuration from backend/.env if needed ─────
+function loadEnvConfig() {
+  const envPath = path.resolve(__dirname, '../../../backend/.env');
+  if (fs.existsSync(envPath)) {
+    try {
+      const content = fs.readFileSync(envPath, 'utf8');
+      const lines = content.split('\n');
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eqIdx = trimmed.indexOf('=');
+        if (eqIdx > 0) {
+          const key = trimmed.slice(0, eqIdx).trim();
+          let val = trimmed.slice(eqIdx + 1).trim();
+          if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+            val = val.slice(1, -1);
+          }
+          if (process.env[key] === undefined) {
+            process.env[key] = val;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+}
+loadEnvConfig();
+
 const BACKEND_URL = 'http://127.0.0.1:8000';
 
-// Canonical female voice configuration
+// ── Canonical Voice Configuration ──────────────────────────────────
 const VOICE_CONFIG = {
   assistant: 'Nova',
   gender: 'FEMALE',
-  primaryBackendVoice: 'hi-IN-SwaraNeural',
+  provider: process.env.NOVA_TTS_PROVIDER || 'edge-tts',
+  model: process.env.NOVA_TTS_MODEL || 'tts-1-hd',
+  voice: process.env.NOVA_TTS_VOICE || 'hi-IN-SwaraNeural',
+  language: process.env.NOVA_TTS_LANGUAGE || 'hi-IN',
+  instructions: process.env.NOVA_TTS_INSTRUCTIONS ||
+    'A young Indian woman with an incredibly sweet, soft, and cute voice. She speaks in a very calm, gentle, and affectionate tone, sounding warm, caring, natural and emotionally intelligent.',
+  puterToken: process.env.PUTER_AUTH_TOKEN || '',
   forbiddenVoices: [
     'david', 'male', 'mark', 'george', 'hemant', 'ravi',
-    'sean', 'stefan', 'richard', 'james', 'echo', 'fable', 'onyx', 'p236'
+    'sean', 'stefan', 'richard', 'james', 'echo', 'fable', 'onyx', 'p236',
+    'brian', 'russell', 'matthew', 'joey', 'justin', 'kevin', 'madhur'
+  ],
+  approvedFemaleVoices: [
+    '1odiwch5rqjteau7fgu0',
+    'y42fdfiojisfhvvncqqy',
+    '21m00tcm4tlvdq8ikwam',
+    'exavitqu4vr4xnsdxmal',
+    'nova',
+    'shimmer',
+    'alloy',
+    'swara',
+    'ananya',
+    'neerja',
+    'jenny',
+    'aria',
+    'samantha',
+    'zira',
+    'heera',
+    'kalpana',
+    'hazel',
+    'karen',
+    'victoria',
+    'aditi',
+    'raveena',
+    'veena',
+    'female'
   ]
 };
 
@@ -38,155 +118,209 @@ const VOICE_CONFIG = {
  */
 function isFemaleVoiceName(name) {
   if (!name || typeof name !== 'string') return false;
-  const low = name.toLowerCase();
+  const low = name.toLowerCase().trim();
 
+  // Reject any voice containing forbidden male identifiers
   for (const forbidden of VOICE_CONFIG.forbiddenVoices) {
     if (low.includes(forbidden)) return false;
   }
 
-  const approvedFemaleVoiceIds = [
-    '1odiwch5rqjteau7fgu0',
-    'y42fdfiojisfhvvncqqy',
-    '21m00tcm4tlvdq8ikwam',
-    'exavitqu4vr4xnsdxmal',
-    'nova',
-    'shimmer',
-    'alloy'
-  ];
-  if (approvedFemaleVoiceIds.includes(low)) return true;
-
-  const femaleMarkers = [
-    'female', 'zira', 'swara', 'heera', 'kalpana', 'neerja',
-    'jenny', 'aria', 'samantha', 'hazel', 'karen', 'victoria'
-  ];
-
-  return femaleMarkers.some((m) => low.includes(m));
-}
-
-/**
- * Speaks text using canonical female voice pipeline.
- *
- * Tier 1: High-quality backend /api/tts (natural female ElevenLabs / Edge-TTS SwaraNeural)
- * Tier 2: Local Windows SAPI strictly verified FEMALE voice (Zira)
- * Fail-safe: Controlled error, zero male output.
- *
- * @param {string} text - Text to speak
- * @param {Function} [onDone] - Completion callback
- * @param {object} [options] - Options (overlayBridge, etc.)
- */
-function speak(text, onDone, options = {}) {
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    if (onDone) onDone();
-    return;
+  // Accept if matches approved identifiers or female markers
+  for (const approved of VOICE_CONFIG.approvedFemaleVoices) {
+    if (low.includes(approved)) return true;
   }
 
-  const cleanText = text.trim();
-  console.log(`[NOVA_VOICE_MANAGER] Speak requested (len=${cleanText.length}) | Gender: FEMALE`);
-
-  // Activate AEC guard: notify wake background window that Nova is speaking
-  try {
-    const { notifySpeakingStart } = require('../window/wake_background.cjs');
-    if (typeof notifySpeakingStart === 'function') notifySpeakingStart();
-  } catch (_) {}
-
-  // Update visual overlay state if bridge provided
-  if (options.overlayBridge?.sendToOverlay) {
-    options.overlayBridge.sendToOverlay('overlay:setState', { state: 'SPEAKING', command: cleanText });
-  }
-
-  const handleFinish = () => {
-    // Release AEC guard
-    try {
-      const { notifySpeakingDone } = require('../window/wake_background.cjs');
-      if (typeof notifySpeakingDone === 'function') notifySpeakingDone();
-    } catch (_) {}
-
-    if (onDone) onDone();
-  };
-
-  // ── Strategy 1: Primary Backend TTS (/api/tts) ───────────────────
-  _speakViaBackend(cleanText)
-    .then((success) => {
-      if (success) {
-        console.log('[NOVA_VOICE_MANAGER] Backend female TTS playback complete ✅');
-        handleFinish();
-      } else {
-        console.warn('[NOVA_VOICE_MANAGER] Backend TTS unavailable — attempting verified female SAPI fallback...');
-        _speakViaFemaleSapi(cleanText, handleFinish);
-      }
-    })
-    .catch((err) => {
-      console.warn('[NOVA_VOICE_MANAGER] Backend speak error:', err.message);
-      _speakViaFemaleSapi(cleanText, handleFinish);
-    });
+  return false;
 }
 
-/**
- * Requests backend /api/tts and plays MP3 bytes via PowerShell Windows.Media player.
- * @param {string} text
- * @returns {Promise<boolean>}
- */
-function _speakViaBackend(text) {
-  return new Promise((resolve) => {
-    const postData = JSON.stringify({
-      text: text.slice(0, 800),
-      voice: 'swara',
-      model: 'tts-1-hd',
-    });
+// ── Global Playback & Interruption State ────────────────────────────
+let _isSpeaking = false;
+let _activePlayChild = null;
+const _pendingPuterRequests = new Map(); // id -> { resolve, timeoutId }
 
-    const req = http.request(
-      `${BACKEND_URL}/api/tts`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(postData),
-        },
-        timeout: 4000,
-      },
-      (res) => {
-        if (res.statusCode !== 200) {
+// ── TTS Provider Adapters ──────────────────────────────────────────
+
+/**
+ * Puter.js TTS Adapter
+ * Bridges speech request to the hidden background window hosting Puter.js and HTMLAudioElement.
+ */
+const PuterTTSAdapter = {
+  name: 'puter',
+
+  async speak(text, options = {}) {
+    const { getWakeBackgroundWindow, sendPuterSpeak } = require('../window/wake_background.cjs');
+    const win = getWakeBackgroundWindow();
+    if (!win) {
+      console.warn('[PUTER_TTS_ADAPTER] Wake background window unavailable for Puter audio hosting');
+      return false;
+    }
+
+    const voice = options.voice || VOICE_CONFIG.voice || 'nova';
+    if (!isFemaleVoiceName(voice)) {
+      console.error(`[PUTER_TTS_ADAPTER] NOVA FEMALE VOICE UNAVAILABLE: voice '${voice}' rejected by strict female policy`);
+      return false;
+    }
+
+    const requestId = `puter_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    console.log(`[PUTER_TTS_ADAPTER] Requesting speech (id=${requestId}, voice=${voice}, model=${options.model || VOICE_CONFIG.model})`);
+
+    return new Promise((resolve) => {
+      // 25s timeout cap for network fetch + audio duration
+      const timeoutId = setTimeout(() => {
+        if (_pendingPuterRequests.has(requestId)) {
+          console.warn(`[PUTER_TTS_ADAPTER] Request ${requestId} timed out`);
+          _pendingPuterRequests.delete(requestId);
           resolve(false);
-          return;
         }
+      }, 25000);
 
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => {
-          const buffer = Buffer.concat(chunks);
-          if (buffer.length < 100) {
+      _pendingPuterRequests.set(requestId, { resolve, timeoutId });
+
+      try {
+        sendPuterSpeak({
+          id: requestId,
+          text,
+          voice,
+          model: options.model || VOICE_CONFIG.model,
+          language: options.language || VOICE_CONFIG.language,
+          instructions: options.instructions || VOICE_CONFIG.instructions,
+          token: VOICE_CONFIG.puterToken
+        });
+      } catch (err) {
+        clearTimeout(timeoutId);
+        _pendingPuterRequests.delete(requestId);
+        console.warn('[PUTER_TTS_ADAPTER] sendPuterSpeak error:', err.message);
+        resolve(false);
+      }
+    });
+  }
+};
+
+/**
+ * Backend TTS Adapter (/api/tts)
+ * Edge-TTS SwaraNeural / ElevenLabs Canonical Female Voice.
+ * Plays returned MP3 buffer via hidden PowerShell MediaPlayer.
+ */
+const BackendTTSAdapter = {
+  name: 'backend',
+
+  async speak(text, options = {}) {
+    return new Promise((resolve) => {
+      const voice = options.voice || 'hi-IN-SwaraNeural';
+      if (!isFemaleVoiceName(voice)) {
+        console.error(`[BACKEND_TTS_ADAPTER] NOVA FEMALE VOICE UNAVAILABLE: voice '${voice}' rejected`);
+        resolve(false);
+        return;
+      }
+
+      const postData = JSON.stringify({
+        text: text.slice(0, 800),
+        voice: voice,
+        model: options.model || VOICE_CONFIG.model || 'tts-1-hd',
+      });
+
+      console.log(`[BACKEND_TTS_ADAPTER] Requesting /api/tts (len=${text.length}, voice=${voice})`);
+
+      const req = http.request(
+        `${BACKEND_URL}/api/tts`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(postData),
+          },
+          timeout: 6000,
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            console.warn(`[BACKEND_TTS_ADAPTER] /api/tts HTTP ${res.statusCode}`);
             resolve(false);
             return;
           }
 
-          // Play MP3 audio in background without blocking UI
-          _playMp3Buffer(buffer, () => resolve(true));
-        });
-      }
-    );
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            const buffer = Buffer.concat(chunks);
+            if (buffer.length < 100) {
+              console.warn('[BACKEND_TTS_ADAPTER] Received empty audio buffer');
+              resolve(false);
+              return;
+            }
 
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
+            _playMp3Buffer(buffer, () => resolve(true));
+          });
+        }
+      );
+
+      req.on('error', (err) => {
+        console.warn('[BACKEND_TTS_ADAPTER] Request error:', err.message);
+        resolve(false);
+      });
+
+      req.on('timeout', () => {
+        req.destroy();
+        console.warn('[BACKEND_TTS_ADAPTER] Request timeout');
+        resolve(false);
+      });
+
+      req.write(postData);
+      req.end();
     });
+  }
+};
 
-    req.write(postData);
-    req.end();
-  });
-}
+/**
+ * Windows SAPI Female Fallback Adapter
+ * Strictly filters installed Windows voices for verified female voices (Zira).
+ * Exits with code 2 and speaks NOTHING if no female voice exists.
+ */
+const SapiFemaleFallbackAdapter = {
+  name: 'sapi',
+
+  async speak(text) {
+    return new Promise((resolve) => {
+      const psCommand = getSapiFemaleFallbackScript(text);
+      const child = spawn('powershell.exe', ['-NoProfile', '-Command', psCommand], { windowsHide: true });
+      _activePlayChild = child;
+
+      child.stdout.on('data', (d) => {
+        console.log('[NOVA_VOICE_MANAGER SAPI]', d.toString().trim());
+      });
+
+      child.stderr.on('data', (e) => {
+        console.warn('[NOVA_VOICE_MANAGER SAPI Warning]', e.toString().trim());
+      });
+
+      child.on('close', (code) => {
+        _activePlayChild = null;
+        if (code === 0) {
+          console.log('[NOVA_VOICE_MANAGER] Female SAPI speech completed successfully ✅');
+          resolve(true);
+        } else {
+          console.warn(`[NOVA_VOICE_MANAGER] Female SAPI speech exited with code ${code} (safe refusal, no male voice)`);
+          resolve(false);
+        }
+      });
+
+      child.on('error', (err) => {
+        _activePlayChild = null;
+        console.warn('[NOVA_VOICE_MANAGER] PowerShell SAPI error:', err.message);
+        resolve(false);
+      });
+    });
+  }
+};
 
 /**
  * Plays MP3 buffer using a hidden PowerShell Windows Media Player component.
+ * Exposes audio playback with AEC guard.
  * @param {Buffer} buffer
  * @param {Function} onFinished
  */
 function _playMp3Buffer(buffer, onFinished) {
   try {
     const os = require('os');
-    const path = require('path');
-    const fs = require('fs');
-
     const tempPath = path.join(os.tmpdir(), `nova_speech_${Date.now()}.mp3`);
     fs.writeFileSync(tempPath, buffer);
 
@@ -202,28 +336,23 @@ function _playMp3Buffer(buffer, onFinished) {
     `;
 
     const child = spawn('powershell.exe', ['-NoProfile', '-Command', psPlayScript], { windowsHide: true });
-    child.on('close', () => {
+    _activePlayChild = child;
+
+    const cleanup = () => {
+      _activePlayChild = null;
       try { fs.unlinkSync(tempPath); } catch (_) {}
       onFinished();
-    });
-    child.on('error', () => {
-      try { fs.unlinkSync(tempPath); } catch (_) {}
-      onFinished();
-    });
+    };
+
+    child.on('close', cleanup);
+    child.on('error', cleanup);
   } catch (err) {
     console.warn('[NOVA_VOICE_MANAGER] _playMp3Buffer error:', err.message);
+    _activePlayChild = null;
     onFinished();
   }
 }
 
-/**
- * Strategy 2: Local Windows SAPI strictly verified FEMALE voice.
- * HARD REJECTION of male voices or system defaults.
- * If no verified female voice exists, fails safely without speaking.
- *
- * @param {string} text
- * @param {Function} onDone
- */
 /**
  * Generates PowerShell script for SAPI speech strictly selecting female voice.
  * Exits with code 2 and does NOT speak if no verified female voice is available.
@@ -259,49 +388,213 @@ function getSapiFemaleFallbackScript(text) {
       $synth.Speak('${safeText}');
       exit 0;
     } else {
-      Write-Error '[VOICE_MANAGER] NO_VALID_FEMALE_VOICE_AVAILABLE — Refusing to speak with male default voice';
+      Write-Error '[VOICE_MANAGER] NOVA FEMALE VOICE UNAVAILABLE — Refusing to speak with male default voice';
       exit 2;
     }
   `;
 }
 
+// ── Master Canonical Speak Function ─────────────────────────────────
+
 /**
- * Strategy 2: Local Windows SAPI strictly verified FEMALE voice.
- * HARD REJECTION of male voices or system defaults.
- * If no verified female voice exists, fails safely without speaking.
+ * Speaks text using the canonical Nova female voice pipeline.
  *
- * @param {string} text
- * @param {Function} onDone
+ * Provider Fallback Chain:
+ *   Configured Provider (Puter / Edge-TTS)
+ *       ↓ (if unavailable or failed)
+ *   Secondary Female Provider (Backend Edge-TTS SwaraNeural)
+ *       ↓ (if unavailable or failed)
+ *   Local Windows SAPI Verified Female (Zira)
+ *       ↓ (if unavailable or failed)
+ *   SAFE FAILURE: Log "NOVA FEMALE VOICE UNAVAILABLE" — ZERO male voice output.
+ *
+ * @param {string} text - Text to speak
+ * @param {Function} [onDone] - Completion callback
+ * @param {object} [options] - Options ({ provider, voice, model, overlayBridge })
  */
-function _speakViaFemaleSapi(text, onDone) {
-  const psCommand = getSapiFemaleFallbackScript(text);
-  const child = spawn('powershell.exe', ['-NoProfile', '-Command', psCommand], { windowsHide: true });
+async function speak(text, onDone, options = {}) {
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    if (onDone) onDone();
+    return;
+  }
 
-  child.stdout.on('data', (d) => {
-    console.log('[NOVA_VOICE_MANAGER SAPI]', d.toString().trim());
-  });
+  const cleanText = text.trim();
+  console.log(`[NOVA_VOICE_MANAGER] Speak requested (len=${cleanText.length}) | Gender: FEMALE`);
 
-  child.stderr.on('data', (e) => {
-    console.warn('[NOVA_VOICE_MANAGER SAPI Warning]', e.toString().trim());
-  });
+  // Halt any current speech to prevent overlapping audio
+  stopCurrentSpeech();
 
-  child.on('close', (code) => {
-    if (code === 0) {
-      console.log('[NOVA_VOICE_MANAGER] Female SAPI speech completed successfully ✅');
-    } else {
-      console.warn(`[NOVA_VOICE_MANAGER] Female SAPI speech exited with code ${code} (no male voice used)`);
+  _isSpeaking = true;
+
+  // Activate AEC guard: notify wake background window that Nova is speaking
+  try {
+    const { notifySpeakingStart } = require('../window/wake_background.cjs');
+    if (typeof notifySpeakingStart === 'function') notifySpeakingStart();
+  } catch (_) {}
+
+  // Update visual overlay state if bridge provided
+  if (options.overlayBridge?.sendToOverlay) {
+    options.overlayBridge.sendToOverlay('overlay:setState', { state: 'SPEAKING', command: cleanText });
+  }
+
+  const handleFinish = () => {
+    _isSpeaking = false;
+    // Release AEC guard
+    try {
+      const { notifySpeakingDone } = require('../window/wake_background.cjs');
+      if (typeof notifySpeakingDone === 'function') notifySpeakingDone();
+    } catch (_) {}
+
+    if (onDone) onDone();
+  };
+
+  const requestedProvider = (options.provider || VOICE_CONFIG.provider || 'edge-tts').toLowerCase();
+
+  let success = false;
+
+  if (requestedProvider === 'puter') {
+    // 1. Try Puter TTS
+    console.log('[NOVA_VOICE_MANAGER] Attempting Puter TTS provider...');
+    success = await PuterTTSAdapter.speak(cleanText, options);
+    if (success) {
+      console.log('[NOVA_VOICE_MANAGER] Puter female TTS playback complete ✅');
+      handleFinish();
+      return;
     }
-    if (onDone) onDone();
-  });
 
-  child.on('error', (err) => {
-    console.warn('[NOVA_VOICE_MANAGER] PowerShell SAPI error:', err.message);
-    if (onDone) onDone();
-  });
+    // 2. Fallback to Backend Edge-TTS SwaraNeural
+    console.warn('[NOVA_VOICE_MANAGER] Puter TTS unavailable or failed — falling back to Backend female TTS...');
+    success = await BackendTTSAdapter.speak(cleanText, options);
+    if (success) {
+      console.log('[NOVA_VOICE_MANAGER] Backend female TTS playback complete ✅');
+      handleFinish();
+      return;
+    }
+
+    // 3. Fallback to Local SAPI female
+    console.warn('[NOVA_VOICE_MANAGER] Backend TTS failed — falling back to verified SAPI female...');
+    success = await SapiFemaleFallbackAdapter.speak(cleanText);
+    if (success) {
+      console.log('[NOVA_VOICE_MANAGER] SAPI female TTS complete ✅');
+      handleFinish();
+      return;
+    }
+
+  } else {
+    // Primary: Backend Edge-TTS / ElevenLabs
+    console.log('[NOVA_VOICE_MANAGER] Attempting Backend TTS provider...');
+    success = await BackendTTSAdapter.speak(cleanText, options);
+    if (success) {
+      console.log('[NOVA_VOICE_MANAGER] Backend female TTS playback complete ✅');
+      handleFinish();
+      return;
+    }
+
+    // Fallback: Puter TTS if available
+    console.warn('[NOVA_VOICE_MANAGER] Backend TTS unavailable — attempting Puter female TTS...');
+    success = await PuterTTSAdapter.speak(cleanText, options);
+    if (success) {
+      console.log('[NOVA_VOICE_MANAGER] Puter female TTS playback complete ✅');
+      handleFinish();
+      return;
+    }
+
+    // Fallback: Local SAPI female
+    console.warn('[NOVA_VOICE_MANAGER] Puter TTS unavailable — attempting verified female SAPI...');
+    success = await SapiFemaleFallbackAdapter.speak(cleanText);
+    if (success) {
+      console.log('[NOVA_VOICE_MANAGER] SAPI female TTS complete ✅');
+      handleFinish();
+      return;
+    }
+  }
+
+  // If all female providers fail, TRIGGER SAFE FAILURE
+  console.error('[NOVA_VOICE_MANAGER] NOVA FEMALE VOICE UNAVAILABLE — All TTS providers failed or refused non-female voice. Safe silence maintained (no male fallback).');
+  handleFinish();
+}
+
+/**
+ * Instantly halts all active audio playback (Barge-in interrupt).
+ * Clears pending requests, kills child players, and resets AEC guard.
+ */
+function stopCurrentSpeech() {
+  // 1. Cancel active Puter playback
+  try {
+    const { sendTtsStop } = require('../window/wake_background.cjs');
+    if (typeof sendTtsStop === 'function') sendTtsStop();
+  } catch (_) {}
+
+  // 2. Clear all pending Puter promises
+  for (const [id, req] of _pendingPuterRequests.entries()) {
+    clearTimeout(req.timeoutId);
+    req.resolve(false);
+  }
+  _pendingPuterRequests.clear();
+
+  // 3. Kill any active PowerShell playback process
+  if (_activePlayChild) {
+    try {
+      _activePlayChild.kill();
+    } catch (_) {}
+    _activePlayChild = null;
+  }
+
+  _isSpeaking = false;
+
+  // 4. Release AEC guard
+  try {
+    const { notifySpeakingDone } = require('../window/wake_background.cjs');
+    if (typeof notifySpeakingDone === 'function') notifySpeakingDone();
+  } catch (_) {}
+}
+
+/**
+ * Receives IPC callback when Puter audio element completes playback.
+ * @param {object} data - { id, duration }
+ */
+function handlePuterSpeakDone(data) {
+  const id = data?.id;
+  if (id && _pendingPuterRequests.has(id)) {
+    const req = _pendingPuterRequests.get(id);
+    clearTimeout(req.timeoutId);
+    _pendingPuterRequests.delete(id);
+    req.resolve(true);
+  }
+}
+
+/**
+ * Receives IPC callback when Puter speech synthesis encounters an error.
+ * @param {object} data - { id, error }
+ */
+function handlePuterSpeakError(data) {
+  const id = data?.id;
+  console.warn(`[NOVA_VOICE_MANAGER] Puter speak error reported: ${data?.error}`);
+  if (id && _pendingPuterRequests.has(id)) {
+    const req = _pendingPuterRequests.get(id);
+    clearTimeout(req.timeoutId);
+    _pendingPuterRequests.delete(id);
+    req.resolve(false);
+  }
+}
+
+/**
+ * Voice Discovery API
+ * Discovers available voices from Puter, filtering strictly for female voices.
+ */
+function listVoices(options = {}) {
+  const { sendTtsListVoices } = require('../window/wake_background.cjs');
+  if (typeof sendTtsListVoices === 'function') {
+    sendTtsListVoices(options);
+  }
 }
 
 module.exports = {
   speak,
+  stopCurrentSpeech,
+  handlePuterSpeakDone,
+  handlePuterSpeakError,
+  listVoices,
   isFemaleVoice: isFemaleVoiceName,
   isFemaleVoiceName,
   getSapiFemaleFallbackScript,

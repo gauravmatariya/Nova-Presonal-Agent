@@ -169,17 +169,27 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
                 if (text) {
                   lastReply = text;
                   sendToOverlay('overlay:setTranscript', { text });
+                  sendToOverlay('overlay:setState', { state: 'RESPONDING', command: text });
                 }
               } else if (etype === 'status') {
                 // Status update from planner (e.g., PLANNING, DISPATCHING, VERIFYING)
                 const statusText = event.message || event.status || '';
                 if (statusText) {
+                  const upper = statusText.toUpperCase();
+                  if (upper.includes('VERIF') || upper.includes('CHECK')) {
+                    sendToOverlay('overlay:setState', { state: 'VERIFYING' });
+                  } else if (upper.includes('EXEC') || upper.includes('WORK') || upper.includes('RUN')) {
+                    sendToOverlay('overlay:setState', { state: 'EXECUTING' });
+                  } else {
+                    sendToOverlay('overlay:setState', { state: 'THINKING' });
+                  }
                   sendToOverlay('overlay:setTranscript', { text: statusText });
                 }
               } else if (etype === 'actions') {
                 // Actions executed by agents
                 const actions = event.actions || [];
                 console.log(`[CommandExecutor] Agent actions received: ${JSON.stringify(actions).substring(0, 200)}`);
+                sendToOverlay('overlay:setState', { state: 'EXECUTING' });
               } else if (etype === 'done') {
                 // Final completion event
                 const fullText = event.full_text || lastReply || 'Kaam ho gaya Boss.';
@@ -201,7 +211,7 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
           console.log(`[CommandExecutor] Master Intelligence response complete (len: ${reply.length})`);
 
           sendToOverlay('overlay:setTranscript', { text: reply });
-          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
+          sendToOverlay('overlay:setState', { state: 'RESPONDING', command: reply });
 
           speakResponse(reply, () => {
             handleTaskComplete(overlayBridge, isLive);

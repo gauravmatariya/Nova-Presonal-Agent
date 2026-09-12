@@ -525,8 +525,8 @@ class HybridBrain(BrainProvider):
         # === 6. OpenRouter (fallback for everything) ===
         if _is_openrouter:
             try:
-                # Use OpenRouter as generic fallback
-                or_model = "google/gemini-2.5-flash"  # best free model on OR
+                # Use OpenRouter as generic fallback with active free model
+                or_model = os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:free")
                 or_brain = OpenAIBrain(model=or_model)
                 if or_brain.health().get("ok"):
                     self._providers["openrouter"] = or_brain
@@ -773,7 +773,7 @@ class NvidiaBrain(BrainProvider):
     NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
     def __init__(self, model: str = None):
-        self.model = model or "meta/llama-3.1-70b-instruct"
+        self.model = model or "meta/llama-3.2-11b-vision-instruct"
         self.api_key = os.environ.get("NVIDIA_API_KEY")
 
     def chat(self, messages: List[Dict], system_prompt: str = "") -> str:

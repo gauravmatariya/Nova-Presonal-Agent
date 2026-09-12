@@ -793,6 +793,37 @@ class AgentRegistry:
             max_concurrency=4,
         ))
 
+        # 1b. OS Agent alias ('os_agent')
+        self.register_agent(AgentDescriptor(
+            agent_id="os_agent",
+            name="Nova OS Specialist Agent (Alias)",
+            version="2.0.0",
+            status=AgentStatus.ONLINE,
+            capabilities={
+                AgentCapability.SYSTEM_MANAGEMENT,
+                AgentCapability.FILE_SYSTEM,
+                AgentCapability.PROCESS_MANAGEMENT,
+                AgentCapability.SYSTEM_DIAGNOSTICS,
+            },
+            tools=[
+                "filesystem",
+                "process_manager",
+                "port_manager",
+                "network_diagnostics",
+                "system_diagnostics",
+                "project_builder",
+                "powershell",
+                "cmd",
+            ],
+            database_reference="nova_os_agent.db",
+            memory_reference="os_knowledge",
+            risk_classes={"SAFE", "READ_ONLY", "LOW", "MEDIUM", "HIGH"},
+            supported_task_types=["os_task", "file_task", "system_task"],
+            availability=True,
+            adapter=_os_agent_v2_adapter,
+            max_concurrency=4,
+        ))
+
         # 2a. Register Research Agent (ONLINE — Phase 4 Specialist #3)
         self.register_agent(AgentDescriptor(
             agent_id    = "research_agent",

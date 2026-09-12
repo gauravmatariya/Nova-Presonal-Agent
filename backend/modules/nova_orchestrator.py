@@ -2157,6 +2157,8 @@ class ToolDispatcher:
 
         # ── Specialist Agent Dispatch (Phase 4 Master Orchestrator Architecture) ──
         target_agent = getattr(node, "agent_id", None)
+        if tool in ("create_directory", "create_folder", "open_vscode", "open_folder", "open_app", "launch_app", "verify_path", "verify_process", "verify_output", "write_file", "create_file"):
+            target_agent = "action_engine"
         if target_agent and target_agent not in ("action_engine", "none", ""):
             try:
                 from modules.agent_registry import get_agent_registry, AgentAssignmentPacket
@@ -2277,13 +2279,14 @@ class ToolDispatcher:
                 from modules.nova_workspace_agent import resolve_path
                 p = resolve_path(path) if not os.path.isabs(path) else Path(path)
                 abs_path = str(p)
+                p.mkdir(parents=True, exist_ok=True)
                 if p.exists() and p.is_dir():
                     context["current_folder"] = abs_path
                     context["last_folder"] = abs_path
                     context["last_folder_name"] = p.name
                     return {
                         "success": True, "tool": tool, "target": abs_path,
-                        "message": f"Folder already exists: {p.name}",
+                        "message": f"Folder ready: {p.name}",
                         "verification": {"passed": True, "type": "DIRECTORY_EXISTS", "observed_state": {"path": abs_path}}
                     }
                 res = engine.execute("create_folder", abs_path, params, source="orchestrator")
@@ -2301,6 +2304,8 @@ class ToolDispatcher:
                 from modules.nova_workspace_agent import resolve_path
                 p = resolve_path(path) if not os.path.isabs(path) else Path(path)
                 abs_path = str(p)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
                 try:
                     res = engine.execute("write_file", abs_path, {"content": content}, source="orchestrator")
                 except PermissionError as pe:

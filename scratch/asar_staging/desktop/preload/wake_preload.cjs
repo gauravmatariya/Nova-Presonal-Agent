@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:timeout',
       'wake:state-change',
       'wake:vad-state',
+      'tts:puter-speak-done',
+      'tts:puter-speak-error',
+      'tts:list-voices-result',
+      'tts:audio-amplitude',
     ];
     if (allowed.includes(channel)) {
       ipcRenderer.send(channel, data);
@@ -47,6 +51,9 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:nova-speaking-done',
       'wake:set-live-mode',
       'wake:reset-to-standby',
+      'tts:puter-speak',
+      'tts:stop',
+      'tts:list-voices',
     ];
     if (allowed.includes(channel)) {
       ipcRenderer.on(channel, (event, data) => callback(data));

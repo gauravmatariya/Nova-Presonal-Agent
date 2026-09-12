@@ -236,8 +236,9 @@ def _extract_json(raw: str) -> list:
 
 def _extract_name(message: str) -> str:
     patterns = [
+        r'([A-Za-z0-9_\-]{1,30})\s+naam\s+(?:ka|ki|ke|se)\b',
+        r'(?:named?|called?)\s+["\']?([A-Za-z0-9_\-]{1,30})["\']?',
         r'(?:folder|project|directory)\s+["\']?([A-Za-z0-9_\-]{2,30})["\']?',
-        r'(?:named?|called?|naam\s+(?:ka|ki|ke|se)?)\s+["\']?([A-Za-z0-9_\-\s]{2,30})["\']?',
         r'([A-Za-z0-9_\-]{2,30})\s+(?:folder|project|directory)\b',
     ]
     action_verbs = {"create", "make", "open", "new", "build", "banao", "kholo", "mera", "ek", "the", "a", "this", "main_py", "python", "code"}
@@ -245,7 +246,7 @@ def _extract_name(message: str) -> str:
         m = re.search(pat, message, re.IGNORECASE)
         if m:
             name = re.sub(r"[^\w\-]", "_", m.group(1).strip()).strip("_")
-            if name and len(name) > 1 and name.lower() not in action_verbs:
+            if name and len(name) >= 1 and name.lower() not in action_verbs:
                 return name
 
     # Fallback to general quotes if not code print
@@ -362,7 +363,8 @@ def _rule_based_plan(message: str) -> list:
         and not any(k in msg for k in ["hisaab", "calculate 1", "calculate 2", "calculate 3", "calculate 4", "calculate 5", "calculate 6", "calculate 7", "calculate 8", "calculate 9"])
     )
     if is_python_calc:
-        folder_name = "PythonCalculator"
+        extracted = _extract_name(msg)
+        folder_name = extracted if (extracted and extracted.lower() not in ("calculator", "calc", "code", "python")) else "PythonCalculator"
         project_dir = f"Desktop/{folder_name}"
         calc_code = (
             "# Calculator Module by Nova Master Planner\n"
@@ -420,7 +422,7 @@ def _rule_based_plan(message: str) -> list:
             "params": {"path": project_dir},
             "dependencies": [],
             "critical": True,
-            "speak_on_start": "Samajh gaya Sir. Python calculator project setup kar rahi hoon...",
+            "speak_on_start": f"Samajh gaya Sir. {folder_name} project setup kar rahi hoon...",
             "speak_on_success": "Project directory ready hai.",
         })
         t2 = tid()
@@ -432,13 +434,30 @@ def _rule_based_plan(message: str) -> list:
             "dependencies": [t1],
             "critical": True,
         })
+
+        has_vscode = any(k in msg for k in ["vs code", "vscode", "visual studio code", "code editor"])
+        code_dep = [t2]
+        if has_vscode:
+            t_vsc = tid()
+            tasks.append({
+                "task_id": t_vsc,
+                "description": f"Open project in VS Code: {project_dir}",
+                "tool": "open_vscode",
+                "params": {"path": project_dir},
+                "dependencies": [t2],
+                "critical": False,
+                "speak_on_start": "VS Code me project open kar rahi hoon...",
+                "speak_on_success": "VS Code khul gaya.",
+            })
+            code_dep = [t2, t_vsc]
+
         t3 = tid()
         tasks.append({
             "task_id": t3,
             "description": "Generate calculator.py implementation with full arithmetic operations",
             "tool": "write_file",
             "params": {"path": f"{project_dir}/calculator.py", "content": calc_code},
-            "dependencies": [t2],
+            "dependencies": code_dep,
             "critical": True,
             "speak_on_start": "Calculator implementation code generate ho raha hai...",
             "speak_on_success": "calculator.py successfully create ho gayi!",
