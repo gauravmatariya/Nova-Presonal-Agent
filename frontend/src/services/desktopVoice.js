@@ -68,8 +68,23 @@ export const LIVE_STATE = {
 };
 
 // ── 2. Centralized Voice Configuration ──────────────────────────────
+
+/**
+ * FINAL_SILENCE_MS — Authoritative 4-Second Silence Endpointing Threshold.
+ *
+ * Nova finalizes and processes the user utterance only after this many
+ * milliseconds of CONTINUOUS uninterrupted silence following detected speech.
+ *
+ * Natural pauses (< 4s) are tolerated and recording continues.
+ * Only a true 4-second silence marks command completion.
+ *
+ * DO NOT change this value or scatter hard-coded values elsewhere.
+ * All silence timers must reference this single constant.
+ */
+export const FINAL_SILENCE_MS = 4000;
+
 export const DESKTOP_VOICE_CONFIG = {
-  silenceTimeoutMs:       2000,   // Wait ~2s silence after speech before finalizing
+  silenceTimeoutMs:       FINAL_SILENCE_MS, // 4s continuous silence required before finalizing (endpointing)
   speechThreshold:        0.022,  // RMS energy threshold for user speech
   bargeInThreshold:       0.090,  // RMS threshold baseline for user interruption during speaker output
   bargeInMinFrames:       4,      // Sustained 160ms of speech energy to prevent acoustic blips
@@ -460,7 +475,7 @@ class DesktopVoiceController {
     this._currentSessionId = this._createSessionId();
     this._recoveryAttempts = 0;
     this._warmupUntil = Date.now() + 600;
-    console.log(`[VOICE_SESSION_START] Starting continuous session ${this._currentSessionId}`);
+    console.log(`[VOICE_SESSION_START] ${new Date().toISOString()} — Starting continuous session ${this._currentSessionId} | FINAL_SILENCE_MS=${FINAL_SILENCE_MS}ms`);
 
     try {
       await this._ensureHardwareStream();
@@ -739,7 +754,7 @@ class DesktopVoiceController {
             this._utteranceStartTime = now;
             this._setState(LIVE_STATE.LIVE_USER_SPEAKING);
             this._listeners.onInterim?.('🎤 Listening...');
-            console.log(`[VOICE_SPEECH_START] User started speaking (RMS=${rms.toFixed(3)}, threshold=${dynamicSpeechThreshold.toFixed(3)})`);
+            console.log(`[VOICE_ACTIVITY_START] ${new Date().toISOString()} | RMS=${rms.toFixed(3)} threshold=${dynamicSpeechThreshold.toFixed(3)} | Session=${this._currentSessionId}`);
 
             this._startUtteranceRecording();
 
@@ -747,7 +762,7 @@ class DesktopVoiceController {
             this._maxDurationTimer = setTimeout(() => {
               if (this._state === LIVE_STATE.LIVE_USER_SPEAKING ||
                   this._state === LIVE_STATE.LIVE_WAITING_FOR_SILENCE) {
-                console.log('[VOICE_INFO] Max utterance duration reached, finalizing');
+                console.log(`[VOICE_INFO] ${new Date().toISOString()} | Max utterance duration (${this.config.maxUtteranceDurationMs}ms) reached, finalizing`);
                 this._finalizeUtterance();
               }
             }, this.config.maxUtteranceDurationMs);
@@ -763,19 +778,32 @@ class DesktopVoiceController {
 
       if (this._state === LIVE_STATE.LIVE_USER_SPEAKING) {
         if (rms >= dynamicSilenceThreshold) {
+          // Voice activity continues — log every ~1 second (~25 frames @ 40ms)
           this._consecutiveSilenceFrames = 0;
+          this._consecutiveContinueFrames = (this._consecutiveContinueFrames || 0) + 1;
+          if (this._consecutiveContinueFrames % 25 === 0) {
+            const speechDuration = now - this._utteranceStartTime;
+            console.log(`[VOICE_ACTIVITY_CONTINUE] ${new Date().toISOString()} | RMS=${rms.toFixed(3)} | SpeechDuration=${speechDuration}ms`);
+          }
         } else {
+          this._consecutiveContinueFrames = 0;
           this._consecutiveSilenceFrames += 1;
           if (this._consecutiveSilenceFrames >= 3) {
             this._consecutiveSilenceFrames = 0;
             this._silenceStartTime = now;
             this._setState(LIVE_STATE.LIVE_WAITING_FOR_SILENCE);
-            console.log(`[VOICE_SILENCE_WAIT] Silence detected. Waiting ${this.config.silenceTimeoutMs}ms before finalizing...`);
+            // ─── SILENCE_COUNTDOWN STATE (spec requirement) ────────────
+            // DO NOT process command yet. Keep showing Nova is still listening.
+            // Timer will fire only after FINAL_SILENCE_MS (4000ms) of continuous silence.
+            console.log(`[VOICE_ACTIVITY_END] ${new Date().toISOString()} | Speech ended, entering SILENCE_COUNTDOWN`);
+            console.log(`[SILENCE_TIMER_START] ${new Date().toISOString()} | Waiting ${this.config.silenceTimeoutMs}ms (${FINAL_SILENCE_MS}ms required) | Session=${this._currentSessionId}`);
 
+            // Guarantee only ONE finalization timer is active (race condition prevention)
             clearTimeout(this._silenceTimer);
             this._silenceTimer = setTimeout(() => {
               if (this._state === LIVE_STATE.LIVE_WAITING_FOR_SILENCE) {
-                console.log(`[VOICE_SPEECH_END] ${this.config.silenceTimeoutMs}ms silence confirmed. Finalizing utterance.`);
+                const actualSilence = Date.now() - this._silenceStartTime;
+                console.log(`[VOICE_FINALIZE] ${new Date().toISOString()} | ${actualSilence}ms continuous silence confirmed (threshold=${FINAL_SILENCE_MS}ms) | Session=${this._currentSessionId}`);
                 this._finalizeUtterance();
               }
             }, this.config.silenceTimeoutMs);
@@ -784,20 +812,28 @@ class DesktopVoiceController {
         return;
       }
 
-      // ── WAITING FOR 2-SECOND SILENCE (Requirement 8 & 14) ──────────
-      // If user resumes speaking during the 2-second wait: CANCEL TIMER!
+      // ── SILENCE_COUNTDOWN — waiting for FINAL_SILENCE_MS of continuous silence ──────────
+      // If user resumes speaking during the 4-second countdown: CANCEL TIMER, RESET!
       if (this._state === LIVE_STATE.LIVE_WAITING_FOR_SILENCE) {
         if (rms >= dynamicSilenceThreshold) {
           this._consecutiveSpeechFrames += 1;
           if (this._consecutiveSpeechFrames >= 2) {
+            const elapsedSilence = now - this._silenceStartTime;
             clearTimeout(this._silenceTimer);
             this._silenceTimer = null;
             this._consecutiveSpeechFrames = 0;
+            this._consecutiveContinueFrames = 0;
+            // Log reset with measured elapsed silence so devs can verify pause tolerance
+            console.log(`[SILENCE_TIMER_RESET] ${new Date().toISOString()} | Speech resumed after ${elapsedSilence}ms silence (< ${FINAL_SILENCE_MS}ms threshold) → timer CANCELLED | Session=${this._currentSessionId}`);
             this._setState(LIVE_STATE.LIVE_USER_SPEAKING);
-            console.log('[VOICE_SPEECH_RESUME] User continued speaking before 2s expired; silence timer cancelled');
           }
         } else {
           this._consecutiveSpeechFrames = 0;
+          // Log progress every ~1 second during countdown
+          const elapsed = now - this._silenceStartTime;
+          if (elapsed > 0 && elapsed % 1000 < 40) {
+            console.log(`[SILENCE_TIMER_PROGRESS] ${new Date().toISOString()} | Silence=${elapsed}ms / ${FINAL_SILENCE_MS}ms | Session=${this._currentSessionId}`);
+          }
         }
       }
     }, 40);
@@ -846,6 +882,8 @@ class DesktopVoiceController {
     const currentSession = this._currentSessionId;
     const activeSegmentId = this._currentSegmentId;
     const duration = Date.now() - this._utteranceStartTime;
+    const silenceDurationAtFinalize = this._silenceStartTime > 0 ? (Date.now() - this._silenceStartTime) : 0;
+    console.log(`[VOICE_FINALIZE] ${new Date().toISOString()} | Finalizing utterance | speechDuration=${duration}ms | silenceAtFinalize=${silenceDurationAtFinalize}ms | segment=${activeSegmentId}`);
     this._setState(LIVE_STATE.LIVE_PROCESSING);
     this._isCollectingUtterance = false;
 
@@ -959,9 +997,10 @@ class DesktopVoiceController {
         timestamp: now,
       };
 
-      console.log(`[VOICE_DISPATCH] "${cleanCommand}" (segment=${activeSegmentId}, stt=${sttEndTime - sttStartTime}ms, total=${totalTurnLatency}ms)`);
+      console.log(`[FINAL_TRANSCRIPT] ${new Date().toISOString()} | "${cleanCommand}" | segment=${activeSegmentId} | stt=${sttEndTime - sttStartTime}ms | totalLatency=${totalTurnLatency}ms`);
       this._listeners.onInterim?.(`🗣️ "${cleanCommand}"`);
 
+      console.log(`[COMMAND_PROCESS_START] ${new Date().toISOString()} | Dispatching complete transcript to Nova pipeline | segment=${activeSegmentId}`);
       try {
         this._listeners.onCommand?.(cleanCommand);
       } catch (e) {

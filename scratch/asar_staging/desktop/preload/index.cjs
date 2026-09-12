@@ -177,6 +177,9 @@ contextBridge.exposeInMainWorld('novaDesktop', {
   /** Explicitly hides the wake overlay window. */
   hideWakeOverlay: () => ipcRenderer.send('wake:hide-overlay'),
 
+  /** Closes current wake session and returns to standby cleanly. */
+  closeWakeSession: () => ipcRenderer.send('wake:close-session'),
+
   /** Shows the wake overlay window. */
   showWakeOverlay: () => ipcRenderer.send('wake:show-overlay'),
 

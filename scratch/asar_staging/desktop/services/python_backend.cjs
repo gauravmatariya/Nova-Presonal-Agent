@@ -8,17 +8,26 @@ const MAX_AUTO_RESTARTS = 3;
 let restartTimeout = null;
 let isStopping = false;
 
-const startPythonBackend = () => {
+const startPythonBackend = async () => {
   isStopping = false;
+
+  // If already running and healthy, reuse existing instance
+  try {
+    const alreadyUp = await checkHealth();
+    if (alreadyUp) {
+      console.log('[Nova Service] Python backend is already running and healthy on port 8000 — reusing instance');
+      return;
+    }
+  } catch (_) {}
+
   const backendPath = getBackendPath();
   const pythonExecutable = getPythonExecutable();
   
   console.log(`[Nova Service] Starting Python backend from: ${pythonExecutable}`);
   
-  // In dev, pythonExecutable is python.exe and we need to pass main.py. 
-  // In prod, pythonExecutable is nova_core.exe which runs standalone.
-  const isDev = require('../config/index.cjs').isDev;
-  const args = isDev ? ['main.py'] : [];
+  // If pythonExecutable is python.exe, pass main.py. In prod if nova_core.exe, it runs standalone.
+  const isPythonScript = pythonExecutable.toLowerCase().endsWith('python.exe');
+  const args = isPythonScript ? ['main.py'] : [];
   
   try {
     pythonProcess = spawn(pythonExecutable, args, {

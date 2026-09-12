@@ -307,6 +307,7 @@ if (!gotTheLock) {
 
     // Expose lazy main window opener globally for IPC handler
     app.__novaOpenMainWindow = openMainWindow;
+    app.__novaGetMainWindow = () => (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : null;
 
     // 3b. Setup Authoritative Hologram Presentation Manager
     let hologramWindow = null;

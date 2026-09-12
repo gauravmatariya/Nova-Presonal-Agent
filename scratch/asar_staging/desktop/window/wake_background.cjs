@@ -182,12 +182,21 @@ function getWakeBackgroundWindow() {
     : null;
 }
 
+/**
+ * Resets the wake background window to clean standby listening.
+ * Cancels any active utterance capture, clears timers, and re-arms wake word detection.
+ */
+function resetWakeToStandby() {
+  sendToWakeBackground('wake:reset-to-standby', {});
+}
+
 module.exports = {
   createWakeBackgroundWindow,
   destroyWakeBackgroundWindow,
   sendToWakeBackground,
   disableWake,
   enableWake,
+  resetWakeToStandby,
   notifySpeakingStart,
   notifySpeakingDone,
   getWakeBackgroundWindow,

@@ -310,18 +310,21 @@
 
     // ── State Palettes ──
     const THEMES = {
-      STANDBY:    { primary: '#00e5ff', secondary: '#8b5cf6', label: 'STANDBY', glow: 'rgba(0, 229, 255, 0.25)' },
-      WAKING:     { primary: '#00e5ff', secondary: '#fbbf24', label: 'WAKING UP', glow: 'rgba(0, 229, 255, 0.45)' },
-      LISTENING:  { primary: '#10ffaa', secondary: '#00e5ff', label: 'LISTENING...', glow: 'rgba(16, 255, 170, 0.50)' },
-      CAPTURING:  { primary: '#00e5ff', secondary: '#10ffaa', label: 'HEARING...', glow: 'rgba(0, 229, 255, 0.55)' },
-      LIVE:       { primary: '#10ffaa', secondary: '#00e5ff', label: 'LIVE LISTENING...', glow: 'rgba(16, 255, 170, 0.65)' },
-      PROCESSING: { primary: '#8b5cf6', secondary: '#ec4899', label: 'PROCESSING...', glow: 'rgba(139, 92, 246, 0.50)' },
-      SEARCHING:  { primary: '#fbbf24', secondary: '#00e5ff', label: 'SEARCHING...', glow: 'rgba(251, 191, 36, 0.50)' },
-      ACTING:     { primary: '#8b5cf6', secondary: '#00e5ff', label: 'ACTING...', glow: 'rgba(139, 92, 246, 0.45)' },
-      EXECUTING:  { primary: '#8b5cf6', secondary: '#00e5ff', label: 'EXECUTING...', glow: 'rgba(139, 92, 246, 0.45)' },
-      SPEAKING:   { primary: '#00e5ff', secondary: '#10ffaa', label: 'NOVA SPEAKING', glow: 'rgba(0, 229, 255, 0.50)' },
-      COLLAPSING: { primary: '#00e5ff', secondary: '#8b5cf6', label: '', glow: 'rgba(0, 229, 255, 0.15)' },
-      ERROR:      { primary: '#ff3366', secondary: '#f59e0b', label: 'TRY AGAIN', glow: 'rgba(255, 51, 102, 0.45)' },
+      STANDBY:              { primary: '#00e5ff', secondary: '#8b5cf6', label: 'STANDBY', glow: 'rgba(0, 229, 255, 0.25)' },
+      WAKE_DETECTED:        { primary: '#00e5ff', secondary: '#10ffaa', label: 'LISTENING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      ACTIVATING_OVERLAY:   { primary: '#00e5ff', secondary: '#10ffaa', label: 'LISTENING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      LISTENING:            { primary: '#10ffaa', secondary: '#00e5ff', label: 'LISTENING...', glow: 'rgba(16, 255, 170, 0.50)' },
+      USER_SPEAKING:        { primary: '#00e5ff', secondary: '#10ffaa', label: 'HEARING...', glow: 'rgba(0, 229, 255, 0.60)' },
+      WAITING_FOR_ENDPOINT: { primary: '#00e5ff', secondary: '#10ffaa', label: 'LISTENING...', glow: 'rgba(0, 229, 255, 0.55)' },
+      PROCESSING:           { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      RESPONDING:           { primary: '#00e5ff', secondary: '#10ffaa', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      SPEAKING:             { primary: '#00e5ff', secondary: '#10ffaa', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      LIVE_MODE:            { primary: '#10ffaa', secondary: '#00e5ff', label: 'LIVE MODE', glow: 'rgba(16, 255, 170, 0.65)' },
+      EXECUTING:            { primary: '#8b5cf6', secondary: '#00e5ff', label: 'EXECUTING...', glow: 'rgba(139, 92, 246, 0.45)' },
+      COLLAPSING:           { primary: '#00e5ff', secondary: '#8b5cf6', label: '', glow: 'rgba(0, 229, 255, 0.15)' },
+      CLOSING:              { primary: '#00e5ff', secondary: '#8b5cf6', label: '', glow: 'rgba(0, 229, 255, 0.15)' },
+      RETURN_TO_STANDBY:    { primary: '#00e5ff', secondary: '#8b5cf6', label: '', glow: 'rgba(0, 229, 255, 0.15)' },
+      ERROR:                { primary: '#ff3366', secondary: '#f59e0b', label: 'TRY AGAIN', glow: 'rgba(255, 51, 102, 0.45)' },
     };
 
     // ── State Management ──
@@ -352,10 +355,10 @@
       currentState = state || 'LISTENING';
       const theme = THEMES[currentState] || THEMES.LISTENING;
 
-      if (currentState === 'COLLAPSING') {
+      if (currentState === 'COLLAPSING' || currentState === 'CLOSING' || currentState === 'RETURN_TO_STANDBY') {
         statusLabel.textContent = '';
         rootEl.classList.add('hidden');
-        debugBadge.textContent = `STATE: COLLAPSING • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
+        debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
         setTimeout(() => {
           if (window.novaDesktop?.hideWakeOverlay) {
             window.novaDesktop.hideWakeOverlay();
@@ -364,11 +367,11 @@
         return;
       }
 
-      if (currentState === 'WAKING' || currentState === 'LISTENING') {
+      if (currentState === 'WAKE_DETECTED' || currentState === 'ACTIVATING_OVERLAY' || currentState === 'LISTENING') {
         wakeStartTime = performance.now();
       }
 
-      statusLabel.textContent = isLiveMode && currentState === 'LISTENING' ? 'LIVE LISTENING...' : theme.label;
+      statusLabel.textContent = isLiveMode && (currentState === 'LISTENING' || currentState === 'LIVE_MODE') ? 'LIVE LISTENING...' : theme.label;
       statusLabel.style.color = theme.primary;
       statusLabel.style.textShadow = `0 0 10px ${theme.primary}aa`;
 
@@ -392,7 +395,6 @@
     }
 
     // ── Toggle Live Mode (Real Integration) ──
-    let liveModeIdleTimer = null;
     function toggleLiveMode(forceVal) {
       isLiveMode = typeof forceVal === 'boolean' ? forceVal : !isLiveMode;
       liveToggle.classList.toggle('active', isLiveMode);
@@ -406,17 +408,6 @@
       } else if (window.novaDesktop?.notifyWakeState) {
         window.novaDesktop.notifyWakeState(currentState, { isLiveMode });
       }
-
-      if (!isLiveMode && currentState === 'LISTENING') {
-        clearTimeout(liveModeIdleTimer);
-        liveModeIdleTimer = setTimeout(() => {
-          if (!isLiveMode && currentState === 'LISTENING') {
-            closeOverlay();
-          }
-        }, 2000);
-      } else {
-        clearTimeout(liveModeIdleTimer);
-      }
     }
 
     liveToggle.addEventListener('click', (e) => {
@@ -424,7 +415,7 @@
       toggleLiveMode();
     });
 
-    // ── Dismiss Handler ──
+    // ── Dismiss / Close Handler (Requirement 12) ──
     dismissBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       closeOverlay();
@@ -433,10 +424,13 @@
     function closeOverlay() {
       if (rootEl.classList.contains('hidden')) return;
       rootEl.classList.add('hidden');
-      if (window.novaDesktop?.hideWakeOverlay) {
+      isLiveMode = false;
+      liveToggle.classList.remove('active');
+      liveText.textContent = 'LIVE MODE';
+      if (window.novaDesktop?.closeWakeSession) {
+        window.novaDesktop.closeWakeSession();
+      } else if (window.novaDesktop?.hideWakeOverlay) {
         window.novaDesktop.hideWakeOverlay();
-      } else if (window.novaDesktop?.notifyWakeState) {
-        window.novaDesktop.notifyWakeState('STANDBY', {});
       }
     }
 

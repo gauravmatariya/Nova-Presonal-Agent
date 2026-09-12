@@ -7,8 +7,14 @@ const appDataPath = app?.getPath ? app.getPath('userData') : path.join(process.e
 const logsPath = path.join(appDataPath, 'logs');
 
 
+const fs = require('fs');
+
 // The Python backend is either in the project root (dev) or packaged in resources (prod)
 const getBackendPath = () => {
+  const workspaceBackend = 'G:\\Nova Presonal Agent\\backend';
+  if (fs.existsSync(path.join(workspaceBackend, 'main.py'))) {
+    return workspaceBackend;
+  }
   if (isDev) {
     return path.join(__dirname, '..', '..', '..', 'backend');
   } else {
@@ -18,6 +24,10 @@ const getBackendPath = () => {
 
 const getPythonExecutable = () => {
   const base = getBackendPath();
+  const venvPython = path.join(base, 'venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(venvPython)) {
+    return venvPython;
+  }
   if (isDev) {
     return path.join(base, 'venv', 'Scripts', 'python.exe');
   } else {

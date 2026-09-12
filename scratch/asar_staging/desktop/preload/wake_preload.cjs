@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:command-captured',
       'wake:audio-level',
       'wake:timeout',
+      'wake:state-change',
+      'wake:vad-state',
     ];
     if (allowed.includes(channel)) {
       ipcRenderer.send(channel, data);
@@ -44,6 +46,7 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:nova-speaking-start',
       'wake:nova-speaking-done',
       'wake:set-live-mode',
+      'wake:reset-to-standby',
     ];
     if (allowed.includes(channel)) {
       ipcRenderer.on(channel, (event, data) => callback(data));

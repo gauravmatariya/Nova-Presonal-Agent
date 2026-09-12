@@ -121,7 +121,10 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
   sendToOverlay('overlay:setTranscript', { text: cleaned });
   sendToOverlay('overlay:setState', { state: 'PROCESSING', command: cleaned });
 
-  // Route directly to Nova Master Planner / Router via backend /api/chat
+  // Route through Nova Master Intelligence via backend /api/chat/stream (SSE)
+  // This streaming endpoint feeds through the FULL pipeline:
+  //   NovaRouter → NovaMasterPlanner → Agent Selection → Execution → Verification
+  // The overlay receives real-time status updates as the planner progresses.
   try {
     const postData = JSON.stringify({
       message: cleaned,
@@ -129,46 +132,94 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
     });
 
     const req = http.request(
-      `${BACKEND_URL}/api/chat`,
+      `${BACKEND_URL}/api/chat/stream`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(postData),
         },
-        timeout: 25000, // Generous timeout for multi-agent / developer / web planner execution
+        // No timeout for streaming — Master Planner may take 60s+ for complex tasks
+        // like "Python me calculator banao, run karo, test karo"
+        timeout: 0,
       },
       (res) => {
-        let body = '';
-        res.on('data', (c) => (body += c));
-        res.on('end', () => {
-          try {
-            const data = JSON.parse(body);
-            const reply = data.reply || data.response || 'Kaam ho gaya Boss.';
-            const provider = data.provider || 'nova_router';
-            console.log(`[CommandExecutor] Master Planner response received (provider: ${provider}, len: ${reply.length})`);
+        let lastReply = '';
+        let buffer = '';
 
-            sendToOverlay('overlay:setTranscript', { text: reply });
-            sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
+        res.on('data', (chunk) => {
+          buffer += chunk.toString();
 
-            speakResponse(reply, () => {
-              handleTaskComplete(overlayBridge, isLive);
-            });
-          } catch (parseErr) {
-            console.warn('[CommandExecutor] Response parse error:', parseErr.message);
-            const fallbackReply = 'Kaam ho gaya Boss!';
-            sendToOverlay('overlay:setState', { state: 'SPEAKING', command: fallbackReply });
-            speakResponse(fallbackReply, () => handleTaskComplete(overlayBridge, isLive));
+          // Parse SSE lines from the stream
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || ''; // Keep incomplete line
+
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const jsonStr = line.slice(6).trim();
+            if (!jsonStr) continue;
+
+            try {
+              const event = JSON.parse(jsonStr);
+              const etype = event.type;
+
+              if (etype === 'sentence') {
+                // Progressive text from Master Planner — show on overlay
+                const text = event.text || '';
+                if (text) {
+                  lastReply = text;
+                  sendToOverlay('overlay:setTranscript', { text });
+                }
+              } else if (etype === 'status') {
+                // Status update from planner (e.g., PLANNING, DISPATCHING, VERIFYING)
+                const statusText = event.message || event.status || '';
+                if (statusText) {
+                  sendToOverlay('overlay:setTranscript', { text: statusText });
+                }
+              } else if (etype === 'actions') {
+                // Actions executed by agents
+                const actions = event.actions || [];
+                console.log(`[CommandExecutor] Agent actions received: ${JSON.stringify(actions).substring(0, 200)}`);
+              } else if (etype === 'done') {
+                // Final completion event
+                const fullText = event.full_text || lastReply || 'Kaam ho gaya Boss.';
+                lastReply = fullText;
+              } else if (etype === 'error') {
+                // Error from backend
+                const errMsg = event.message || 'Processing error';
+                console.warn(`[CommandExecutor] Stream error: ${errMsg}`);
+                lastReply = errMsg;
+              }
+            } catch (parseErr) {
+              // Ignore incomplete JSON fragments — expected in SSE stream
+            }
           }
+        });
+
+        res.on('end', () => {
+          const reply = lastReply || 'Kaam ho gaya Boss.';
+          console.log(`[CommandExecutor] Master Intelligence response complete (len: ${reply.length})`);
+
+          sendToOverlay('overlay:setTranscript', { text: reply });
+          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
+
+          speakResponse(reply, () => {
+            handleTaskComplete(overlayBridge, isLive);
+          });
+        });
+
+        // Handle stream errors gracefully — fall back to non-streaming endpoint
+        res.on('error', (streamErr) => {
+          console.warn('[CommandExecutor] Stream read error, falling back to /api/chat:', streamErr.message);
+          _fallbackToClassicChat(cleaned, currentSessionId, overlayBridge, isLive);
         });
       }
     );
 
     req.on('error', (err) => {
-      console.warn('[CommandExecutor] Backend /api/chat connection error:', err.message);
-      const errReply = 'Server se connect nahi ho paya, please check kijiye.';
-      sendToOverlay('overlay:setState', { state: 'ERROR', command: errReply });
-      speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive));
+      console.warn('[CommandExecutor] Backend /api/chat/stream connection error:', err.message);
+      // Fall back to non-streaming endpoint
+      _fallbackToClassicChat(cleaned, currentSessionId, overlayBridge, isLive);
     });
 
     req.write(postData);
@@ -177,6 +228,65 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
     console.warn('[CommandExecutor] Execution dispatch error:', err.message);
     handleTaskComplete(overlayBridge, isLive);
   }
+}
+
+/**
+ * Fallback to the classic non-streaming /api/chat endpoint.
+ * Used when the streaming endpoint is unavailable or errors.
+ */
+function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
+  const { sendToOverlay } = overlayBridge;
+
+  const postData = JSON.stringify({
+    message: cleaned,
+    session_id: sessionId,
+  });
+
+  const req = http.request(
+    `${BACKEND_URL}/api/chat`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData),
+      },
+      timeout: 60000, // 60s timeout for complex Master Planner tasks
+    },
+    (res) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => {
+        try {
+          const data = JSON.parse(body);
+          const reply = data.reply || data.response || 'Kaam ho gaya Boss.';
+          const provider = data.provider || 'nova_router';
+          console.log(`[CommandExecutor] Classic chat response (provider: ${provider}, len: ${reply.length})`);
+
+          sendToOverlay('overlay:setTranscript', { text: reply });
+          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
+
+          speakResponse(reply, () => {
+            handleTaskComplete(overlayBridge, isLive);
+          });
+        } catch (parseErr) {
+          console.warn('[CommandExecutor] Classic response parse error:', parseErr.message);
+          const fallbackReply = 'Kaam ho gaya Boss!';
+          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: fallbackReply });
+          speakResponse(fallbackReply, () => handleTaskComplete(overlayBridge, isLive));
+        }
+      });
+    }
+  );
+
+  req.on('error', (err) => {
+    console.warn('[CommandExecutor] Classic /api/chat fallback also failed:', err.message);
+    const errReply = 'Server se connect nahi ho paya, please check kijiye.';
+    sendToOverlay('overlay:setState', { state: 'ERROR', command: errReply });
+    speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive));
+  });
+
+  req.write(postData);
+  req.end();
 }
 
 /**

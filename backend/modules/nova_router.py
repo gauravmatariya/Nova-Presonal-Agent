@@ -467,6 +467,263 @@ _WEB_SEARCH_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# ══════════════════════════════════════════════════════════════════
+# CREATION / DEVELOPMENT / RESEARCH INTENT DETECTION
+# ══════════════════════════════════════════════════════════════════
+# This layer runs BEFORE any keyword-based app/website open detection.
+# It prevents the router from opening Calculator when the user says
+# "Python me calculator banao" — instead routing to Master Planner.
+#
+# RULE: If the user's intent is to CREATE, BUILD, DEVELOP, WRITE CODE,
+# FIX, DEBUG, RESEARCH, ANALYZE, MODIFY, or AUTOMATE — then even if an
+# app/site name appears in the sentence, we must NOT open that app.
+# ══════════════════════════════════════════════════════════════════
+
+# Creation / Build verbs (Hinglish + English)
+_CREATION_VERBS = re.compile(
+    r"\b("
+    # Hinglish creation verbs
+    r"bana[o]?|banana|bana\s+do|bana\s+de|bana\s+dena|bana\s+dijiye|"
+    r"likho?|likhna|likh\s+do|likh\s+de|"
+    r"banado|banaiye|banaao|"
+    # Hinglish modification/fix/debug verbs
+    r"fix\s+karo?|fix\s+kar\s+do|debug\s+karo?|theek\s+karo?|sudhar|sudharo?|"
+    r"update\s+karo?|change\s+karo?|modify\s+karo?|add\s+karo?|"
+    r"improve\s+karo?|optimize\s+karo?|refactor\s+karo?|"
+    r"hatao?|hata\s+do|remove\s+karo?|delete\s+karo?|"
+    # Hinglish research/analysis verbs
+    r"research\s+karo?|samjhao?|samajh|explain\s+karo?|analyze\s+karo?|"
+    r"analyse\s+karo?|padho?|study\s+karo?|investigate\s+karo?|"
+    r"dhundho?|khojo?|search\s+karo?\s+(?:ke|ki|ka|about|research)|"
+    # Hinglish test/verify verbs
+    r"test\s+karo?|verify\s+karo?|check\s+karo?\s+(?:code|error|bug)|"
+    # Hinglish run/execute (only when paired with creation context)
+    r"run\s+kar(?:o|ke)?\s+(?:dekho?|test)|chala\s+kar\s+dekho?|"
+    # English creation verbs
+    r"create|build|develop|generate|construct|implement|design|architect|"
+    r"write|code|program|script|compile|deploy|"
+    # English modification verbs
+    r"modify|refactor|rewrite|improve|optimize|upgrade|enhance|extend|"
+    r"fix|debug|patch|repair|troubleshoot|resolve|"
+    # English research/analysis verbs
+    r"research|investigate|analyze|analyse|study|explore|examine|"
+    # English test/verify verbs
+    r"test|verify|validate|benchmark|profile"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Target nouns that indicate the user is talking about a THING TO BUILD,
+# not an APPLICATION TO OPEN
+_CREATION_TARGETS = re.compile(
+    r"\b("
+    r"calculator|app|application|program|software|tool|utility|"
+    r"website|webpage|web\s+app|webapp|site|page|portal|"
+    r"script|code|function|class|module|component|feature|api|"
+    r"gui|ui|interface|dashboard|form|login|signup|"
+    r"game|bot|chatbot|agent|assistant|automation|"
+    r"project|system|service|server|client|database|schema|"
+    r"report|document|spreadsheet|chart|graph|visualization|"
+    r"model|algorithm|pipeline|workflow|engine|framework|"
+    r"library|package|plugin|extension|addon"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Programming language / technology context indicators
+_TECH_CONTEXT = re.compile(
+    r"\b("
+    r"python|javascript|typescript|java|c\+\+|c#|csharp|rust|go|golang|"
+    r"ruby|php|swift|kotlin|dart|flutter|react|angular|vue|svelte|"
+    r"node\.?js|express|django|flask|fastapi|spring|rails|"
+    r"html|css|sql|nosql|mongodb|postgres|mysql|redis|"
+    r"docker|kubernetes|aws|azure|gcp|terraform|"
+    r"git|github|npm|pip|cargo|maven|gradle|"
+    r"tkinter|pygame|kivy|qt|wx|pyqt"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Hinglish prepositions/connectors that indicate creation context
+# "Python USE KARKE calculator", "Python ME calculator", "Python SE calculator"
+_CREATION_CONNECTORS = re.compile(
+    r"\b("
+    r"use\s+kar(?:ke|o)?|se\s+bana|me(?:in)?\s+bana|mein\s+likh|"
+    r"ka\s+code|ki\s+coding|ka\s+project|ka\s+script|"
+    r"using|with|in|wala|wali|wale|"
+    r"karke|kar\s+ke|se|mein|me\b"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Pure OPEN-ONLY verbs — these are the ONLY verbs that indicate "launch this app"
+# If ONLY these verbs are present (without creation/modification verbs), then open.
+_PURE_OPEN_VERBS = re.compile(
+    r"^(?:.*\b)?("
+    r"open|kholo|kholdo|launch|start|chalu|show|dikhao|visit|go\s+to|navigate"
+    r")(?:\b.*)?$",
+    re.IGNORECASE,
+)
+
+
+def _is_creation_or_goal_intent(msg: str) -> bool:
+    """
+    Returns True when the message contains a CREATION / DEVELOPMENT / RESEARCH
+    intent that should be handled by the Master Planner — NOT by app/website
+    open shortcuts.
+
+    This function acts as a guard: if it returns True, the router MUST skip
+    all keyword-based app/site open logic and route to the Master Planner.
+
+    Examples that return True:
+      - "Python use karke calculator banana hai" → CREATE (not open Calculator)
+      - "Python me calculator banao" → CREATE
+      - "calculator ka code fix karo" → FIX/DEBUG
+      - "ek Python calculator banao aur run karke test karo" → MULTI_STEP_GOAL
+      - "Python calculator banane ka best approach research karo" → RESEARCH
+      - "login feature add karo" → MODIFY
+      - "kal wale project me change karo" → MODIFY
+
+    Examples that return False (should open app/site):
+      - "YouTube kholo" → OPEN (no creation verb)
+      - "Chrome open karo" → OPEN (pure open verb)
+      - "calculator kholo" → OPEN (pure open verb, no creation verb)
+      - "Instagram kholo" → OPEN
+    """
+    msg_lower = msg.lower()
+
+    has_creation_verb = bool(_CREATION_VERBS.search(msg_lower))
+    if not has_creation_verb:
+        return False
+
+    # If creation verb is present, check if there's also supporting context
+    has_creation_target = bool(_CREATION_TARGETS.search(msg_lower))
+    has_tech_context = bool(_TECH_CONTEXT.search(msg_lower))
+    has_creation_connector = bool(_CREATION_CONNECTORS.search(msg_lower))
+
+    # Strong signal: creation verb + (tech context OR creation connector)
+    # "Python use karke calculator banana hai" → creation verb (banana) + tech (python) + connector (use karke)
+    if has_creation_verb and has_tech_context:
+        logger.info(f"[INTENT_GUARD] Creation intent detected (verb + tech context): '{msg[:60]}'")
+        return True
+
+    # Strong signal: creation verb + creation connector
+    # "use karke calculator banao" → creation verb (banao) + connector (use karke)
+    if has_creation_verb and has_creation_connector and has_creation_target:
+        logger.info(f"[INTENT_GUARD] Creation intent detected (verb + connector + target): '{msg[:60]}'")
+        return True
+
+    # Medium signal: creation verb + creation target (and no pure-open-only context)
+    # "calculator banao" → creation verb (banao) + target (calculator)
+    # BUT NOT "calculator kholo" (that's just open)
+    if has_creation_verb and has_creation_target:
+        # Check if there's a pure open verb AND no other creation signal
+        has_pure_open = bool(_PURE_OPEN_VERBS.search(msg_lower))
+        if not has_pure_open:
+            logger.info(f"[INTENT_GUARD] Creation intent detected (verb + target, no open verb): '{msg[:60]}'")
+            return True
+
+    # Explicit research/analysis/debug intent (even without tech context)
+    _EXPLICIT_GOAL_VERBS = re.compile(
+        r"\b(research\s+karo?|debug\s+karo?|fix\s+karo?|analyze\s+karo?|test\s+karo?|investigate|improve\s+karo?|optimize\s+karo?|refactor\s+karo?|samjhao?)\b",
+        re.IGNORECASE,
+    )
+    if _EXPLICIT_GOAL_VERBS.search(msg_lower):
+        logger.info(f"[INTENT_GUARD] Goal intent detected (explicit goal verb): '{msg[:60]}'")
+        return True
+
+    return False
+
+
+# ══════════════════════════════════════════════════════════════════
+# INTENT CLASSIFICATION — Semantic categories for all user requests
+# ══════════════════════════════════════════════════════════════════
+
+class IntentClass:
+    """Semantic intent categories for user requests."""
+    OPEN_LAUNCH       = "OPEN_LAUNCH"        # A. Open / Launch an application
+    CONTROL_SYSTEM    = "CONTROL_SYSTEM"      # B. OS / System control (Bluetooth, WiFi, etc.)
+    CREATE            = "CREATE"              # C. Create something new
+    MODIFY            = "MODIFY"              # D. Modify / update existing work
+    SEARCH            = "SEARCH"              # E. Web search
+    RESEARCH          = "RESEARCH"            # F. Research / deep investigation
+    WRITE_CODE        = "WRITE_CODE"          # G. Write / generate code
+    DEBUG             = "DEBUG"               # H. Debug / fix / troubleshoot
+    ANALYZE           = "ANALYZE"             # I. Analyze / inspect
+    FILE_OPERATION    = "FILE_OPERATION"       # J. File / folder operations
+    DATA_OPERATION    = "DATA_OPERATION"       # K. Data / Excel / database
+    BROWSER_OPERATION = "BROWSER_OPERATION"    # L. Browser-specific tasks
+    COMMUNICATION     = "COMMUNICATION"        # M. Messaging / email
+    MULTI_STEP_GOAL   = "MULTI_STEP_GOAL"     # N. Complex multi-step goal
+    INFORMATION       = "INFORMATION"          # O. Question / information request
+    AUTOMATION        = "AUTOMATION"           # P. Automation task
+    SYSTEM_SETTINGS   = "SYSTEM_SETTINGS"      # Q. System settings change
+    CONVERSATIONAL    = "CONVERSATIONAL"        # R. General conversation
+
+
+def classify_intent(message: str) -> str:
+    """
+    Classify the dominant intent of a user message.
+    Returns one of the IntentClass constants.
+
+    This is used as the FIRST check before any regex-based routing,
+    to ensure semantic understanding takes priority over keyword matching.
+    """
+    msg = message.lower().strip()
+
+    # 1. Creation / Development / Code
+    if _is_creation_or_goal_intent(message):
+        if bool(_TECH_CONTEXT.search(msg)):
+            return IntentClass.WRITE_CODE
+        if bool(re.search(r"\b(fix|debug|theek|sudhar|patch|repair|troubleshoot)\b", msg, re.IGNORECASE)):
+            return IntentClass.DEBUG
+        if bool(re.search(r"\b(research|investigate|explore|padho?|study)\b", msg, re.IGNORECASE)):
+            return IntentClass.RESEARCH
+        if bool(re.search(r"\b(analyze|analyse|examine|inspect|samjhao?)\b", msg, re.IGNORECASE)):
+            return IntentClass.ANALYZE
+        if bool(re.search(r"\b(change|modify|update|add|remove|improve|upgrade|extend)\b", msg, re.IGNORECASE)):
+            return IntentClass.MODIFY
+        return IntentClass.CREATE
+
+    # 2. Multi-step compound request
+    if _is_multi_step(message):
+        return IntentClass.MULTI_STEP_GOAL
+
+    # 3. System control
+    if _SYSTEM_CONTROL_PATTERNS.search(msg) or _SYSTEM_POWER_PATTERNS.search(msg):
+        return IntentClass.CONTROL_SYSTEM
+
+    # 4. Communication
+    if _WHATSAPP_PATTERNS.search(msg):
+        return IntentClass.COMMUNICATION
+
+    # 5. File / workspace operation
+    if _WORKSPACE_PATTERNS.search(msg):
+        return IntentClass.FILE_OPERATION
+
+    # 6. Web search / information
+    if _WEB_SEARCH_PATTERNS.search(msg) or _CURRENCY_PATTERNS.search(msg):
+        return IntentClass.SEARCH
+
+    # 7. Code execution
+    if _CODE_EXEC_PATTERNS.search(msg):
+        return IntentClass.WRITE_CODE
+
+    # 8. Open / Launch (ONLY if no creation intent detected above)
+    if _OPEN_PATTERNS.search(msg):
+        return IntentClass.OPEN_LAUNCH
+
+    # 9. Vision / screen
+    if _VISION_PATTERNS.search(msg):
+        return IntentClass.ANALYZE
+
+    # 10. Memory
+    if _MEMORY_PATTERNS.search(msg):
+        return IntentClass.INFORMATION
+
+    return IntentClass.CONVERSATIONAL
+
+
 
 # ══════════════════════════════════════════════════════════════════
 # MULTI-STEP / COMPOUND INTENT DETECTOR
@@ -526,18 +783,27 @@ def _is_multi_step(msg: str) -> bool:
         return True
 
     # Special case 6: Autonomous Code Synthesis / Project Builder
-    # GUARD: Must have EXPLICIT multi-step connector (aur, then, phir, uske baad)
-    # OR both a build verb AND a run/open verb — NOT simple "calculator banao"
-    if any(kw in msg_lower for kw in ["bana", "banao", "create", "build", "make", "likho", "write"]) and any(
-        pk in msg_lower for pk in ["python", "script", "calculator", "project", "program", "app", "tool"]
+    # RESTORED: Creation intent with tech/project context ALWAYS goes to Master Planner.
+    # "Python me calculator banao" → Master Planner (even if short)
+    # "calculator banao" → Master Planner (creation verb + target noun)
+    # "ek app banao" → Master Planner
+    if any(kw in msg_lower for kw in ["bana", "banao", "banana", "create", "build", "make", "likho", "likhna", "write", "develop"]) and any(
+        pk in msg_lower for pk in ["python", "script", "calculator", "project", "program", "app", "tool",
+                                    "application", "game", "website", "webpage", "server", "api",
+                                    "gui", "interface", "dashboard", "bot", "chatbot", "agent",
+                                    "code", "function", "class", "module", "feature", "login",
+                                    "system", "service", "model", "automation"]
     ):
-        # Only multi-step if there's also a run/open/execute/deploy verb
+        # Always route to Master Planner — creation intent overrides app-open
+        # Even short commands like "calculator banao" or "Python me app banao"
         has_run_verb = any(rv in msg_lower for rv in [
             "run", "execute", "chala", "chalao", "deploy", "open", "kholo", "start",
-            "aur", "phir", "then", "uske baad", "its baad", "after that"
+            "aur", "phir", "then", "uske baad", "its baad", "after that",
+            "test", "check", "verify", "fix", "debug"
         ])
-        # Single short command (≤5 words): never multi-step even with run verb
-        if has_run_verb and len(msg_lower.split()) > 5:
+        # For creation-intent: route to multi_step even for short commands (≥2 words)
+        # Old guard was len > 5 which missed short Hinglish like "calculator banao"
+        if has_run_verb or len(msg_lower.split()) >= 2:
             return True
 
     # Special case 7: Spatial window layout & snapping
@@ -863,6 +1129,34 @@ class NovaRouter:
     # ── PUBLIC ENTRY POINT ─────────────────────────────────────────
     def route(self, message: str) -> dict:
         msg = message.strip()
+
+        # ══════════════════════════════════════════════════════════
+        # INTENT GUARD: Creation / Development / Research intent
+        # ══════════════════════════════════════════════════════════
+        # This MUST run BEFORE any keyword-based app/site open logic.
+        # If the user wants to CREATE, BUILD, DEVELOP, FIX, DEBUG,
+        # RESEARCH, or ANALYZE something, we route to Master Planner
+        # even if an app name ("calculator", "Python") appears.
+        #
+        # EXAMPLES:
+        #   "Python use karke calculator banana hai" → multi_step (NOT open Calculator)
+        #   "calculator banao" → multi_step (NOT open Calculator)
+        #   "Python me calculator banao" → multi_step
+        #   "calculator ka code fix karo" → multi_step
+        #   "YouTube kholo" → OPEN (no creation verb, passes through)
+        # ══════════════════════════════════════════════════════════
+        if _is_creation_or_goal_intent(msg):
+            logger.info(f"[ROUTER] creation/goal intent detected — routing to Master Planner: '{msg[:60]}'")
+            return {
+                "intent":      "multi_step",
+                "action":      "orchestrate",
+                "target":      msg,
+                "goal":        msg,
+                "result":      None,
+                "speak":       None,
+                "plan":        None,
+                "plan_result": None,
+            }
 
         # ── Priority 0: Compound multi-step request ───────────────
         # Detected BEFORE single-action routing so compound goals are

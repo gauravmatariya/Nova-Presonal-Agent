@@ -2,6 +2,24 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_bf4a16e2",
+      "goal": "Python use karke calculator banana hai",
+      "status": "FAILED",
+      "created_at": 1789205205.5290077,
+      "updated_at": 1789205222.1811604,
+      "completed_at": 1789205222.1811604,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_ed70f909",
+      "goal": "Python use karke calculator banana hai",
+      "status": "FAILED",
+      "created_at": 1789204258.4951603,
+      "updated_at": 1789204272.6200266,
+      "completed_at": 1789204272.6200266,
+      "checkpoints": []
+    },
+    {
       "task_id": "task_f479f5c6",
       "goal": "Deploy personal website",
       "status": "ACTIVE",
@@ -482,58 +500,6 @@
       "updated_at": 1788674870.0334873,
       "completed_at": 1788674870.0334873,
       "checkpoints": []
-    },
-    {
-      "task_id": "task_4e2ffee0",
-      "goal": "Execute 28-step stress pipeline",
-      "status": "SUCCESS",
-      "created_at": 1788674868.3380046,
-      "updated_at": 1788674869.671382,
-      "completed_at": 1788674869.671382,
-      "checkpoints": [
-        {
-          "name": "checkpoint_step_7",
-          "created_at": 1788674868.6671193
-        },
-        {
-          "name": "checkpoint_step_14",
-          "created_at": 1788674868.98193
-        },
-        {
-          "name": "checkpoint_step_21",
-          "created_at": 1788674869.3161447
-        },
-        {
-          "name": "checkpoint_step_28",
-          "created_at": 1788674869.6490161
-        }
-      ]
-    },
-    {
-      "task_id": "task_00dd581a",
-      "goal": "Create project AutoDevTest, write main.py with print('Hello Nova'), and run it.",
-      "status": "SUCCESS",
-      "created_at": 1788674863.5164125,
-      "updated_at": 1788674866.888314,
-      "completed_at": 1788674866.888314,
-      "checkpoints": [
-        {
-          "name": "checkpoint_folder_created",
-          "created_at": 1788674863.5336819
-        },
-        {
-          "name": "checkpoint_project_opened",
-          "created_at": 1788674865.645095
-        },
-        {
-          "name": "checkpoint_file_written",
-          "created_at": 1788674865.708592
-        },
-        {
-          "name": "checkpoint_code_run",
-          "created_at": 1788674865.864618
-        }
-      ]
     }
   ]
 }
