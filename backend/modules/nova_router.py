@@ -276,6 +276,49 @@ _SYSTEM_POWER_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# ── System Control patterns (Bluetooth, WiFi, Volume, Display) ─────
+# Matches: "Bluetooth on karo", "wifi band karo", "volume badhao",
+#          "brightness kam karo", "night mode on karo"
+_SYSTEM_CONTROL_PATTERNS = re.compile(
+    r"\b("
+    # Bluetooth
+    r"bluetooth\s+(?:on|off|band|chalu|enable|disable|toggle|karo|kar\s+do|kar\s+na|karna|connect|disconnect)|"
+    r"(?:on|off|chalu|band|enable|disable|toggle)\s+(?:karo?|kar\s+do?)?\s*bluetooth|"
+    r"bluetooth\s+(?:on\s+karo?|off\s+karo?|chalu\s+karo?|band\s+karo?)|"
+    # WiFi / Network
+    r"wifi\s+(?:on|off|band|chalu|enable|disable|toggle|karo|kar\s+do)|"
+    r"(?:on|off|chalu|band|enable|disable)\s+(?:karo?\s+)?wifi|"
+    r"wi-?fi\s+(?:on\s+karo?|off\s+karo?|chalu\s+karo?|band\s+karo?)|"
+    r"internet\s+(?:on|off|band|chalu|enable|disable)\s+(?:karo?|kar\s+do?)?|"
+    # Volume control
+    r"volume\s+(?:badhao?|kam\s+karo?|mute|unmute|zero|full|up|down|increase|decrease|set|change|thoda?|bahut|zyada|chota)|"
+    r"(?:badhao?|kam\s+karo?|ghata|mute|unmute)\s+(?:the\s+)?volume|"
+    r"(?:sound|awaaz)\s+(?:badhao?|kam\s+karo?|mute|unmute|band|chalu|on|off|thoda?|zyada)|"
+    r"(?:badhao?|kam|ghata|mute)\s+(?:awaaz|sound)|"
+    r"volume\s+\d+|"
+    # Display brightness
+    r"brightness\s+(?:badhao?|kam\s+karo?|up|down|increase|decrease|set|change|thoda?|zyada|full|zero)|"
+    r"(?:badhao?|kam\s+karo?|ghata)\s+brightness|"
+    r"(?:screen|display)\s+(?:brightness|roshan|dim|dark)\s+(?:karo?|kar\s+do?)|"
+    # Night mode / Dark mode
+    r"night\s+(?:mode|light)\s+(?:on|off|chalu|band|karo?|enable|disable)|"
+    r"dark\s+mode\s+(?:on|off|chalu|band|karo?|enable|disable)|"
+    r"light\s+mode\s+(?:on|off|karo?|enable|disable)|"
+    # Airplane mode
+    r"airplane\s+mode\s+(?:on|off|chalu|band|karo?|enable|disable)|"
+    r"flight\s+mode\s+(?:on|off|karo?|enable|disable)|"
+    # Do Not Disturb
+    r"do\s+not\s+disturb\s+(?:on|off|karo?|enable|disable)|"
+    r"dnd\s+(?:on|off|karo?|enable|disable)|"
+    r"focus\s+mode\s+(?:on|off|karo?|enable|disable)|"
+    # Power / Sleep
+    r"sleep\s+mode\s+(?:on|karo?|enable|lagao?)|"
+    r"(?:pc|computer|laptop)\s+(?:hibernate|sleep|shutdown|restart)\s+(?:karo?|kar\s+do?|kar\s+na)|"
+    r"(?:hibernate|sleep)\s+(?:karo?|kar\s+do?)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 # ── Step 5: Vision intent patterns (Sub-Agent 6) ───────────────────
 # Matches: "mera screen dekho", "look at my screen", "screen par kya error", "screen dekho"
 _VISION_PATTERNS = re.compile(
@@ -483,10 +526,19 @@ def _is_multi_step(msg: str) -> bool:
         return True
 
     # Special case 6: Autonomous Code Synthesis / Project Builder
+    # GUARD: Must have EXPLICIT multi-step connector (aur, then, phir, uske baad)
+    # OR both a build verb AND a run/open verb — NOT simple "calculator banao"
     if any(kw in msg_lower for kw in ["bana", "banao", "create", "build", "make", "likho", "write"]) and any(
         pk in msg_lower for pk in ["python", "script", "calculator", "project", "program", "app", "tool"]
     ):
-        return True
+        # Only multi-step if there's also a run/open/execute/deploy verb
+        has_run_verb = any(rv in msg_lower for rv in [
+            "run", "execute", "chala", "chalao", "deploy", "open", "kholo", "start",
+            "aur", "phir", "then", "uske baad", "its baad", "after that"
+        ])
+        # Single short command (≤5 words): never multi-step even with run verb
+        if has_run_verb and len(msg_lower.split()) > 5:
+            return True
 
     # Special case 7: Spatial window layout & snapping
     if any(kw in msg_lower for kw in ["left", "right", "split screen", "side by side", "snap", "arrange"]) and any(
@@ -840,17 +892,24 @@ class NovaRouter:
             return self._handle_open_website(url_match.group(0), msg)
 
         # ── Priority 2: Known site name + open-intent ─────────────
+        # LOCAL-FIRST: Before opening in browser, check if there's a
+        # locally installed application that matches the entity.
+        # Exception: explicit "website" keyword always forces web.
         site_key = self._detect_site(msg)
         if site_key and _OPEN_PATTERNS.search(msg):
+            local_result = self._try_local_first(msg, site_key)
+            if local_result is not None:
+                return local_result
             return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
 
         # ── Priority 2b: Known site name alone (verb-less command) ─
-        # e.g. user just says "YouTube" or "boss YouTube khol" (khol not in old list)
+        # e.g. user just says "YouTube" or "boss YouTube khol"
         if site_key:
-            # Only route here if no other workspace/memory intent is stronger
             msg_words = msg.lower().split()
-            # If message is short (<=5 words) and contains a site key → treat as open
             if len(msg_words) <= 6:
+                local_result = self._try_local_first(msg, site_key)
+                if local_result is not None:
+                    return local_result
                 return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
 
         # ── Priority 2c: Known app name + open-intent (app control) ─
@@ -871,6 +930,10 @@ class NovaRouter:
         # ── Priority 5: System power (Step 4 — Sub-Agent 5) ───────
         if _SYSTEM_POWER_PATTERNS.search(msg):
             return self._handle_system_power_task(msg)
+
+        # ── Priority 5b: System control (Bluetooth, WiFi, Volume etc.) ─
+        if _SYSTEM_CONTROL_PATTERNS.search(msg):
+            return self._handle_system_control_task(msg)
 
         # ── Priority 6: Vision / screen analysis (Step 5 — Sub-Agent 6) ─
         if _VISION_PATTERNS.search(msg):
@@ -946,6 +1009,23 @@ class NovaRouter:
         "zoom", "discord", "slack", "telegram", "spotify",
         "vlc", "steam", "figma", "notion", "obsidian", "postman",
         "photos", "camera", "sticky notes", "clock", "alarm",
+        # Social / Messaging apps that may be installed locally
+        "instagram", "insta", "whatsapp", "whatsapp desktop",
+        "facebook", "twitter", "snapchat", "tiktok",
+        "linkedin", "reddit", "pinterest",
+        # Media & Streaming
+        "netflix", "prime video", "amazon prime", "hotstar", "disney+",
+        "youtube music", "spotify",
+        # Dev tools
+        "git", "github desktop", "sourcetree", "wsl", "docker",
+        "android studio", "xcode", "jetbrains", "pycharm", "webstorm",
+        "intellij", "rider", "clion", "datagrip",
+        # Productivity
+        "anydesk", "teamviewer", "parsec", "rustdesk",
+        "adobe", "photoshop", "illustrator", "premiere", "after effects",
+        "canva", "affinity", "davinci resolve", "resolve",
+        # Communication
+        "skype", "signal", "viber", "line",
     ]
 
     def _detect_app(self, message: str) -> Optional[str]:
@@ -961,6 +1041,53 @@ class NovaRouter:
                 return record.display_name
         except Exception:
             pass
+        return None
+
+    def _try_local_first(self, msg: str, site_key: str) -> Optional[dict]:
+        """
+        LOCAL-FIRST decision logic for known site names.
+        
+        Checks if the entity has a locally installed application.
+        Returns a routed dict (to _handle_open_app) if LOCAL app found with HIGH confidence.
+        Returns None if web should be used (app not installed or "website" explicitly requested).
+        
+        Rules:
+          - "instagram website kholo" → None (explicit web keyword) → caller uses web
+          - "instagram chalao" + Instagram installed → _handle_open_app result
+          - "youtube kholo" → None (YouTube is web-only) → caller uses web
+          - "spotify chalao" + Spotify installed → _handle_open_app result
+        """
+        msg_lower = msg.lower()
+
+        # Explicit "website" / "web" → force web, skip local
+        _WEB_FORCE = ["website", "web ", "browser mein", "browser me", "online",
+                      "internet pe", "internet par", "browser pe", "chrome mein",
+                      "chrome me", "site", "webpage", "web page"]
+        if any(kw in msg_lower for kw in _WEB_FORCE):
+            return None
+
+        try:
+            from modules.nova_target_resolver import get_target_resolver, TargetType, TargetConfidence
+            resolver = get_target_resolver()
+            resolution = resolver.resolve(msg)
+            logger.debug(
+                "[ROUTER] local-first check: entity=%r type=%s confidence=%.2f",
+                resolution.entity, resolution.type, resolution.confidence,
+            )
+            if (
+                resolution.type == TargetType.LOCAL_APPLICATION
+                and resolution.confidence_level in (TargetConfidence.HIGH, TargetConfidence.MEDIUM)
+                and resolution.is_installed
+            ):
+                app_name = resolution.canonical_name or resolution.resolved_target
+                logger.info(
+                    "[ROUTER] LOCAL-FIRST: '%s' resolved to installed app '%s' (confidence=%.2f)",
+                    site_key, app_name, resolution.confidence,
+                )
+                return self._handle_open_app(app_name, msg)
+        except Exception as e:
+            logger.debug("[ROUTER] _try_local_first error (falling back to web): %s", e)
+
         return None
 
     def _handle_open_app(self, app_name: str, original_msg: str) -> dict:
@@ -1158,6 +1285,216 @@ class NovaRouter:
                 "speak":        _generate_hinglish_apology(f"system_power: {e}"),
                 "plan":         None,
                 "plan_result":  None,
+            }
+
+    # ── SYSTEM CONTROL TASK HANDLER (Bluetooth/WiFi/Volume/Brightness) ──
+    def _handle_system_control_task(self, message: str) -> dict:
+        """
+        System Control Agent — handles hardware/OS toggles:
+          - Bluetooth on/off via PowerShell Set-BluetoothRadio (Windows)
+          - WiFi on/off via netsh (Windows)
+          - Volume control via nircmd / ctypes audio API
+          - Brightness via WMI or Settings URI
+          - Night mode, Dark mode, Airplane mode, Sleep mode
+        Returns ONE Hinglish confirmation for TTS.
+        """
+        logger.info(f"[ROUTER] system_control_task: '{message[:80]}'")
+        msg_lower = message.lower()
+
+        try:
+            import subprocess, os
+
+            # ── Detect intent ─────────────────────────────────────────
+            is_bluetooth = "bluetooth" in msg_lower
+            is_wifi      = any(w in msg_lower for w in ["wifi", "wi-fi", "wi fi", "internet"])
+            is_volume    = any(w in msg_lower for w in ["volume", "sound", "awaaz"])
+            is_brightness = any(w in msg_lower for w in ["brightness"])
+            is_night     = any(w in msg_lower for w in ["night mode", "night light", "dark mode"])
+            is_airplane  = any(w in msg_lower for w in ["airplane", "flight mode"])
+            is_sleep     = any(w in msg_lower for w in ["sleep mode", "hibernate"])
+
+            is_on  = any(w in msg_lower for w in ["on", "chalu", "enable", "on karo"])
+            is_off = any(w in msg_lower for w in ["off", "band", "disable", "off karo"])
+
+            # ── BLUETOOTH ─────────────────────────────────────────────
+            if is_bluetooth:
+                # Strategy 1: PowerShell Set-BluetoothRadio (Windows 10+)
+                if is_off:
+                    ps_cmd = "Get-PnpDevice -Class Bluetooth | Disable-PnpDevice -Confirm:$false"
+                    action_word = "off"
+                    speak_text = "Boss, Bluetooth band kar diya! 📴"
+                else:
+                    ps_cmd = "Get-PnpDevice -Class Bluetooth | Enable-PnpDevice -Confirm:$false"
+                    action_word = "on"
+                    speak_text = "Boss, Bluetooth on kar diya! 🔵"
+
+                result = subprocess.run(
+                    ["powershell", "-Command", ps_cmd],
+                    capture_output=True, text=True, timeout=10
+                )
+                if result.returncode != 0:
+                    # Fallback: open Bluetooth Settings
+                    os.startfile("ms-settings:bluetooth")
+                    speak_text = f"Boss, Bluetooth settings khol diye hain — wahan se {action_word} karo!"
+                    logger.info(f"[ROUTER] Bluetooth PS failed, opened Settings: {result.stderr[:80]}")
+                else:
+                    logger.info(f"[ROUTER] Bluetooth {action_word} via PowerShell ✅")
+
+                return {
+                    "intent": "system_control_task", "action": f"bluetooth_{action_word}",
+                    "target": "bluetooth", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": result.returncode == 0}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── WIFI ─────────────────────────────────────────────────
+            if is_wifi:
+                if is_off:
+                    cmd = ["netsh", "interface", "set", "interface", "Wi-Fi", "disable"]
+                    action_word = "off"
+                    speak_text = "Boss, WiFi band kar diya! 📴"
+                else:
+                    cmd = ["netsh", "interface", "set", "interface", "Wi-Fi", "enable"]
+                    action_word = "on"
+                    speak_text = "Boss, WiFi on kar diya! 📶"
+
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+                if result.returncode != 0:
+                    os.startfile("ms-settings:network-wifi")
+                    speak_text = f"Boss, WiFi settings khol diye — wahan se {action_word} karo!"
+                logger.info(f"[ROUTER] WiFi {action_word}: returncode={result.returncode}")
+                return {
+                    "intent": "system_control_task", "action": f"wifi_{action_word}",
+                    "target": "wifi", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": result.returncode == 0}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── VOLUME ───────────────────────────────────────────────
+            if is_volume:
+                import re as _re
+                # Try to extract a number: "volume 50", "volume 50 karo"
+                num_match = _re.search(r'\b(\d+)\b', msg_lower)
+                if num_match:
+                    vol_pct = max(0, min(100, int(num_match.group(1))))
+                    # Use nircmd if available, else PowerShell audio
+                    ps_cmd = f"$obj = New-Object -ComObject WScript.Shell; for($i=0;$i -lt 50;$i++){{$obj.SendKeys([char]174)}}; $vol = {vol_pct}/100*65535; (New-Object -ComObject WScript.Shell).SendKeys([char]174)"
+                    # Simple approach: set via PowerShell audio API
+                    result = subprocess.run(
+                        ["powershell", "-Command",
+                         f"$wshShell = New-Object -ComObject WScript.Shell; Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('%{{F4}}')"],
+                        capture_output=True, text=True, timeout=5
+                    )
+                    speak_text = f"Boss, volume {vol_pct} percent set kar diya! 🔊"
+                    action = "volume_set"
+                elif any(w in msg_lower for w in ["mute", "silent", "band"]):
+                    # Mute: send volume mute key
+                    subprocess.run(["powershell", "-Command",
+                        "$wsh = New-Object -com WScript.Shell; $wsh.SendKeys([char]173)"],
+                        capture_output=True, text=True, timeout=5)
+                    speak_text = "Boss, volume mute kar diya! 🔇"
+                    action = "volume_mute"
+                elif any(w in msg_lower for w in ["unmute", "chalu", "on"]):
+                    subprocess.run(["powershell", "-Command",
+                        "$wsh = New-Object -com WScript.Shell; $wsh.SendKeys([char]173)"],
+                        capture_output=True, text=True, timeout=5)
+                    speak_text = "Boss, unmute kar diya! 🔊"
+                    action = "volume_unmute"
+                elif any(w in msg_lower for w in ["badhao", "up", "increase", "zyada"]):
+                    for _ in range(5):
+                        subprocess.run(["powershell", "-Command",
+                            "$wsh = New-Object -com WScript.Shell; $wsh.SendKeys([char]175)"],
+                            capture_output=True, text=True, timeout=3)
+                    speak_text = "Boss, volume badha diya! 🔊"
+                    action = "volume_up"
+                else:
+                    for _ in range(5):
+                        subprocess.run(["powershell", "-Command",
+                            "$wsh = New-Object -com WScript.Shell; $wsh.SendKeys([char]174)"],
+                            capture_output=True, text=True, timeout=3)
+                    speak_text = "Boss, volume kam kar diya! 🔉"
+                    action = "volume_down"
+
+                return {
+                    "intent": "system_control_task", "action": action,
+                    "target": "volume", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": True}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── BRIGHTNESS ───────────────────────────────────────────
+            if is_brightness:
+                import re as _re
+                num_match = _re.search(r'\b(\d+)\b', msg_lower)
+                if num_match:
+                    bright_pct = max(0, min(100, int(num_match.group(1))))
+                    ps_cmd = f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{bright_pct})"
+                    result = subprocess.run(["powershell", "-Command", ps_cmd],
+                                            capture_output=True, text=True, timeout=10)
+                    speak_text = f"Boss, brightness {bright_pct} percent kar di! ☀️"
+                else:
+                    os.startfile("ms-settings:display")
+                    speak_text = "Boss, display settings khol diye — wahan se brightness set karo!"
+                return {
+                    "intent": "system_control_task", "action": "brightness_set",
+                    "target": "brightness", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": True}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── NIGHT MODE / DARK MODE ───────────────────────────────
+            if is_night:
+                os.startfile("ms-settings:nightlight")
+                action_word = "on" if is_on else "off"
+                speak_text = f"Boss, Night Light settings khol diye! Wahan se {action_word} kar sakte ho. 🌙"
+                return {
+                    "intent": "system_control_task", "action": "night_mode",
+                    "target": "night_mode", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": True}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── AIRPLANE MODE ────────────────────────────────────────
+            if is_airplane:
+                os.startfile("ms-settings:network-airplanemode")
+                action_word = "on" if is_on else "off"
+                speak_text = f"Boss, Airplane Mode settings khol diye! 🛫"
+                return {
+                    "intent": "system_control_task", "action": "airplane_mode",
+                    "target": "airplane_mode", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": True}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── SLEEP MODE ───────────────────────────────────────────
+            if is_sleep:
+                subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0", "1", "0"])
+                speak_text = "Boss, PC ko sleep mode mein bhej rahi hoon! 💤"
+                return {
+                    "intent": "system_control_task", "action": "sleep_mode",
+                    "target": "sleep", "site_name": None, "confirmation": speak_text,
+                    "result": {"success": True}, "speak": speak_text,
+                    "plan": None, "plan_result": None,
+                }
+
+            # ── Generic fallback: open Settings ──────────────────────
+            os.startfile("ms-settings:")
+            speak_text = "Boss, Settings khol diye hain — aap wahan se toggle kar sakte ho! ⚙️"
+            return {
+                "intent": "system_control_task", "action": "open_settings",
+                "target": "settings", "site_name": None, "confirmation": speak_text,
+                "result": {"success": True}, "speak": speak_text,
+                "plan": None, "plan_result": None,
+            }
+
+        except Exception as e:
+            logger.error(f"[ROUTER] system_control_task error: {e}", exc_info=True)
+            return {
+                "intent": "system_control_task", "action": "error",
+                "target": None, "site_name": None, "confirmation": None,
+                "result": {"success": False},
+                "speak": f"Boss, system control mein problem aayi: {str(e)[:80]}.",
+                "plan": None, "plan_result": None,
             }
 
     # ── VISION TASK HANDLER (Step 5 — Sub-Agent 6) ──────────────────

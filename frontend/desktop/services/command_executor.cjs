@@ -77,119 +77,55 @@ function launchApp(appCmd) {
  * @param {object} overlayBridge - { sendToOverlay: Function, hideOverlay: Function }
  * @param {object} options - { isLiveMode: boolean }
  */
+let _activeVoiceSessionId = null;
+
+/**
+ * Resets the voice session context (called when overlay is closed).
+ */
+function resetVoiceSession() {
+  _activeVoiceSessionId = null;
+  console.log('[CommandExecutor] Voice session context reset');
+}
+
+/**
+ * Executes a resolved command via Nova Master Planner & backend intelligence.
+ * All voice commands flow through the authoritative Agentic Router & Master Planner.
+ *
+ * @param {string} rawCommand - Raw speech string
+ * @param {object} overlayBridge - { sendToOverlay: Function, hideOverlay: Function }
+ * @param {object} options - { isLiveMode: boolean, sessionId?: string }
+ */
 async function executeCommand(rawCommand, overlayBridge, options = {}) {
   const cleaned = cleanCommandText(rawCommand);
   if (!cleaned || cleaned.length < 2) {
-    console.log('[CommandExecutor] Empty or invalid command — ignoring');
+    console.log('[CommandExecutor] Empty or wake-only command — ignoring');
     return;
   }
 
   const { sendToOverlay, hideOverlay } = overlayBridge;
   const isLive = !!options.isLiveMode;
-  const lower = cleaned.toLowerCase();
 
-  console.log(`[CommandExecutor] Executing: "${cleaned}" (LiveMode: ${isLive})`);
+  // Session context management: preserve identical session ID across Live Mode turns
+  if (isLive) {
+    if (!_activeVoiceSessionId) {
+      _activeVoiceSessionId = options.sessionId || `live_session_${Date.now()}`;
+    }
+  } else {
+    _activeVoiceSessionId = options.sessionId || `wake_session_${Date.now()}`;
+  }
+  const currentSessionId = _activeVoiceSessionId;
 
-  const speakWithOverlay = (text, onDone) => speakResponse(text, onDone, overlayBridge);
+  console.log(`[CommandExecutor] Dispatching to Master Planner: "${cleaned}" (Session: ${currentSessionId}, LiveMode: ${isLive})`);
 
-  // Update overlay to show transcript and processing state
+  // Update overlay to show transcript and processing state ("Thinking...")
   sendToOverlay('overlay:setTranscript', { text: cleaned });
   sendToOverlay('overlay:setState', { state: 'PROCESSING', command: cleaned });
 
-  // 1. YouTube open or search
-  if (lower.includes('youtube')) {
-    if (lower.includes('search') || lower.includes('dhundo') || lower.includes('khojo')) {
-      // e.g. "YouTube par Jethalal search karo"
-      let query = cleaned
-        .replace(/\b(?:youtube|par|pe|me|search|karo|kholdo|kholo|chalao|in|on|for)\b/gi, '')
-        .trim();
-      if (!query) query = 'trending';
-      const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
-      sendToOverlay('overlay:setState', { state: 'EXECUTING', command: `Searching "${query}" on YouTube` });
-      await openUrl(url);
-      sendToOverlay('overlay:setState', { state: 'SPEAKING', command: `Searching ${query} on YouTube` });
-      speakResponse(`Searching ${query} on YouTube`, () => {
-        handleTaskComplete(overlayBridge, isLive);
-      });
-      return;
-    } else {
-      // e.g. "YouTube kholo" / "open YouTube"
-      sendToOverlay('overlay:setState', { state: 'EXECUTING', command: 'Opening YouTube' });
-      await openUrl('https://www.youtube.com');
-      sendToOverlay('overlay:setState', { state: 'SPEAKING', command: 'Opening YouTube' });
-      speakResponse('YouTube khol rahi hoon', () => {
-        handleTaskComplete(overlayBridge, isLive);
-      });
-      return;
-    }
-  }
-
-  // 2. Search query (e.g. "Jethalal search karo")
-  if (lower.includes('search karo') || lower.includes('search') || lower.includes('google karo')) {
-    let query = cleaned
-      .replace(/\b(?:google|search|karo|kholdo|kholo|in|on|par|pe|me)\b/gi, '')
-      .trim();
-    if (!query) query = cleaned;
-    const url = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-    sendToOverlay('overlay:setState', { state: 'EXECUTING', command: `Searching "${query}"` });
-    await openUrl(url);
-    sendToOverlay('overlay:setState', { state: 'SPEAKING', command: `Searching ${query}` });
-    speakResponse(`Searching for ${query}`, () => {
-      handleTaskComplete(overlayBridge, isLive);
-    });
-    return;
-  }
-
-  // 3. Calculator
-  if (lower.includes('calculator') || lower.includes('calc') || lower.includes('calcy') || lower.includes('कैलकुलेटर')) {
-    sendToOverlay('overlay:setState', { state: 'EXECUTING', command: 'Opening Calculator' });
-    await launchApp('calc:');
-    sendToOverlay('overlay:setState', { state: 'SPEAKING', command: 'Opening Calculator' });
-    speakResponse('Calculator open kar rahi hoon', () => {
-      handleTaskComplete(overlayBridge, isLive);
-    });
-    return;
-  }
-
-  // 4. Chrome
-  if (lower.includes('chrome')) {
-    sendToOverlay('overlay:setState', { state: 'EXECUTING', command: 'Opening Google Chrome' });
-    await launchApp('chrome');
-    sendToOverlay('overlay:setState', { state: 'SPEAKING', command: 'Opening Google Chrome' });
-    speakResponse('Google Chrome open kar rahi hoon', () => {
-      handleTaskComplete(overlayBridge, isLive);
-    });
-    return;
-  }
-
-  // 5. VS Code
-  if (lower.includes('vs code') || lower.includes('vscode') || lower.includes('code kholo')) {
-    sendToOverlay('overlay:setState', { state: 'EXECUTING', command: 'Opening VS Code' });
-    await launchApp('code');
-    sendToOverlay('overlay:setState', { state: 'SPEAKING', command: 'Opening VS Code' });
-    speakResponse('VS Code open kar rahi hoon', () => {
-      handleTaskComplete(overlayBridge, isLive);
-    });
-    return;
-  }
-
-  // 6. Notepad
-  if (lower.includes('notepad')) {
-    sendToOverlay('overlay:setState', { state: 'EXECUTING', command: 'Opening Notepad' });
-    await launchApp('notepad');
-    sendToOverlay('overlay:setState', { state: 'SPEAKING', command: 'Opening Notepad' });
-    speakResponse('Notepad open kar rahi hoon', () => {
-      handleTaskComplete(overlayBridge, isLive);
-    });
-    return;
-  }
-
-  // 7. Generic query — Forward to Python Brain
-  sendToOverlay('overlay:setState', { state: 'PROCESSING', command: cleaned });
+  // Route directly to Nova Master Planner / Router via backend /api/chat
   try {
     const postData = JSON.stringify({
       message: cleaned,
-      session_id: `wake_cmd_${Date.now()}`,
+      session_id: currentSessionId,
     });
 
     const req = http.request(
@@ -200,7 +136,7 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(postData),
         },
-        timeout: 6000,
+        timeout: 25000, // Generous timeout for multi-agent / developer / web planner execution
       },
       (res) => {
         let body = '';
@@ -208,45 +144,55 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
         res.on('end', () => {
           try {
             const data = JSON.parse(body);
-            const reply = data.reply || data.response || 'Kaam ho gaya.';
+            const reply = data.reply || data.response || 'Kaam ho gaya Boss.';
+            const provider = data.provider || 'nova_router';
+            console.log(`[CommandExecutor] Master Planner response received (provider: ${provider}, len: ${reply.length})`);
+
+            sendToOverlay('overlay:setTranscript', { text: reply });
             sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
+
             speakResponse(reply, () => {
               handleTaskComplete(overlayBridge, isLive);
             });
-          } catch (_) {
-            speakResponse('Done.', () => handleTaskComplete(overlayBridge, isLive));
+          } catch (parseErr) {
+            console.warn('[CommandExecutor] Response parse error:', parseErr.message);
+            const fallbackReply = 'Kaam ho gaya Boss!';
+            sendToOverlay('overlay:setState', { state: 'SPEAKING', command: fallbackReply });
+            speakResponse(fallbackReply, () => handleTaskComplete(overlayBridge, isLive));
           }
         });
       }
     );
 
     req.on('error', (err) => {
-      console.warn('[CommandExecutor] Backend /api/chat error:', err.message);
-      speakResponse('Ho gaya.', () => handleTaskComplete(overlayBridge, isLive));
+      console.warn('[CommandExecutor] Backend /api/chat connection error:', err.message);
+      const errReply = 'Server se connect nahi ho paya, please check kijiye.';
+      sendToOverlay('overlay:setState', { state: 'ERROR', command: errReply });
+      speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive));
     });
 
     req.write(postData);
     req.end();
   } catch (err) {
-    console.warn('[CommandExecutor] Request error:', err.message);
+    console.warn('[CommandExecutor] Execution dispatch error:', err.message);
     handleTaskComplete(overlayBridge, isLive);
   }
 }
 
 /**
- * Handles post-execution lifecycle: collapse if normal, or return to listening if Live Mode.
+ * Handles post-execution lifecycle: stay in LISTENING if Live Mode, or collapse if normal mode.
  * @param {object} overlayBridge
  * @param {boolean} isLive
  */
 function handleTaskComplete(overlayBridge, isLive) {
   const { sendToOverlay, hideOverlay } = overlayBridge;
   if (isLive) {
-    console.log('[CommandExecutor] Task complete — Live Mode active, staying in LISTENING mode');
+    console.log('[CommandExecutor] Task complete — Live Mode active, transitioning to LISTENING');
     setTimeout(() => {
-      sendToOverlay('overlay:setState', { state: 'LISTENING' });
+      sendToOverlay('overlay:setState', { state: 'LISTENING', command: '' });
     }, 400);
   } else {
-    console.log('[CommandExecutor] Task complete — Normal mode, collapsing overlay and hiding window');
+    console.log('[CommandExecutor] Task complete — Normal mode, collapsing overlay and returning to standby');
     setTimeout(() => {
       sendToOverlay('overlay:setState', { state: 'COLLAPSING' });
       setTimeout(() => {
@@ -257,8 +203,8 @@ function handleTaskComplete(overlayBridge, isLive) {
           const { enableWake } = require('../window/wake_background.cjs');
           enableWake();
         } catch (_) {}
-      }, 350);
-    }, 500);
+      }, 400);
+    }, 600);
   }
 }
 
@@ -268,4 +214,5 @@ module.exports = {
   speakResponse,
   openUrl,
   launchApp,
+  resetVoiceSession,
 };

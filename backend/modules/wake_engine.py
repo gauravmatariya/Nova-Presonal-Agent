@@ -150,13 +150,13 @@ class NovaLocalWakeEngine:
 
             logger.info(f"[WAKE ENGINE HEARD] '{text}'")
 
-            # Detect wake keywords with word-boundary regex (including phonetic accent tolerance)
+            # Detect wake keywords with word-boundary regex (including phonetic accent tolerance and Hindi)
             matched_phrase = None
-            if re.search(r'\b(?:hey|hay|hi|hello|wake\s+up|yo)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I):
+            if re.search(r'\b(?:hey|hay|hi|hello|wake\s+up|yo)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I) or "हे नोवा" in text:
                 matched_phrase = "Hey Nova"
             elif re.search(r'\b(?:okay|ok|okie)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I):
                 matched_phrase = "Okay Nova"
-            elif re.search(r'\b(?:nova|noah|noba|novah)\b', text, re.I):
+            elif re.search(r'\b(?:nova|noah|noba|novah)\b', text, re.I) or "नोवा" in text:
                 matched_phrase = "Nova"
 
             if matched_phrase:
@@ -177,13 +177,13 @@ class NovaLocalWakeEngine:
 
                 # Extract command if spoken in the same breath (e.g. "Hey Nova YouTube kholo")
                 cmd = re.sub(
-                    r'^(?:.*?\b)?(?:hey|hay|hi|hello|wake\s+up|yo|okay|ok|okie)?\s*(?:nova|noah|noba|nowa|novah|lova)[,.\s]*',
+                    r'^(?:.*?\b)?(?:hey|hay|hi|hello|wake\s+up|yo|okay|ok|okie|हे)?\s*(?:nova|noah|noba|nowa|novah|lova|नोवा)[,.\s]*',
                     '',
                     text,
                     flags=re.I
                 ).strip()
                 cmd = re.sub(r'^[.,;:!?\-_]+', '', cmd).strip()
-                if cmd.lower() in ["nova", "noah", "noba", "nowa", "novah", "hey nova", "okay nova", "hi nova", "hello nova", ""]:
+                if cmd.lower() in ["nova", "noah", "noba", "nowa", "novah", "hey nova", "okay nova", "hi nova", "hello nova", "हे नोवा", "नोवा", ""]:
                     cmd = ""
 
                 return {

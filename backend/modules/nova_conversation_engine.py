@@ -319,7 +319,46 @@ class NovaConversationEngine:
         if session.current_application:
             resolved = re.sub(r'\b(this app|that app|the app|this application)\b', session.current_application, resolved, flags=re.IGNORECASE)
 
+        # ── PROJECT-LEVEL RESOLUTION ─────────────────────────────
+        # Handles: "isme", "usi mein", "same project", "us project mein",
+        #          "wahi project", "same code", "usmein"
+        # These resolve to the current project/folder being worked on.
+        _PROJECT_REFS = re.compile(
+            r'\b(isme|is\s+mein|isme\s+bhi|usi\s+mein|us\s+mein|usme|usmein|'
+            r'same\s+project|same\s+code|wahi\s+project|wahi\s+wala|'
+            r'usi\s+project|usi\s+file|is\s+project|is\s+app)\b',
+            re.IGNORECASE,
+        )
+        current_project = (
+            getattr(session, "current_project", "")
+            or session.current_folder
+            or session.current_file
+            or session.current_target
+        )
+        if current_project and _PROJECT_REFS.search(resolved):
+            # Append context annotation rather than replacing (agent can still use natural language)
+            if "[PROJECT_CONTEXT:" not in resolved:
+                resolved = resolved + f" [PROJECT_CONTEXT: {current_project}]"
+                logger.debug(
+                    "[CONVERSATION_ENGINE] Project reference resolved: '%s'",
+                    current_project,
+                )
+
+        # ── TASK RESUME REFERENCE RESOLUTION ─────────────────────
+        # Handles: "woh wala kaam", "kal wala project", "purana wala"
+        # These inject the last known task context.
+        _TASK_REFS = re.compile(
+            r'\b(woh\s+wala\s+kaam|kal\s+wala|purana\s+wala|pehle\s+wala\s+project|'
+            r'last\s+task|previous\s+task|wo\s+project)\b',
+            re.IGNORECASE,
+        )
+        if _TASK_REFS.search(resolved):
+            last_goal = getattr(session, "last_goal", "") or ""
+            if last_goal and "[TASK_CONTEXT:" not in resolved:
+                resolved = resolved + f" [TASK_CONTEXT: {last_goal[:80]}]"
+
         return resolved
+
 
     # ── Intent Extraction ─────────────────────────────────────────
 

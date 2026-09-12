@@ -1,0 +1,65 @@
+{
+  "primary": {
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 1536,
+      "height": 864
+    },
+    "workArea": {
+      "x": 0,
+      "y": 0,
+      "width": 1536,
+      "height": 816
+    },
+    "scaleFactor": 1.25
+  },
+  "mouseDisplay": {
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 1536,
+      "height": 864
+    },
+    "workArea": {
+      "x": 0,
+      "y": 0,
+      "width": 1536,
+      "height": 816
+    },
+    "scaleFactor": 1.25
+  },
+  "calculatedPos": {
+    "x": 528,
+    "y": 356
+  },
+  "windowCreated": true,
+  "initialVisible": false,
+  "initialBounds": {
+    "x": 528,
+    "y": 356,
+    "width": 480,
+    "height": 423
+  },
+  "afterShowInactive": {
+    "isVisible": true,
+    "bounds": {
+      "x": 528,
+      "y": 356,
+      "width": 480,
+      "height": 423
+    },
+    "isAlwaysOnTop": true,
+    "isDestroyed": false
+  },
+  "afterShow": {
+    "isVisible": true,
+    "bounds": {
+      "x": 528,
+      "y": 356,
+      "width": 480,
+      "height": 423
+    }
+  },
+  "screenshotError": "UnknownVizError"
+}

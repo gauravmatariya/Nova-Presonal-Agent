@@ -8,8 +8,18 @@ const MAX_AUTO_RESTARTS = 3;
 let restartTimeout = null;
 let isStopping = false;
 
-const startPythonBackend = () => {
+const startPythonBackend = async () => {
   isStopping = false;
+
+  // If already running and healthy, reuse existing instance
+  try {
+    const alreadyUp = await checkHealth();
+    if (alreadyUp) {
+      console.log('[Nova Service] Python backend is already running and healthy on port 8000 — reusing instance');
+      return;
+    }
+  } catch (_) {}
+
   const backendPath = getBackendPath();
   const pythonExecutable = getPythonExecutable();
   

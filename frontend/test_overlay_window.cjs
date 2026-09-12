@@ -59,9 +59,8 @@ app.whenReady().then(async () => {
     },
   });
 
-  win.setIgnoreMouseEvents(true, { forward: true });
-
-  await win.loadURL('http://localhost:5173/?mode=wake-overlay');
+  const overlayPath = path.join(__dirname, 'public', 'wake_overlay.html');
+  await win.loadFile(overlayPath);
 
   report.windowCreated = true;
   report.initialVisible = win.isVisible();
@@ -86,10 +85,24 @@ app.whenReady().then(async () => {
     bounds: win.getBounds(),
   };
 
+  await new Promise(r => setTimeout(r, 600));
+
+  try {
+    const img = await win.capturePage();
+    const png = img.toPNG();
+    const capturePath = 'C:\\Users\\gaura\\.gemini\\antigravity-ide\\brain\\1b29aebc-1c5c-4b96-8515-d547fac32e9e\\test_overlay_capture.png';
+    fs.writeFileSync(capturePath, png);
+    report.screenshotCaptured = true;
+    report.screenshotSize = { width: img.getSize().width, height: img.getSize().height };
+    report.screenshotBytes = png.length;
+  } catch (err) {
+    report.screenshotError = err.message;
+  }
+
   fs.writeFileSync('g:/Nova Presonal Agent/test_overlay_report.json', JSON.stringify(report, null, 2));
   console.log('REPORT_WRITTEN');
   setTimeout(() => {
     win.destroy();
     app.quit();
-  }, 1000);
+  }, 300);
 });

@@ -521,6 +521,23 @@ class NovaMasterPlanner:
         # ── Step 1: HEAR ─────────────────────────────────────────
         yield {"type": "event", "event": "HEARD", "run_id": run_id, "input": user_message}
 
+        # ── Step 1b: RESUME INTENT CHECK ─────────────────────────
+        # Detect "Calculator wala continue karo" BEFORE normal planning.
+        session_ctx = self.get_session_context(session_id)
+        resume_context = self._check_resume_intent(user_message, session_ctx)
+        if resume_context:
+            yield {
+                "type": "event",
+                "event": "TASK_RESUME_DETECTED",
+                "task_name": resume_context.get("task_name", ""),
+                "project_path": resume_context.get("project_path", ""),
+            }
+            yield {
+                "type": "sentence",
+                "text": f"Theek hai Sir! '{resume_context.get('task_name', 'pichla kaam')}' resume kar rahi hoon...",
+            }
+            self._inject_resume_context(session_id, resume_context)
+
         # ── Step 2-3: UNDERSTAND + RESOLVE_CONTEXT ───────────────
         goal_obj = self._understand(user_message, session_id)
         yield {"type": "event", "event": "GOAL_UNDERSTOOD", "goal": goal_obj.to_dict()}
@@ -532,8 +549,9 @@ class NovaMasterPlanner:
         domain_str = "/".join(goal_obj.domain_class) if goal_obj.domain_class else "general"
         yield {
             "type": "sentence",
-            "text": f"Samajh gaya Sir — {domain_str} task hai. Plan bana rahi hoon..."
+            "text": f"Samajh liya Sir \u2014 {domain_str} task hai. Plan bana rahi hoon...",
         }
+
 
         # ── Step 4-5: DEFINE_GOAL + IDENTIFY_CONSTRAINTS ─────────
         if self._needs_clarification(goal_obj, user_message, session_id):
@@ -652,23 +670,46 @@ class NovaMasterPlanner:
 
     def _classify_domain(self, text: str) -> List[str]:
         """
-        Quick domain classifier (Spec Section 9 + GAP-8).
+        Domain classifier — Spec Section 9 + GAP-8.
         Returns list of applicable domains: INFORMATION/WEB/CODE/FILE/DATA/etc.
+        Enhanced with Hinglish coding keywords for better Developer Agent routing.
         """
         t = text.lower()
         domains = []
+
+        # CODE — most specific first to avoid false positives
+        # Matches: programming language + action verb, OR explicit code keywords
+        _LANG_KEYWORDS = ["python", "javascript", "js", "typescript", "ts", "react",
+                          "node", "flask", "django", "fastapi", "c++", "java",
+                          "rust", "go", "golang", "html", "css", "sql", "php",
+                          "swift", "kotlin", "ruby", "rails", "vue", "angular"]
+        _CODE_ACTIONS = ["bana", "banao", "create", "build", "make", "write",
+                         "likh", "likho", "implement", "develop", "debug",
+                         "fix", "run", "execute", "chalao", "test", "compile"]
+        _EXPLICIT_CODE = ["code", "program", "script", "function", "class",
+                          "bug", "error fix", "refactor", "api", "algorithm",
+                          "calculator", "app banao", "project banao"]
+
+        has_lang = any(k in t for k in _LANG_KEYWORDS)
+        has_action = any(k in t for k in _CODE_ACTIONS)
+        has_explicit = any(k in t for k in _EXPLICIT_CODE)
+
+        if has_lang or has_explicit or (has_action and any(k in t for k in ["python", "js", "code", "script", "program", "project"])):
+            domains.append("CODE")
+
         if any(k in t for k in ("search", "find", "research", "internet", "web", "google", "bing")):
             domains.append("WEB")
-        if any(k in t for k in ("code", "write code", "fix bug", "debug", "program", "script")):
-            domains.append("CODE")
         if any(k in t for k in ("excel", "spreadsheet", "csv", "chart", "dashboard", "data")):
             domains.append("DATA")
         if any(k in t for k in ("file", "folder", "document", "pdf", "report", "create")):
-            domains.append("FILE")
+            # Only add FILE if CODE not already dominant
+            if "CODE" not in domains:
+                domains.append("FILE")
         if any(k in t for k in ("email", "send", "whatsapp", "message", "communicate")):
             domains.append("COMMUNICATION")
-        if any(k in t for k in ("open", "launch", "close", "screenshot", "calculator", "notepad")):
-            domains.append("SYSTEM")
+        if any(k in t for k in ("open", "launch", "close", "screenshot", "calculator", "notepad", "chalao", "kholo")):
+            if "CODE" not in domains:  # Don't override CODE with SYSTEM
+                domains.append("SYSTEM")
         if any(k in t for k in ("database", "sql", "query", "db", "table")):
             domains.append("DATABASE")
         if any(k in t for k in ("deploy", "build", "docker", "server", "cloud", "ci")):
@@ -884,9 +925,38 @@ class NovaMasterPlanner:
             ctx["last_cert_status"] = certificate.final_verification_status
             ctx["last_completed"] = certificate.completed_subtasks
             ctx["last_state"] = certificate.final_state.get("context", {})
+            # Track project path for follow-up "isme" resolution
+            final_state = certificate.final_state.get("context", {})
+            project_path = final_state.get("project_path", "") or final_state.get("current_folder", "")
+            if project_path:
+                ctx["current_project"] = project_path
 
         # Complete in multitasking engine
         self._multitasking.complete_goal(goal_obj.goal_id, certificate)
+
+        # ── Save to Episodic Task Store (persistent across restarts) ──
+        try:
+            from modules.nova_task_resume_engine import save_task_episode
+            domain = (goal_obj.domain_class[0] if goal_obj.domain_class else "UNKNOWN")
+            final_state = certificate.final_state.get("context", {})
+            save_task_episode(
+                goal=goal_obj.goal,
+                task_name=self._make_task_name(goal_obj),
+                status=certificate.final_verification_status.replace("VERIFIED_", ""),
+                domain=domain,
+                project_path=final_state.get("project_path", "") or final_state.get("current_folder", ""),
+                project_language=final_state.get("language", ""),
+                files_created=final_state.get("files_created", []) if isinstance(final_state.get("files_created"), list) else [],
+                result_summary=certificate.final_verification_status,
+                known_issues=certificate.unresolved_risks if isinstance(certificate.unresolved_risks, list) else [],
+                unfinished_steps=certificate.failed_subtasks if isinstance(certificate.failed_subtasks, list) else [],
+                verification_status=certificate.final_verification_status,
+                session_id=session_id,
+                episode_id=goal_obj.goal_id,
+            )
+            logger.info("[MASTER_PLANNER] Task episode saved: %s", goal_obj.goal_id)
+        except Exception as e:
+            logger.debug("[MASTER_PLANNER] Episodic save note: %s", e)
 
         # Update TargetMemory for live conversational continuity
         try:
@@ -908,6 +978,66 @@ class NovaMasterPlanner:
         """Clears session context (e.g., on user logout or explicit reset)."""
         with self._lock:
             self._session_contexts.pop(session_id, None)
+
+    # ── Resume Helpers ───────────────────────────────────
+
+    def _check_resume_intent(self, message: str, session_ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        Detects resume/continue intent and returns resume context dict or None.
+        Uses TaskResumeEngine for detection + episode lookup.
+        """
+        try:
+            from modules.nova_task_resume_engine import get_resume_engine
+            engine = get_resume_engine()
+            if not engine.detect_resume(message):
+                return None
+            episode = engine.find_episode(message, session_ctx)
+            if episode:
+                ctx = engine.build_context(episode)
+                logger.info(
+                    "[MASTER_PLANNER] Resume intent detected: task='%s' age=%.1fh",
+                    episode.task_name, episode.age_hours,
+                )
+                return ctx
+        except Exception as e:
+            logger.debug("[MASTER_PLANNER] Resume check note: %s", e)
+        return None
+
+    def _inject_resume_context(self, session_id: str, resume_ctx: Dict[str, Any]) -> None:
+        """
+        Injects resume context into session so ConversationEngine can use it
+        for pronoun resolution (isme, usi project, etc.).
+        """
+        with self._lock:
+            ctx = self._session_contexts.setdefault(session_id, {})
+            if resume_ctx.get("project_path"):
+                ctx["current_project"] = resume_ctx["project_path"]
+                ctx["current_folder"] = resume_ctx["project_path"]
+            if resume_ctx.get("task_name"):
+                ctx["current_task_name"] = resume_ctx["task_name"]
+            if resume_ctx.get("original_goal"):
+                ctx["last_goal"] = resume_ctx["original_goal"]
+            logger.debug(
+                "[MASTER_PLANNER] Injected resume context: project=%s",
+                resume_ctx.get("project_path", "?"),
+            )
+
+    def _make_task_name(self, goal_obj: Any) -> str:
+        """
+        Generates a human-readable task name from a GoalObject.
+        Used when saving to episodic store.
+        """
+        goal_text = getattr(goal_obj, "goal", "") or getattr(goal_obj, "user_input", "")
+        domain = ""
+        domain_class = getattr(goal_obj, "domain_class", []) or []
+        if domain_class:
+            domain = domain_class[0]
+        # Extract first meaningful words from goal
+        words = goal_text.strip().split()[:5]
+        name = " ".join(words)
+        if domain and domain not in ("INFORMATION", "MULTI-DOMAIN"):
+            return f"[{domain}] {name}"
+        return name or "Unnamed Task"
 
 
 # ══════════════════════════════════════════════════════════════════

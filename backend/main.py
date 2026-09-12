@@ -568,34 +568,27 @@ WIN_APPS = {
     "canva":            "canva",
 }
 
-# Known web apps that should open in browser
-KNOWN_WEB_APPS = {
-    "instagram": "https://instagram.com",
-    "facebook": "https://facebook.com",
-    "whatsapp": "https://web.whatsapp.com",
-    "youtube": "https://youtube.com",
-    "twitter": "https://x.com",
-    "x": "https://x.com",
-    "linkedin": "https://linkedin.com",
-    "netflix": "https://netflix.com",
-    "chatgpt": "https://chatgpt.com",
-    "github": "https://github.com"
-}
+# ── KNOWN_WEB_APPS INTENTIONALLY REMOVED ──────────────────────────────
+# This hardcoded bypass was causing commands like "Instagram chalao" to
+# ALWAYS open in browser, even when Instagram Desktop is locally installed.
+# Nova Router's _try_local_first() + nova_target_resolver already handles
+# the LOCAL-vs-WEB decision correctly with proper confidence scoring.
+# DO NOT re-add this bypass. Let Nova Master Intelligence decide.
+# ────────────────────────────────────────────────────────────────────────
+KNOWN_WEB_APPS = {}  # Empty — Nova Router handles local-first resolution
 
 
 def launch_app(key: str) -> dict:
     """
-    Launch an app cross-platform — static registry first, then dynamic discovery.
+    Launch an app cross-platform — dynamic discovery via Nova Target Resolver.
+    LOCAL-FIRST: Always attempts local application before browser fallback.
+    The caller (Nova Router) already performs local-vs-web decision via
+    nova_target_resolver before calling this function.
     """
     key_lower = key.strip().lower()
     
-    # 1. Handle Known Web Apps
-    if key_lower in KNOWN_WEB_APPS:
-        import webbrowser
-        url = KNOWN_WEB_APPS[key_lower]
-        webbrowser.open(url)
-        logger.info(f"Launched (web): {url}")
-        return {"success": True, "app": key, "message": f"Opened {key} in browser."}
+    # NOTE: KNOWN_WEB_APPS bypass REMOVED — Nova Router handles local-first.
+    # All app resolution goes through smart_open_app() (dynamic discovery).
 
     # 2. OS Specific Registry
     sys_os = platform.system()
@@ -1664,6 +1657,30 @@ def chat_endpoint(req: ChatRequest):
                     "route_info": route_result,
                 }
 
+            # ── System Control task (Bluetooth/WiFi/Volume/Brightness) ──
+            elif route_result.get("intent") == "system_control_task":
+                speak_text   = route_result["speak"]
+                ctrl_result  = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → system_control_task:{route_result.get('action', 'system_control')} "
+                    f"success={ctrl_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result.get("action", "system_control"),
+                        "target":  route_result.get("target", ""),
+                        "success": ctrl_result.get("success", True),
+                        "message": ctrl_result.get("message", ""),
+                    }],
+                    "provider":   "nova_system_control",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+
         except Exception as router_err:
             # Router failure is non-fatal — log and fall through to LLM
             logger.error(f"[ROUTER] Nova router error: {router_err}", exc_info=True)
@@ -1960,7 +1977,8 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                     if _intent in ("os_task", "workspace_task", "web_task",
                                    "whatsapp_task", "system_power_task",
                                    "vision_task", "memory_task",
-                                   "code_task", "network_task"):
+                                   "code_task", "network_task",
+                                   "system_control_task"):
 
                         _speak_text = _route_result.get("speak") or "Ho gaya Boss!"
                         memory.add(req.session_id, "assistant", _speak_text)
