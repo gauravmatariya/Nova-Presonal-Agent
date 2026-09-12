@@ -295,26 +295,24 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
  * @param {boolean} isLive
  */
 function handleTaskComplete(overlayBridge, isLive) {
-  const { sendToOverlay, hideOverlay } = overlayBridge;
+  const { sendToOverlay, hideOverlay } = overlayBridge || {};
   if (isLive) {
     console.log('[CommandExecutor] Task complete — Live Mode active, transitioning to LISTENING');
     setTimeout(() => {
-      sendToOverlay('overlay:setState', { state: 'LISTENING', command: '' });
+      if (typeof sendToOverlay === 'function') {
+        sendToOverlay('overlay:setState', { state: 'LISTENING', command: '' });
+      }
     }, 400);
   } else {
-    console.log('[CommandExecutor] Task complete — Normal mode, collapsing overlay and returning to standby');
-    setTimeout(() => {
-      sendToOverlay('overlay:setState', { state: 'COLLAPSING' });
-      setTimeout(() => {
-        if (typeof hideOverlay === 'function') {
-          hideOverlay();
-        }
-        try {
-          const { enableWake } = require('../window/wake_background.cjs');
-          enableWake();
-        } catch (_) {}
-      }, 400);
-    }, 600);
+    console.log('[CommandExecutor] Task complete — Normal mode, delegating session end to lifecycle controller');
+    if (typeof hideOverlay === 'function') {
+      hideOverlay();
+    } else {
+      try {
+        const { wakeLifecycle } = require('./wake_lifecycle.cjs');
+        wakeLifecycle.endInteractionSession({ isLive: false, reason: 'TASK_COMPLETE' });
+      } catch (_) {}
+    }
   }
 }
 

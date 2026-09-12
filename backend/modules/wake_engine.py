@@ -152,10 +152,12 @@ class NovaLocalWakeEngine:
 
             # Detect wake keywords with word-boundary regex (including phonetic accent tolerance and Hindi)
             matched_phrase = None
-            if re.search(r'\b(?:hey|hay|hi|hello|wake\s+up|yo)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I) or "हे नोवा" in text:
-                matched_phrase = "Hey Nova"
+            if re.search(r'\b(?:wake\s+up|wakeup)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I):
+                matched_phrase = "Wake up Nova"
             elif re.search(r'\b(?:okay|ok|okie)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I):
                 matched_phrase = "Okay Nova"
+            elif re.search(r'\b(?:hey|hay|hi|hello|yo)\s+(?:nova|noah|noba|nowa|novah|lova)\b', text, re.I) or "हे नोवा" in text:
+                matched_phrase = "Hey Nova"
             elif re.search(r'\b(?:nova|noah|noba|novah)\b', text, re.I) or "नोवा" in text:
                 matched_phrase = "Nova"
 

@@ -357,13 +357,10 @@
 
       if (currentState === 'COLLAPSING' || currentState === 'CLOSING' || currentState === 'RETURN_TO_STANDBY') {
         statusLabel.textContent = '';
+        transcriptCard.style.display = 'none';
         rootEl.classList.add('hidden');
-        debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
-        setTimeout(() => {
-          if (window.novaDesktop?.hideWakeOverlay) {
-            window.novaDesktop.hideWakeOverlay();
-          }
-        }, 350);
+        currentState = 'STANDBY';
+        debugBadge.textContent = `STATE: STANDBY • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
         return;
       }
 
@@ -627,6 +624,9 @@
       window.novaDesktop.onWakeOverlayHide(() => {
         console.log('[Wake Overlay Page] onWakeOverlayHide received');
         rootEl.classList.add('hidden');
+        currentState = 'STANDBY';
+        transcriptCard.style.display = 'none';
+        debugBadge.textContent = `STATE: STANDBY • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
       });
 
       window.novaDesktop.onOverlayLiveModeUpdate?.((data) => {

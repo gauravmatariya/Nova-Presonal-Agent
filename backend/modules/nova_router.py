@@ -497,8 +497,8 @@ _CREATION_VERBS = re.compile(
     r"dhundho?|khojo?|search\s+karo?\s+(?:ke|ki|ka|about|research)|"
     # Hinglish test/verify verbs
     r"test\s+karo?|verify\s+karo?|check\s+karo?\s+(?:code|error|bug)|"
-    # Hinglish run/execute (only when paired with creation context)
-    r"run\s+kar(?:o|ke)?\s+(?:dekho?|test)|chala\s+kar\s+dekho?|"
+    # Hinglish run/execute (creation context — when paired with tech/project)
+    r"run\s+karo?|run\s+kar\s+do|run\s+kar(?:o|ke)?\s+(?:dekho?|test)|chala\s+kar\s+dekho?|chalao|chala\s+do|execute\s+karo?|"
     # English creation verbs
     r"create|build|develop|generate|construct|implement|design|architect|"
     r"write|code|program|script|compile|deploy|"
@@ -673,17 +673,21 @@ def classify_intent(message: str) -> str:
 
     # 1. Creation / Development / Code
     if _is_creation_or_goal_intent(message):
-        if bool(_TECH_CONTEXT.search(msg)):
-            return IntentClass.WRITE_CODE
-        if bool(re.search(r"\b(fix|debug|theek|sudhar|patch|repair|troubleshoot)\b", msg, re.IGNORECASE)):
-            return IntentClass.DEBUG
+        # Check SPECIFIC intent verbs FIRST (before generic tech context)
+        # "research karo Python GUI" → RESEARCH (not WRITE_CODE just because Python is there)
         if bool(re.search(r"\b(research|investigate|explore|padho?|study)\b", msg, re.IGNORECASE)):
             return IntentClass.RESEARCH
+        if bool(re.search(r"\b(fix|debug|theek|sudhar|patch|repair|troubleshoot)\b", msg, re.IGNORECASE)):
+            return IntentClass.DEBUG
         if bool(re.search(r"\b(analyze|analyse|examine|inspect|samjhao?)\b", msg, re.IGNORECASE)):
             return IntentClass.ANALYZE
         if bool(re.search(r"\b(change|modify|update|add|remove|improve|upgrade|extend)\b", msg, re.IGNORECASE)):
             return IntentClass.MODIFY
+        # THEN check tech context for code-writing
+        if bool(_TECH_CONTEXT.search(msg)):
+            return IntentClass.WRITE_CODE
         return IntentClass.CREATE
+
 
     # 2. Multi-step compound request
     if _is_multi_step(message):

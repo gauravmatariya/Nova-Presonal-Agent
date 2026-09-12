@@ -283,7 +283,7 @@ function hideWakeOverlay() {
     }
     _overlayVisible = false;
     _hideTimeout = null;
-  }, 650);
+  }, 350);
 
   return true;
 }
