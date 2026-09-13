@@ -61,5 +61,10 @@
       "height": 423
     }
   },
-  "screenshotError": "UnknownVizError"
+  "screenshotCaptured": true,
+  "screenshotSize": {
+    "width": 600,
+    "height": 529
+  },
+  "screenshotBytes": 62371
 }

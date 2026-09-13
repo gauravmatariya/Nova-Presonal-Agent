@@ -40,8 +40,8 @@ const novaVoiceManager = require('./nova_voice_manager.cjs');
  * @param {Function} onDone
  * @param {object} [overlayBridge]
  */
-function speakResponse(text, onDone, overlayBridge = null) {
-  novaVoiceManager.speak(text, onDone, { overlayBridge });
+function speakResponse(text, onDone, overlayBridge = null, options = {}) {
+  novaVoiceManager.speak(text, onDone, { overlayBridge, ...options });
 }
 
 /**
@@ -102,6 +102,14 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
     return;
   }
 
+  // Clear idle session watchdog since command execution is actively starting
+  try {
+    const { wakeLifecycle } = require('./wake_lifecycle.cjs');
+    if (wakeLifecycle && typeof wakeLifecycle.clearSessionWatchdog === 'function') {
+      wakeLifecycle.clearSessionWatchdog();
+    }
+  } catch (_) {}
+
   const { sendToOverlay, hideOverlay } = overlayBridge;
   const isLive = !!options.isLiveMode;
 
@@ -139,9 +147,7 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(postData),
         },
-        // No timeout for streaming — Master Planner may take 60s+ for complex tasks
-        // like "Python me calculator banao, run karo, test karo"
-        timeout: 0,
+        timeout: 45000,
       },
       (res) => {
         let lastReply = '';
@@ -192,8 +198,8 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
                 sendToOverlay('overlay:setState', { state: 'EXECUTING' });
               } else if (etype === 'done') {
                 // Final completion event
-                const fullText = event.full_text || lastReply || 'Kaam ho gaya Boss.';
-                lastReply = fullText;
+                const fullText = event.full_text || lastReply || '';
+                if (fullText) lastReply = fullText;
               } else if (etype === 'error') {
                 // Error from backend
                 const errMsg = event.message || 'Processing error';
@@ -207,15 +213,24 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
         });
 
         res.on('end', () => {
-          const reply = lastReply || 'Kaam ho gaya Boss.';
+          if (!isLive && _activeVoiceSessionId !== currentSessionId) {
+            console.warn(`[CommandExecutor] Session ${currentSessionId} expired before stream completion. Discarding stale response.`);
+            return;
+          }
+          const reply = (lastReply || '').trim();
+          if (!reply) {
+            console.log('[CommandExecutor] Stream ended with no response text. Returning to standby silently.');
+            handleTaskComplete(overlayBridge, isLive);
+            return;
+          }
           console.log(`[CommandExecutor] Master Intelligence response complete (len: ${reply.length})`);
 
           sendToOverlay('overlay:setTranscript', { text: reply });
-          sendToOverlay('overlay:setState', { state: 'RESPONDING', command: reply });
+          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
 
           speakResponse(reply, () => {
             handleTaskComplete(overlayBridge, isLive);
-          });
+          }, overlayBridge, { isLiveMode: isLive });
         });
 
         // Handle stream errors gracefully — fall back to non-streaming endpoint
@@ -225,6 +240,12 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
         });
       }
     );
+
+    req.on('timeout', () => {
+      console.warn('[CommandExecutor] Backend /api/chat/stream request timed out after 45s');
+      req.destroy();
+      handleTaskComplete(overlayBridge, isLive);
+    });
 
     req.on('error', (err) => {
       console.warn('[CommandExecutor] Backend /api/chat/stream connection error:', err.message);
@@ -266,10 +287,19 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
       let body = '';
       res.on('data', (c) => (body += c));
       res.on('end', () => {
+        if (!isLive && _activeVoiceSessionId !== sessionId) {
+          console.warn(`[CommandExecutor] Session ${sessionId} expired during fallback. Discarding.`);
+          return;
+        }
         try {
           const data = JSON.parse(body);
-          const reply = data.reply || data.response || 'Kaam ho gaya Boss.';
+          const reply = (data.reply || data.response || '').trim();
           const provider = data.provider || 'nova_router';
+          if (!reply) {
+            console.log('[CommandExecutor] Classic chat returned empty reply. Returning silently.');
+            handleTaskComplete(overlayBridge, isLive);
+            return;
+          }
           console.log(`[CommandExecutor] Classic chat response (provider: ${provider}, len: ${reply.length})`);
 
           sendToOverlay('overlay:setTranscript', { text: reply });
@@ -277,22 +307,26 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
 
           speakResponse(reply, () => {
             handleTaskComplete(overlayBridge, isLive);
-          });
+          }, overlayBridge, { isLiveMode: isLive });
         } catch (parseErr) {
           console.warn('[CommandExecutor] Classic response parse error:', parseErr.message);
-          const fallbackReply = 'Kaam ho gaya Boss!';
-          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: fallbackReply });
-          speakResponse(fallbackReply, () => handleTaskComplete(overlayBridge, isLive));
+          handleTaskComplete(overlayBridge, isLive);
         }
       });
     }
   );
 
+  req.on('timeout', () => {
+    console.warn('[CommandExecutor] Classic /api/chat request timed out after 60s');
+    req.destroy();
+    handleTaskComplete(overlayBridge, isLive);
+  });
+
   req.on('error', (err) => {
     console.warn('[CommandExecutor] Classic /api/chat fallback also failed:', err.message);
     const errReply = 'Server se connect nahi ho paya, please check kijiye.';
     sendToOverlay('overlay:setState', { state: 'ERROR', command: errReply });
-    speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive));
+    speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive), overlayBridge, { isLiveMode: isLive });
   });
 
   req.write(postData);
@@ -320,7 +354,7 @@ function handleTaskComplete(overlayBridge, isLive) {
     } else {
       try {
         const { wakeLifecycle } = require('./wake_lifecycle.cjs');
-        wakeLifecycle.endInteractionSession({ isLive: false, reason: 'TASK_COMPLETE' });
+        wakeLifecycle.endInteractionSession({ isLive: false, reason: 'SPEAKING_COMPLETE' });
       } catch (_) {}
     }
   }

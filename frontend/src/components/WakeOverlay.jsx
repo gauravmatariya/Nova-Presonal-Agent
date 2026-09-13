@@ -110,100 +110,152 @@ function SiriOrbCanvas({ wakeState, mouthVal }) {
 
       // Target volume smoothing from real microphone or TTS audio
       const targetVol = typeof mouthRef.current === 'number' ? mouthRef.current : 0;
-      currentVol += (targetVol - currentVol) * 0.25;
+      currentVol += (targetVol - currentVol) * 0.22;
 
       const curr = stateRef.current;
-      const isListening = curr === 'LISTENING' || curr === 'CAPTURING' || curr === 'LIVE';
       const isSpeaking  = curr === 'SPEAKING';
-      const isThinking  = curr === 'PROCESSING' || curr === 'HANDOFF' || curr === 'EXECUTING';
+      const isThinking  = curr === 'PROCESSING' || curr === 'HANDOFF' || curr === 'EXECUTING' || curr === 'THINKING';
+      const isError     = curr === 'ERROR';
+      const isListening = !isSpeaking && !isThinking && !isError;
 
-      // Base radius calculation
-      const dynamicVol = isSpeaking ? currentVol : (isListening ? Math.max(0.15, currentVol * 1.5) : (isThinking ? 0.25 : 0.12));
-      const baseRadius = 52 + dynamicVol * 28;
+      // Color profiles for smooth 200-350ms transition
+      const COLOR_PALETTES = {
+        LISTENING: {
+          coreMid:  [0, 229, 255],
+          coreDeep: [0, 75, 200],
+          ringA:    [0, 229, 255],
+          ringB:    [16, 255, 170],
+          ringC:    [0, 180, 255],
+          aura:     [0, 229, 255],
+        },
+        THINKING: {
+          coreMid:  [192, 132, 252],
+          coreDeep: [124, 58, 237],
+          ringA:    [168, 85, 247],
+          ringB:    [139, 92, 246],
+          ringC:    [217, 70, 239],
+          aura:     [139, 92, 246],
+        },
+        SPEAKING: {
+          coreMid:  [244, 63, 94],
+          coreDeep: [217, 70, 239],
+          ringA:    [236, 72, 153],
+          ringB:    [244, 63, 94],
+          ringC:    [168, 85, 247],
+          aura:     [236, 72, 153],
+        }
+      };
+
+      const targetPalette = isThinking ? COLOR_PALETTES.THINKING : (isSpeaking ? COLOR_PALETTES.SPEAKING : COLOR_PALETTES.LISTENING);
+      const rgbStr = (arr, a = 1) => `rgba(${Math.round(arr[0])}, ${Math.round(arr[1])}, ${Math.round(arr[2])}, ${a})`;
+
+      // Dynamic volume and pulse
+      const dynamicVol = isSpeaking ? currentVol : (isListening ? Math.max(0.12, currentVol * 1.5) : 0.15);
+      const baseRadius = 46 + dynamicVol * 22;
 
       // 1. Ambient Outer Glow Aura
-      const outerGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, baseRadius * 1.85);
-      if (isListening) {
-        outerGrad.addColorStop(0, 'rgba(16, 255, 170, 0.45)');
-        outerGrad.addColorStop(0.5, 'rgba(0, 229, 255, 0.25)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else if (isThinking) {
-        outerGrad.addColorStop(0, 'rgba(139, 92, 246, 0.50)');
-        outerGrad.addColorStop(0.6, 'rgba(236, 72, 153, 0.22)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else if (isSpeaking) {
-        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.55)');
-        outerGrad.addColorStop(0.5, 'rgba(16, 255, 170, 0.30)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else {
-        outerGrad.addColorStop(0, 'rgba(0, 229, 255, 0.40)');
-        outerGrad.addColorStop(0.6, 'rgba(251, 191, 36, 0.20)');
-        outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      }
+      const outerGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, baseRadius * 1.9);
+      outerGrad.addColorStop(0, rgbStr(targetPalette.aura, 0.45));
+      outerGrad.addColorStop(0.55, rgbStr(targetPalette.aura, 0.18));
+      outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = outerGrad;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 1.85, 0, Math.PI * 2);
+      ctx.arc(cx, cy, baseRadius * 1.9, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Multi-layered Fluid Wave Layers (Siri Style Undulation)
-      const layers = [
-        { color: 'rgba(0, 229, 255, 0.85)', glow: 'rgba(0, 229, 255, 0.90)', freq: 3, speed: 1.2, offset: 0, radMod: 1.0 },
-        { color: 'rgba(139, 92, 246, 0.80)', glow: 'rgba(139, 92, 246, 0.85)', freq: 4, speed: -0.9, offset: Math.PI / 3, radMod: 0.92 },
-        { color: 'rgba(16, 255, 170, 0.75)', glow: 'rgba(16, 255, 170, 0.85)', freq: 5, speed: 1.5, offset: Math.PI / 2, radMod: 0.85 },
-      ];
+      // ── Concentric Orbital Rings ──
+      // Ring C: Outer partial arc (~12.5s rotation)
+      const ringCAngle = step * 0.50;
+      const ringCRadius = baseRadius * 1.62;
+      ctx.save();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = rgbStr(targetPalette.ringC, 0.5);
+      ctx.shadowColor = rgbStr(targetPalette.ringC, 0.6);
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringCRadius, ringCAngle, ringCAngle + 1.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringCRadius, ringCAngle + Math.PI, ringCAngle + Math.PI + 1.2);
+      ctx.stroke();
+      ctx.restore();
 
-      layers.forEach((layer) => {
-        ctx.save();
+      // Ring B: Middle dashed ring (~6.0s reverse rotation)
+      const ringBAngle = -step * 1.05;
+      const ringBRadius = baseRadius * 1.30;
+      ctx.save();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = rgbStr(targetPalette.ringB, 0.7);
+      ctx.shadowColor = rgbStr(targetPalette.ringB, 0.75);
+      ctx.shadowBlur = 9;
+      ctx.translate(cx, cy);
+      ctx.rotate(ringBAngle);
+      ctx.setLineDash([7, 8]);
+      ctx.beginPath();
+      ctx.arc(0, 0, ringBRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Ring A: Inner continuous ring with 2 orbital nodes (~8.7s rotation)
+      const ringAAngle = step * 0.72;
+      const ringARadius = baseRadius * 1.02;
+      ctx.save();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = rgbStr(targetPalette.ringA, 0.6);
+      ctx.shadowColor = rgbStr(targetPalette.ringA, 0.65);
+      ctx.shadowBlur = 7;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringARadius, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let k = 0; k < 2; k++) {
+        const thetaK = ringAAngle + (k * Math.PI);
+        const nx = cx + Math.cos(thetaK) * ringARadius;
+        const ny = cy + Math.sin(thetaK) * ringARadius;
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = rgbStr(targetPalette.ringA, 0.9);
+        ctx.shadowBlur = 10;
         ctx.beginPath();
-        const pts = 36;
-        for (let i = 0; i <= pts; i++) {
-          const theta = (i / pts) * Math.PI * 2;
-          const wobble = Math.sin(theta * layer.freq + step * layer.speed + layer.offset);
-          const amp = (isSpeaking || isListening) ? (8 + dynamicVol * 18) : (isThinking ? 6 : 4);
-          const r = (baseRadius * layer.radMod) + wobble * amp;
-          const x = cx + Math.cos(theta) * r;
-          const y = cy + Math.sin(theta) * r;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.closePath();
-        ctx.fillStyle = layer.color;
-        ctx.shadowColor = layer.glow;
-        ctx.shadowBlur = 14;
-        ctx.globalCompositeOperation = 'source-over';
+        ctx.arc(nx, ny, 2.2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
-      });
+      }
+      ctx.restore();
+
+      // 2. Concentric Inner Energy Corona (Strictly Circular)
+      ctx.save();
+      const coronaR = baseRadius * 0.75;
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = rgbStr(targetPalette.ringA, 0.85);
+      ctx.shadowColor = rgbStr(targetPalette.ringA, 0.9);
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coronaR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
 
       // 3. Inner Radiant Core
       ctx.save();
-      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseRadius * 0.75);
+      const coreR = baseRadius * 0.58;
+      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
       coreGrad.addColorStop(0, '#ffffff');
-      coreGrad.addColorStop(0.3, isListening ? '#10ffaa' : (isThinking ? '#c084fc' : '#00e5ff'));
-      coreGrad.addColorStop(0.85, isThinking ? '#7c3aed' : '#0066cc');
+      coreGrad.addColorStop(0.35, rgbStr(targetPalette.coreMid, 1));
+      coreGrad.addColorStop(0.85, rgbStr(targetPalette.coreDeep, 1));
       coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = coreGrad;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 0.75, 0, Math.PI * 2);
+      ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      // 4. Rotating Energy Particles
+      // 4. Bright Energetic Center Dot
       ctx.save();
-      const particleCount = isThinking ? 12 : 8;
-      for (let p = 0; p < particleCount; p++) {
-        const pAngle = (p / particleCount) * Math.PI * 2 + (step * (isThinking ? 2.2 : 0.8));
-        const pDist = baseRadius * (0.95 + Math.sin(step * 2 + p) * 0.15);
-        const px = cx + Math.cos(pAngle) * pDist;
-        const py = cy + Math.sin(pAngle) * pDist;
-
-        ctx.fillStyle = '#ffffff';
-        ctx.shadowColor = isListening ? '#10ffaa' : '#00e5ff';
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      const dotR = 4.5 + dynamicVol * 3.0;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
 
       animId = requestAnimationFrame(render);
@@ -626,6 +678,7 @@ export default function WakeOverlay() {
 
     if (window.novaDesktop?.onWakeOverlayHide) {
       cleanups.push(window.novaDesktop.onWakeOverlayHide(() => {
+        if (isLiveModeRef.current || wakeStateRef.current === 'SPEAKING') return;
         setWakeState('COLLAPSING');
         setTimeout(() => {
           setVisible(false);

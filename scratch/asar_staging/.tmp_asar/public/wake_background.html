@@ -62,8 +62,9 @@
 
   // Priming prompt for Groq Whisper (Hindi/Hinglish & technical vocabulary)
   const WHISPER_PRIMING_PROMPT =
-    "Hey Nova, Nova, Okay Nova, open YouTube, open Chrome, open VS Code, calculator kholo, search karo, " +
-    "Python me code banao, folder banao, task karo, YouTube kholo aur video chalao, हे नोवा, नोवा";
+    "Hey Nova, Nova, Okay Nova, open Instagram, open YouTube, open Chrome, open VS Code, open Calculator, " +
+    "Instagram kholo, YouTube kholo, Chrome kholo, search karo, " +
+    "Python me code banao, Python me calculator ka code banao, folder banao, task karo, हे नोवा, नोवा";
 
   // Wake Word Regex Patterns
   const WAKE_PATTERNS = [
@@ -235,10 +236,12 @@
       clearTimeout(postWakeTimeout);
       // Wait up to 10s for user to start speaking
       postWakeTimeout = setTimeout(function() {
-        if (waitingForPostWakeCommand && !isCapturing && !isLiveModeActive) {
+        if (waitingForPostWakeCommand && !isLiveModeActive) {
           waitingForPostWakeCommand = false;
           isCommandCaptureActive = false;
-          log('Post-wake command listening timed out (silence from start)');
+          isCapturing = false;
+          activePcm = [];
+          log('Post-wake command listening timed out (10s elapsed)');
           sendToMain('wake:timeout', {});
         }
       }, 10000);
@@ -341,28 +344,16 @@
   }
 
   // ── Wake Word Pattern Matcher ───────────────────────────────────
-  // All phonetic variants that Whisper produces for "Nova" / "Hey Nova"
-  // Collected from real logs: Noah, Hoke Nova, Hello Noah, Hey Noah, लोवा, वेकप नोवा, etc.
+  // Strictly canonical wake phrases: Hey Nova, Nova, Okay Nova, Wake up Nova (and Devanagari equivalents)
   var WAKE_EXACT = [
-    // Standard forms
-    'nova', 'hey nova', 'ok nova', 'okay nova', 'hi nova', 'hello nova', 'yo nova',
-    // Wake up forms
-    'wake up nova', 'wakeup nova', 'wake up, nova', 'nova wake up',
-    // Whisper phonetic near-misses for "Nova"
-    'noah', 'noa', 'noba', 'nowa', 'noha', 'novah', 'lova', 'loba',
-    'hey noah', 'hey noa', 'hey noba', 'hey nowa', 'hey lova',
-    'okay noah', 'ok noah', 'hi noah', 'hello noah',
-    // "Hoke Nova" / "Hoke Noah" variants
-    'hoke nova', 'hoke noah', 'hoke noa',
-    // Repeated ("Nova, Nova, Nova")
-    'nova nova', 'nova, nova', 'nova nova nova',
-    // Hindi
-    'हे नोवा', 'नोवा', 'नोवा नोवा', 'लोवा', 'हे लोवा', 'वेकप नोवा', 'वेकप, नोवा', 'हे नोआ'
+    'nova', 'hey nova', 'ok nova', 'okay nova',
+    'wake up nova', 'wakeup nova', 'wake up, nova',
+    'हे नोवा', 'नोवा', 'ओके नोवा', 'वेक अप नोवा'
   ];
 
-  // Regex: matches wake phrase at start OR anywhere in utterance
-  var WAKE_PREFIX_RE = /^(?:hey|ok|okay|hi|hello|oh|hoke|yo|wake\s*up)?\s*(?:nova|noah|noa|noba|nowa|noha|novah|lova|लोवा|नोवा)[,.\s]*/i;
-  var WAKE_INLINE_RE = /(?:^|\b)(?:hey\s*(?:nova|noah|noa|noba|lova)|ok\s*(?:nova|noah)|okay\s*(?:nova|noah)|hoke\s*(?:nova|noah)|hi\s*nova|hello\s*(?:nova|noah)|wake\s*up\s*(?:nova|noah)?)\b/i;
+  // Regex: matches canonical wake phrase prefix
+  var WAKE_PREFIX_RE = /^(?:hey|ok|okay|wake\s*up)?\s*(?:nova|नोवा)[,.\s]*/i;
+  var WAKE_INLINE_RE = /(?:^|\b)(?:hey\s*nova|ok\s*nova|okay\s*nova|wake\s*up\s*nova|हे\s*नोवा)\b/i;
 
   function matchWakeWord(text) {
     if (!text || typeof text !== 'string') return null;
@@ -370,7 +361,7 @@
     var lower = clean.toLowerCase();
     var canonical = normalizeWakePhrase(lower);
 
-    // 1. Direct exact match (bare "Nova", "Hey Nova", phonetic variants)
+    // 1. Direct exact match (bare "Nova", "Hey Nova", etc.)
     for (var ei = 0; ei < WAKE_EXACT.length; ei++) {
       if (lower === WAKE_EXACT[ei] || lower === WAKE_EXACT[ei] + '.') {
         log('Exact wake match: "' + lower + '" → "' + canonical + '"');
@@ -378,10 +369,10 @@
       }
     }
 
-    // 2. Hindi/Devanagari
-    if (clean.includes('नोवा') || clean.includes('हे नोवा') || clean.includes('लोवा') || clean.includes('वेकप')) {
+    // 2. Hindi/Devanagari strict match (requires "नोवा")
+    if (clean.includes('नोवा')) {
       log('Hindi wake match in: "' + lower + '"');
-      var hindiRemainder = clean.replace(/हे\s*नोवा|नोवा|हे\s*लोवा|लोवा|वेकप,?\s*/g, '').trim();
+      var hindiRemainder = clean.replace(/^(?:हे|ओके|वेक\s*अप)?\s*नोवा[,.\s]*/g, '').trim();
       return { wakePhrase: canonical, remainder: isWakeOnlyString(hindiRemainder) ? '' : hindiRemainder, fullText: clean };
     }
 
@@ -401,10 +392,10 @@
       return { wakePhrase: canonical, remainder: isWakeOnlyString(remainder2) ? '' : remainder2, fullText: clean };
     }
 
-    // 5. Keyword presence: if "nova" or "noah" appears as a distinct word
-    if (/\b(?:nova|noah)\b/i.test(clean)) {
+    // 5. Distinct keyword presence: strictly requires standalone "nova"
+    if (/\b(?:nova)\b/i.test(clean)) {
       log('Keyword wake match in: "' + lower + '" → "' + canonical + '"');
-      var kwRemainder = clean.replace(/.*?\b(?:hey\s*nova|ok\s*nova|okay\s*nova|wake\s*up\s*nova|hey\s*noah|nova|noah)[,.\s]*/i, '').trim();
+      var kwRemainder = clean.replace(/.*?\b(?:hey\s*nova|ok\s*nova|okay\s*nova|wake\s*up\s*nova|nova)[,.\s]*/i, '').trim();
       return { wakePhrase: canonical, remainder: isWakeOnlyString(kwRemainder) ? '' : kwRemainder, fullText: clean };
     }
 
@@ -762,6 +753,16 @@
           // Voice activity detected!
           lastSpeechMs = now;
 
+          // Clear 10-second post-wake idle timeout immediately upon speech detection
+          if (waitingForPostWakeCommand) {
+            waitingForPostWakeCommand = false;
+            if (postWakeTimeout) {
+              clearTimeout(postWakeTimeout);
+              postWakeTimeout = null;
+            }
+            log('User began speaking — cleared post-wake 10s timeout');
+          }
+
           if (!isCapturing) {
             isCapturing = true;
             speechStartMs = now;
@@ -980,7 +981,7 @@
         if (low.indexOf(FORBIDDEN_MALE_VOICES[i]) !== -1) return false;
       }
       var approved = [
-        'swara', 'heera', 'kalpana', 'neerja', 'zira', 'female',
+        'swara', 'heera', 'kalpana', 'neerja', 'female',
         'jenny', 'aria', 'samantha', 'hazel', 'karen', 'victoria',
         'nova', 'shimmer', 'alloy', 'veena', 'siri', 'ananya',
         'aditi', 'raveena'
@@ -1142,16 +1143,97 @@
       }
     });
 
-    // Handle instant speech stop (barge-in interrupt)
-    window.__novaWakeIPC.on('tts:stop', function() {
-      log('[PUTER_TTS] Speech stop requested (barge-in)');
+    let activeMp3Audio = null;
+    let mp3AmpInterval = null;
+
+    function stopAllSpeechAudio() {
       clearInterval(puterAmpInterval);
-      sendToMain('tts:audio-amplitude', { volume: 0 });
+      clearInterval(mp3AmpInterval);
       if (activePuterAudio) {
         try { activePuterAudio.pause(); } catch (_) {}
         activePuterAudio = null;
       }
+      if (activeMp3Audio) {
+        try { activeMp3Audio.pause(); } catch (_) {}
+        activeMp3Audio = null;
+      }
       isSpeaking = false;
+      sendToMain('tts:audio-amplitude', { volume: 0 });
+    }
+
+    // Handle native MP3 audio playback from BackendTTSAdapter
+    window.__novaWakeIPC.on('tts:play-mp3', async function(data) {
+      log('[NATIVE_MP3_TTS] Audio playback requested (id=' + (data?.id || 'none') + ', base64Len=' + (data?.base64 || '').length + ')');
+      data = data || {};
+      var base64 = data.base64 || '';
+      var id = data.id || ('mp3_' + Date.now());
+
+      if (!base64) {
+        log('[NATIVE_MP3_TTS ERROR] Empty base64 audio data');
+        sendToMain('tts:mp3-playback-error', { id: id, error: 'Empty audio buffer' });
+        return;
+      }
+
+      stopAllSpeechAudio();
+
+      try {
+        var audio = new Audio('data:audio/mp3;base64,' + base64);
+        activeMp3Audio = audio;
+
+        // Activate AEC guard before audio begins
+        isSpeaking = true;
+        isCapturing = false;
+        activePcm = [];
+        sendToMain('wake:nova-speaking-start', { id: id });
+
+        // Audio-reactive amplitude telemetry for HUD / overlay orb (pulsing every 50ms)
+        mp3AmpInterval = setInterval(function() {
+          if (!activeMp3Audio || activeMp3Audio.paused) return;
+          var volume = 0.32 + Math.random() * 0.44;
+          sendToMain('tts:audio-amplitude', { volume: volume });
+        }, 50);
+
+        audio.onended = function() {
+          log('[NATIVE_MP3_TTS] HTMLAudioElement playback complete (.onended) ✅ duration=' + audio.duration + 's');
+          clearInterval(mp3AmpInterval);
+          sendToMain('tts:audio-amplitude', { volume: 0 });
+          activeMp3Audio = null;
+          isSpeaking = false;
+          sendToMain('wake:nova-speaking-done', { id: id });
+          sendToMain('tts:mp3-playback-done', { id: id, duration: audio.duration });
+        };
+
+        audio.onerror = function(e) {
+          log('[NATIVE_MP3_TTS] HTMLAudioElement playback error: ' + (audio.error?.message || 'unknown'));
+          clearInterval(mp3AmpInterval);
+          sendToMain('tts:audio-amplitude', { volume: 0 });
+          activeMp3Audio = null;
+          isSpeaking = false;
+          sendToMain('wake:nova-speaking-done', { id: id });
+          sendToMain('tts:mp3-playback-error', { id: id, error: audio.error?.message || 'HTMLAudioElement playback error' });
+        };
+
+        await audio.play();
+        log('[NATIVE_MP3_TTS] ▶ Native MP3 audio playback started successfully');
+
+      } catch (err) {
+        log('[NATIVE_MP3_TTS EXCEPTION] ' + (err.message || String(err)));
+        clearInterval(mp3AmpInterval);
+        sendToMain('tts:audio-amplitude', { volume: 0 });
+        if (activeMp3Audio) {
+          try { activeMp3Audio.pause(); } catch (_) {}
+          activeMp3Audio = null;
+        }
+        isSpeaking = false;
+        sendToMain('wake:nova-speaking-done', { id: id });
+        sendToMain('tts:mp3-playback-error', { id: id, error: err.message || String(err) });
+      }
+    });
+
+    // Handle instant speech stop (barge-in interrupt)
+    window.__novaWakeIPC.on('tts:stop', function() {
+      log('[TTS] Speech stop requested (barge-in)');
+      stopAllSpeechAudio();
       sendToMain('wake:nova-speaking-done', {});
     });
 

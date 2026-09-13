@@ -122,11 +122,11 @@ class NovaTTS {
       }
     }
 
-    // Try backend TTS first, then fallback to browser
+    // Try backend TTS (canonical voice)
     const backendOk = await this._speakViaBackend(cleanText, { onStart, onEnd, onAmplitude });
     if (!backendOk && !this._stopped) {
-      console.log('[NOVA TTS] Backend failed, using browser fallback');
-      await this._speakViaBrowser(cleanText, { onStart, onEnd, onAmplitude });
+      console.warn('[NOVA TTS] Backend failed — safe silence (zero alternate voice fallback to enforce single voice identity)');
+      onEnd?.();
     }
   }
 

@@ -220,10 +220,17 @@ function showWakeOverlay() {
         try {
           const fs = require('fs');
           const png = img.toPNG();
-          const p = path.join(__dirname, '..', '..', '..', 'scratch', 'overlay_capture.png');
-          const scratchDir = path.dirname(p);
-          if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
-          fs.writeFileSync(p, png);
+          const targetPaths = [
+            path.join('G:\\Nova Presonal Agent\\scratch', 'overlay_capture.png'),
+            path.join(require('os').tmpdir(), 'nova_overlay_capture.png'),
+          ];
+          for (const p of targetPaths) {
+            try {
+              const dir = path.dirname(p);
+              if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+              fs.writeFileSync(p, png);
+            } catch (_) {}
+          }
           console.log(`[OVERLAY_SCREENSHOT_CAPTURED] size=${img.getSize().width}x${img.getSize().height} bytes=${png.length}`);
         } catch (e) {
           console.warn('[Nova Wake Overlay] Screenshot write error:', e.message);
@@ -264,9 +271,20 @@ function showManualTestOverlay() {
 
 /**
  * Hides the wake overlay (window remains alive for next wake).
+ * @param {boolean} [force=false]
  */
-function hideWakeOverlay() {
+function hideWakeOverlay(force = false) {
   if (!_overlayWindow || _overlayWindow.isDestroyed()) return false;
+
+  if (!force) {
+    try {
+      const { wakeLifecycle } = require('../services/wake_lifecycle.cjs');
+      if (wakeLifecycle?.isLiveMode || wakeLifecycle?.isSpeaking || wakeLifecycle?.isInteractionActive?.()) {
+        console.log(`[Nova Wake Overlay] hideWakeOverlay deferred — active interaction in progress (isLive=${wakeLifecycle?.isLiveMode}, isSpeaking=${wakeLifecycle?.isSpeaking}, isInteractionActive=${wakeLifecycle?.isInteractionActive?.()})`);
+        return false;
+      }
+    } catch (_) {}
+  }
 
   if (_hideTimeout) {
     clearTimeout(_hideTimeout);
@@ -278,6 +296,16 @@ function hideWakeOverlay() {
 
   // Brief delay to allow collapse animation to play
   _hideTimeout = setTimeout(() => {
+    if (!force) {
+      try {
+        const { wakeLifecycle } = require('../services/wake_lifecycle.cjs');
+        if (wakeLifecycle?.isLiveMode || wakeLifecycle?.isSpeaking || wakeLifecycle?.isInteractionActive?.()) {
+          console.log('[Nova Wake Overlay] hideWakeOverlay aborted — active interaction in progress during animation delay');
+          _hideTimeout = null;
+          return;
+        }
+      } catch (_) {}
+    }
     if (_overlayWindow && !_overlayWindow.isDestroyed()) {
       _overlayWindow.hide();
     }

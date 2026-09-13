@@ -165,8 +165,8 @@ export class DesktopTTSQueue {
   async _fetchAndDecode(item) {
     const fetchStart = Date.now();
     try {
-      // 5-second timeout for high-quality Indian neural Edge-TTS
-      const fetchSignal = AbortSignal.timeout ? AbortSignal.timeout(5000) : item.abortCtrl.signal;
+      // 15-second timeout for high-quality Indian neural Edge-TTS
+      const fetchSignal = AbortSignal.timeout ? AbortSignal.timeout(15000) : item.abortCtrl.signal;
 
       const res = await fetch(`${BACKEND}/api/tts`, {
         method: 'POST',
@@ -200,8 +200,7 @@ export class DesktopTTSQueue {
       if (err.name === 'AbortError' || item.cancelled) {
         return null;
       }
-      console.warn(`[DESKTOP_TTS_QUEUE] Backend fetch took too long or failed for #${item.id} (${err.message}) — switching to instant local voice fallback`);
-      item.useBrowserFallback = true;
+      console.warn(`[DESKTOP_TTS_QUEUE] Backend fetch error for #${item.id} (${err.message}) — safe skip (zero alternate voice fallback)`);
       return null;
     }
   }
@@ -228,7 +227,7 @@ export class DesktopTTSQueue {
 
     // Await audioBuffer (already pre-fetched or fast completing)
     let buffer = current.audioBuffer;
-    if (!buffer && !current.useBrowserFallback) {
+    if (!buffer) {
       buffer = await current.promise;
     }
 
@@ -236,10 +235,9 @@ export class DesktopTTSQueue {
       return this._playNext();
     }
 
-    // Fallback: If buffer unavailable, speak via local SpeechSynthesis with natural voice
-    if (!buffer || current.useBrowserFallback) {
-      console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id} via local browser voice: "${current.text.slice(0, 40)}..."`);
-      await this._speakViaBrowser(current.text, current.emotion);
+    // If buffer unavailable, do NOT fallback to browser voice (enforces single canonical voice identity)
+    if (!buffer) {
+      console.warn(`[DESKTOP_TTS_QUEUE] Chunk #${current.id} buffer unavailable — skipping to preserve single canonical voice identity`);
       return this._playNext();
     }
 

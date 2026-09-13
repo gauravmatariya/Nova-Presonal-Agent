@@ -28,8 +28,12 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:timeout',
       'wake:state-change',
       'wake:vad-state',
+      'wake:nova-speaking-start',
+      'wake:nova-speaking-done',
       'tts:puter-speak-done',
       'tts:puter-speak-error',
+      'tts:mp3-playback-done',
+      'tts:mp3-playback-error',
       'tts:list-voices-result',
       'tts:audio-amplitude',
     ];
@@ -52,6 +56,7 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:set-live-mode',
       'wake:reset-to-standby',
       'tts:puter-speak',
+      'tts:play-mp3',
       'tts:stop',
       'tts:list-voices',
     ];

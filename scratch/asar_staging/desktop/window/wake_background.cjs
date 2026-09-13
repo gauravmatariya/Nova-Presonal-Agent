@@ -199,6 +199,14 @@ function sendPuterSpeak(payload) {
 }
 
 /**
+ * Sends a native MP3 audio playback request to the background audio host.
+ * @param {object} payload - { id, base64 }
+ */
+function sendPlayMp3(payload) {
+  sendToWakeBackground('tts:play-mp3', payload);
+}
+
+/**
  * Stops active TTS speech playback across the background window.
  */
 function sendTtsStop() {
@@ -224,6 +232,7 @@ module.exports = {
   notifySpeakingDone,
   getWakeBackgroundWindow,
   sendPuterSpeak,
+  sendPlayMp3,
   sendTtsStop,
   sendTtsListVoices,
 };

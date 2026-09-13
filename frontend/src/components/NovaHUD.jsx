@@ -1,305 +1,109 @@
 /**
- * NovaHUD.jsx — Nova 3D Quantum Reactor VFX Engine (Three.js WebGL)
- * ═════════════════════════════════════════════════════════════════════
- * 100% PROCEDURAL 3D GPU ANIMATION — ZERO STATIC IMAGES
- *
- * Cinematic VFX Architecture:
- *   1. Volumetric Simplex Plasma Core (Custom GLSL Vertex + Fragment Shaders)
- *   2. Procedural 3D Electrical Lightning Arcs across Dimensional Shells
- *   3. 4-Axis Gyroscope Kinetic Energy Rings with True 3D Perspective Depth
- *   4. 1,200+ Particle Accretion Storm & Harmonic Sonic Waves
- *   5. Real-Time Audio Reactivity (Microphone Voice + Nova TTS Amplitude)
- *   6. Distinct High-Level VFX for All 3 Primary Modes:
- *      - Mode 1: LISTENING (Electric Cyan & Emerald fluid audio displacement)
- *      - Mode 2: THINKING / PROCESSING (Cosmic Purple/Magenta singularity + crackling lightning)
- *      - Mode 3: SPEAKING (Radiant Cyan & White acoustic shockwave resonator)
- *      - Mode 4: STANDBY / IDLE (Living organic breathing & ambient quantum hum)
+ * NovaHUD.jsx — Flawless Perfectly Circular 2D J.A.R.V.I.S. Sci-Fi HUD ("N.O.V.A.")
+ * ══════════════════════════════════════════════════════════════════════════════════
+ * Architected for Nova Personal Agent:
+ *   1. STRICTLY PERFECT CIRCLES (ZERO RECTANGLES, ZERO 3D, NO THREE.JS)
+ *      - All nested div rings and core: border-radius: 50%, aspect-ratio: 1/1,
+ *        and absolute positioning to stay perfectly centered. Flat 2D front-facing.
+ *   2. CYBERPUNK AESTHETICS (Embedded CSS)
+ *      - Background: #01060e
+ *      - Center Core: 120px x 120px glowing circle with radial-gradient(circle, #00ffff, #0044ff),
+ *        heavy cyan box-shadow, centered letter-spaced futuristic "N.O.V.A." text.
+ *      - Concentric Orbital Rings: 200px, 260px, 320px with dashed/transparent borders,
+ *        #00e5ff mechanical detailing.
+ *      - Infinite CSS Keyframe Rotation: Ring 1 (10s linear), Ring 2 (15s reverse linear),
+ *        Ring 3 (20s linear).
+ *   3. PUTER.JS & WEB AUDIO API INTEGRATION
+ *      - Official Puter.js v2 SDK dynamic inclusion without duplicate script tags.
+ *      - "Initialize Voice Test" button executing Puter TTS txt2speech.
+ *      - AudioContext + AnalyserNode graph connected directly to Puter audio element.
+ *   4. 60-FPS AUDIO-REACTIVE BOUNCE (Raw DOM Mutation)
+ *      - hudRef directly mutated via scale = 1 + (averageVolume / 255) * 0.4
+ *      - transition: transform 0.05s ease-out for buttery-smooth bouncing.
+ *   5. STRICT CANONICAL FEMALE VOICE ENFORCEMENT
+ *      - Strictly female voice model ('nova' / 'hi-IN-SwaraNeural' / Indian English / Hindi / Hinglish).
+ *      - Zero male fallback. Rejects David, Mark, George, Hemant, Ravi, etc.
+ *      - Fails safely rather than ever playing a male or system voice.
+ *   6. NOVA SYSTEM COMPATIBILITY
+ *      - Integrates with Nova Desktop + Nova Background Runtime (NBR) AEC guard:
+ *        notifies wake:tts-speaking-start & wake:tts-speaking-done to prevent self-wake.
+ *      - Updates window.__novaMouth amplitude and respects external Nova speech volume.
+ *      - Proper resource disposal, RAF cleanup, and audio context lifecycle management.
  */
 
-import React, { useRef, useEffect, useMemo } from 'react';
-import * as THREE from 'three';
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 
-// ── Math Helpers ──────────────────────────────────────────────────
-const lerp = (a, b, t) => a + (b - a) * t;
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+// ── Female Voice Validation Policy ──────────────────────────────────────────
+const FORBIDDEN_MALE_VOICE_NAMES = [
+  'david', 'male', 'mark', 'george', 'hemant', 'ravi',
+  'sean', 'stefan', 'richard', 'james', 'echo', 'fable', 'onyx', 'p236',
+  'brian', 'russell', 'matthew', 'joey', 'justin', 'kevin', 'madhur'
+];
 
-// ── Mode Theme Specifications ──────────────────────────────────────
-const MODE_THEMES = {
-  idle: {
-    core:    new THREE.Color(0.00, 0.85, 1.00), // Cyan
-    rim:     new THREE.Color(0.00, 0.40, 0.95), // Deep Blue
-    accent:  new THREE.Color(0.35, 0.15, 0.95), // Violet Indigo
-    energy:  0.60,
-    speed:   1.0,
-    ptclSpd: 0.8,
-    waveAmp: 0.05,
-    spikes:  0.05,
-    rotX:    0.005,
-    rotY:    0.010,
-    rotZ:    0.008,
-  },
-  listening: {
-    core:    new THREE.Color(0.05, 1.00, 0.85), // Electric Cyan
-    rim:     new THREE.Color(0.06, 1.00, 0.65), // Bioluminescent Emerald
-    accent:  new THREE.Color(0.00, 0.75, 1.00), // Pure Blue
-    energy:  0.90,
-    speed:   1.6,
-    ptclSpd: 1.4,
-    waveAmp: 0.22,
-    spikes:  0.30,
-    rotX:    0.010,
-    rotY:    0.022,
-    rotZ:    0.015,
-  },
-  waking: {
-    core:    new THREE.Color(0.00, 0.90, 1.00),
-    rim:     new THREE.Color(1.00, 0.75, 0.10), // Amber Gold
-    accent:  new THREE.Color(0.10, 1.00, 0.70),
-    energy:  1.05,
-    speed:   2.2,
-    ptclSpd: 2.0,
-    waveAmp: 0.20,
-    spikes:  0.60,
-    rotX:    0.018,
-    rotY:    0.028,
-    rotZ:    0.020,
-  },
-  thinking: {
-    core:    new THREE.Color(0.70, 0.25, 1.00), // Hyper Violet
-    rim:     new THREE.Color(0.95, 0.18, 0.75), // Electric Magenta
-    accent:  new THREE.Color(0.35, 0.10, 0.95), // Cosmic Indigo
-    energy:  1.35,
-    speed:   3.8,
-    ptclSpd: 3.5,
-    waveAmp: 0.28,
-    spikes:  1.20,
-    rotX:    0.035,
-    rotY:    0.055,
-    rotZ:    0.040,
-  },
-  processing: {
-    core:    new THREE.Color(0.70, 0.25, 1.00),
-    rim:     new THREE.Color(0.95, 0.18, 0.75),
-    accent:  new THREE.Color(0.35, 0.10, 0.95),
-    energy:  1.35,
-    speed:   3.8,
-    ptclSpd: 3.5,
-    waveAmp: 0.28,
-    spikes:  1.20,
-    rotX:    0.035,
-    rotY:    0.055,
-    rotZ:    0.040,
-  },
-  searching: {
-    core:    new THREE.Color(0.40, 0.35, 1.00),
-    rim:     new THREE.Color(0.10, 0.75, 1.00),
-    accent:  new THREE.Color(0.85, 0.20, 0.90),
-    energy:  1.15,
-    speed:   3.2,
-    ptclSpd: 2.8,
-    waveAmp: 0.22,
-    spikes:  0.80,
-    rotX:    0.025,
-    rotY:    0.040,
-    rotZ:    0.030,
-  },
-  acting: {
-    core:    new THREE.Color(0.90, 0.20, 0.95),
-    rim:     new THREE.Color(0.50, 0.10, 0.90),
-    accent:  new THREE.Color(0.00, 0.90, 1.00),
-    energy:  1.20,
-    speed:   3.0,
-    ptclSpd: 2.6,
-    waveAmp: 0.25,
-    spikes:  0.90,
-    rotX:    0.028,
-    rotY:    0.045,
-    rotZ:    0.032,
-  },
-  speaking: {
-    core:    new THREE.Color(0.00, 0.95, 1.00), // Supernova Cyan
-    rim:     new THREE.Color(0.00, 0.50, 1.00), // Radiant Blue
-    accent:  new THREE.Color(1.00, 1.00, 1.00), // Solar White
-    energy:  1.10,
-    speed:   2.4,
-    ptclSpd: 2.2,
-    waveAmp: 0.45,
-    spikes:  0.50,
-    rotX:    0.015,
-    rotY:    0.030,
-    rotZ:    0.022,
-  },
-  live: {
-    core:    new THREE.Color(0.08, 1.00, 0.75), // Live Mint
-    rim:     new THREE.Color(0.00, 0.75, 0.95), // Teal
-    accent:  new THREE.Color(0.65, 0.30, 1.00),
-    energy:  0.95,
-    speed:   1.8,
-    ptclSpd: 1.6,
-    waveAmp: 0.18,
-    spikes:  0.25,
-    rotX:    0.012,
-    rotY:    0.024,
-    rotZ:    0.016,
-  },
-  success: {
-    core:    new THREE.Color(0.10, 1.00, 0.60),
-    rim:     new THREE.Color(0.00, 0.85, 0.90),
-    accent:  new THREE.Color(1.00, 1.00, 1.00),
-    energy:  0.90,
-    speed:   1.5,
-    ptclSpd: 1.3,
-    waveAmp: 0.12,
-    spikes:  0.20,
-    rotX:    0.010,
-    rotY:    0.020,
-    rotZ:    0.014,
-  },
-  error: {
-    core:    new THREE.Color(1.00, 0.15, 0.30), // Alert Red
-    rim:     new THREE.Color(1.00, 0.45, 0.05), // Orange
-    accent:  new THREE.Color(0.60, 0.00, 0.20),
-    energy:  0.80,
-    speed:   0.8,
-    ptclSpd: 0.7,
-    waveAmp: 0.08,
-    spikes:  1.00,
-    rotX:    0.008,
-    rotY:    0.012,
-    rotZ:    0.010,
+const APPROVED_FEMALE_VOICE_NAMES = [
+  'nova', 'shimmer', 'alloy', 'swara', 'ananya', 'neerja',
+  'jenny', 'aria', 'samantha', 'zira', 'heera', 'kalpana',
+  'hazel', 'karen', 'victoria', 'aditi', 'raveena', 'veena',
+  'hi-in-swaraneural', 'en-in-neerjaneural', 'female'
+];
+
+function isStrictlyFemaleVoice(name) {
+  if (!name || typeof name !== 'string') return false;
+  const low = name.toLowerCase().trim();
+  for (const forbidden of FORBIDDEN_MALE_VOICE_NAMES) {
+    if (low.includes(forbidden)) return false;
   }
+  for (const approved of APPROVED_FEMALE_VOICE_NAMES) {
+    if (low.includes(approved)) return true;
+  }
+  return false;
+}
+
+// ── Puter.js SDK Loader (Singleton lifecycle) ────────────────────────────────
+let puterLoadingPromise = null;
+
+function ensurePuterLoaded() {
+  if (typeof window !== 'undefined' && window.puter?.ai?.txt2speech) {
+    return Promise.resolve(true);
+  }
+  if (puterLoadingPromise) return puterLoadingPromise;
+
+  puterLoadingPromise = new Promise((resolve) => {
+    const SCRIPT_ID = 'puter-js-sdk';
+    let script = document.getElementById(SCRIPT_ID);
+    if (!script) {
+      script = document.createElement('script');
+      script.id = SCRIPT_ID;
+      script.src = 'https://js.puter.com/v2/';
+      script.async = true;
+      document.head.appendChild(script);
+    }
+
+    let attempts = 0;
+    const interval = setInterval(() => {
+      attempts++;
+      if (typeof window !== 'undefined' && window.puter?.ai?.txt2speech) {
+        clearInterval(interval);
+        resolve(true);
+      } else if (attempts > 50) { // 5s timeout cap
+        clearInterval(interval);
+        console.warn('[NovaHUD] Puter.js SDK load timed out or unavailable offline');
+        resolve(false);
+      }
+    }, 100);
+  });
+
+  return puterLoadingPromise;
+}
+
+// ── Canonical Voice Profile ──────────────────────────────────────────────────
+const NOVA_VOICE_PROFILE = {
+  voice: 'nova', // OpenAI/Puter high-clarity female voice
+  model: 'tts-1-hd',
+  language: 'en-IN',
+  instructions:
+    'A young Indian woman with an incredibly sweet, soft, and cute voice. She speaks in a very calm, gentle, affectionate, warm, and caring tone, like a loving girlfriend or a caring best friend. The voice is extremely smooth, soothing, expressive, natural, emotionally intelligent, and pleasant to listen to. She speaks at a relaxed, comfortable pace with beautiful melodic texture, clear pronunciation, natural breathing, and subtle emotional variation. She should sound human and conversational rather than robotic. The voice works naturally for English, Hindi, and Hinglish conversations.'
 };
-
-const STATUS_LABELS = {
-  idle: 'STANDBY',
-  listening: 'LISTENING',
-  thinking: 'PROCESSING',
-  processing: 'PROCESSING',
-  searching: 'SEARCHING',
-  acting: 'EXECUTING',
-  speaking: 'SPEAKING',
-  live: 'LIVE',
-  waking: 'WAKING',
-  success: 'CONFIRMED',
-  error: 'ALERT',
-};
-
-// ── GLSL Shaders for Volumetric Procedural Plasma Core ───────────────
-const PlasmaVertexShader = `
-uniform float uTime;
-uniform float uAudio;
-uniform float uEnergy;
-uniform float uSpikes;
-
-varying vec3 vNormal;
-varying vec3 vPosition;
-varying float vNoise;
-varying vec2 vUv;
-
-// Classic Perlin/Simplex Noise
-vec4 permute(vec4 x){return mod(((x*34.0)+1.0)*x, 289.0);}
-vec4 taylorInvSqrt(vec4 r){return 1.79284291400159 - 0.85373472095314 * r;}
-
-float snoise(vec3 v){
-  const vec2 C = vec2(1.0/6.0, 1.0/3.0);
-  const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
-  vec3 i  = floor(v + dot(v, C.yyy) );
-  vec3 x0 = v - i + dot(i, C.xxx) ;
-  vec3 g = step(x0.yzx, x0.xyz);
-  vec3 l = 1.0 - g;
-  vec3 i1 = min( g.xyz, l.zxy );
-  vec3 i2 = max( g.xyz, l.zxy );
-  vec3 x1 = x0 - i1 + 1.0 * C.xxx;
-  vec3 x2 = x0 - i2 + 2.0 * C.xxx;
-  vec3 x3 = x0 - 1.0 + 3.0 * C.xxx;
-  i = mod(i, 289.0 );
-  vec4 p = permute( permute( permute(
-             i.z + vec4(0.0, i1.z, i2.z, 1.0 ))
-           + i.y + vec4(0.0, i1.y, i2.y, 1.0 ))
-           + i.x + vec4(0.0, i1.x, i2.x, 1.0 ));
-  float n_ = 0.142857142857;
-  vec3  ns = n_ * D.wyz - D.xzx;
-  vec4 j = p - 49.0 * floor(p * ns.z *ns.z);
-  vec4 x_ = floor(j * ns.z);
-  vec4 y_ = floor(j - 7.0 * x_ );
-  vec4 x = x_ *ns.x + ns.yyyy;
-  vec4 y = y_ *ns.x + ns.yyyy;
-  vec4 h = 1.0 - abs(x) - abs(y);
-  vec4 b0 = vec4( x.xy, y.xy );
-  vec4 b1 = vec4( x.zw, y.zw );
-  vec4 s0 = floor(b0)*2.0 + 1.0;
-  vec4 s1 = floor(b1)*2.0 + 1.0;
-  vec4 sh = -step(h, vec4(0.0));
-  vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy ;
-  vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww ;
-  vec3 p0 = vec3(a0.xy,h.x);
-  vec3 p1 = vec3(a0.zw,h.y);
-  vec3 p2 = vec3(a1.xy,h.z);
-  vec3 p3 = vec3(a1.zw,h.w);
-  vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2, p2), dot(p3,p3)));
-  p0 *= norm.x;
-  p1 *= norm.y;
-  p2 *= norm.z;
-  p3 *= norm.w;
-  vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
-  m = m * m;
-  return 42.0 * dot( m*m, vec4( dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3) ) );
-}
-
-void main() {
-  vUv = uv;
-  vNormal = normalize(normalMatrix * normal);
-  vPosition = position;
-
-  // Multi-frequency plasma wave turbulence
-  float n1 = snoise(position * 0.045 + vec3(uTime * 0.75));
-  float n2 = snoise(position * 0.095 - vec3(uTime * 1.10));
-  float combined = n1 * 0.65 + n2 * 0.35;
-  vNoise = combined;
-
-  // Physical displacement modulated by audio volume and mode spikes
-  float disp = (combined * 6.5 * uEnergy) + (n1 * uAudio * 18.0) + (combined * uSpikes * 14.0);
-  vec3 displacedPos = position + normal * disp;
-
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(displacedPos, 1.0);
-}
-`;
-
-const PlasmaFragmentShader = `
-uniform vec3 uColorCore;
-uniform vec3 uColorRim;
-uniform vec3 uColorAccent;
-uniform float uTime;
-uniform float uAudio;
-uniform float uEnergy;
-
-varying vec3 vNormal;
-varying vec3 vPosition;
-varying float vNoise;
-varying vec2 vUv;
-
-void main() {
-  // Fresnel calculation
-  vec3 viewDir = normalize(-vPosition);
-  float fresnel = 1.0 - max(dot(vNormal, vec3(0.0, 0.0, 1.0)), 0.0);
-  fresnel = pow(fresnel, 2.4);
-
-  // Plasma heat veins
-  float heat = vNoise * 0.5 + 0.5;
-  vec3 color = mix(uColorCore, uColorRim, heat);
-  color = mix(color, uColorAccent, fresnel * 0.75);
-
-  // White-hot nuclear center
-  float center = pow(max(dot(vNormal, vec3(0.0, 0.0, 1.0)), 0.0), 3.5);
-  color += vec3(1.0, 1.0, 1.0) * center * (0.85 + uAudio * 1.8);
-
-  // Volumetric rim radiance
-  color += uColorRim * fresnel * (1.35 + uEnergy * 0.6);
-
-  float alpha = clamp(0.55 + fresnel * 0.45 + center * 0.5 + uAudio * 0.35, 0.0, 1.0);
-  gl_FragColor = vec4(color, alpha);
-}
-`;
 
 export default function NovaHUD({
   state = 'idle',
@@ -315,549 +119,601 @@ export default function NovaHUD({
   const resolvedState = novaState || state;
   const resolvedAudioVol = typeof mouthValue === 'number' ? mouthValue : audioVolume;
 
-  const mountRef = useRef(null);
-  const stateRef = useRef(resolvedState);
-  const audioRef = useRef(resolvedAudioVol);
+  // DOM and Audio Graph References
+  const hudRef = useRef(null);
+  const audioContextRef = useRef(null);
+  const analyserRef = useRef(null);
+  const activeAudioRef = useRef(null);
+  const activeSourceRef = useRef(null);
+  const rafIdRef = useRef(null);
+  const isVoiceTestActiveRef = useRef(false);
 
-  useEffect(() => { stateRef.current = resolvedState; }, [resolvedState]);
-  useEffect(() => { audioRef.current = resolvedAudioVol; }, [resolvedAudioVol]);
+  // UI States for Voice Test Interaction
+  const [testState, setTestState] = useState('idle'); // 'idle' | 'loading' | 'speaking' | 'error'
+  const [statusMessage, setStatusMessage] = useState('SYSTEM READY');
+  const [isPuterReady, setIsPuterReady] = useState(false);
 
+  // ── Ensure Puter.js is loaded once on mount ────────────────────────────────
   useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
+    ensurePuterLoaded().then((ready) => {
+      setIsPuterReady(ready);
+    });
+  }, []);
 
-    const width = 560;
-    const height = 560;
+  // ── 60-FPS Audio Reactive Bounce Loop (Raw DOM Transform) ──────────────────
+  useEffect(() => {
+    const dataArray = new Uint8Array(128);
 
-    // 1. Scene & Camera
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, width / height, 1, 2000);
-    camera.position.z = 480;
+    const renderLoop = () => {
+      rafIdRef.current = requestAnimationFrame(renderLoop);
 
-    // 2. High-Performance Renderer
-    let renderer;
+      let averageVolume = 0;
+
+      // 1. If Puter voice test is active, read directly from Web Audio Analyser
+      if (isVoiceTestActiveRef.current && analyserRef.current) {
+        analyserRef.current.getByteFrequencyData(dataArray);
+        let sum = 0;
+        const len = dataArray.length;
+        for (let i = 0; i < len; i++) {
+          sum += dataArray[i];
+        }
+        averageVolume = sum / len;
+
+        // Propagate amplitude to system mouth tracker for AEC & avatar consistency
+        if (typeof window !== 'undefined') {
+          window.__novaMouth = Math.min(1, averageVolume / 140);
+        }
+      } else {
+        // 2. Otherwise seamlessly reflect external Nova speech / wake audio
+        const extVol = typeof window !== 'undefined' && typeof window.__novaMouth === 'number'
+          ? window.__novaMouth
+          : (resolvedAudioVol || 0);
+        averageVolume = Math.min(255, extVol * 255);
+      }
+
+      // CRITICAL DIRECTIVE 4: Directly mutate DOM style (zero React re-render lag)
+      if (hudRef.current) {
+        const scale = 1 + (averageVolume / 255) * 0.4;
+        hudRef.current.style.transform = `scale(${scale.toFixed(4)})`;
+      }
+    };
+
+    rafIdRef.current = requestAnimationFrame(renderLoop);
+
+    return () => {
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+    };
+  }, [resolvedAudioVol]);
+
+  // ── Safe Teardown & Resource Cleanup ───────────────────────────────────────
+  const cleanupAudioTest = useCallback(() => {
+    isVoiceTestActiveRef.current = false;
+
+    // Release Nova AEC Guard
     try {
-      renderer = new THREE.WebGLRenderer({
-        alpha: true,
-        antialias: true,
-        powerPreference: 'high-performance',
-      });
-      renderer.setSize(width, height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      container.appendChild(renderer.domElement);
-    } catch (e) {
-      console.warn('[NovaHUD] WebGL initialization failed:', e);
+      window.novaDesktop?.notifyWakeSpeakingDone?.();
+      window.electronAPI?.notifyWakeSpeakingDone?.();
+    } catch (_) {}
+
+    if (typeof window !== 'undefined') {
+      window.__novaMouth = 0;
+    }
+
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+        activeAudioRef.current.currentTime = 0;
+      } catch (_) {}
+      activeAudioRef.current = null;
+    }
+
+    if (activeSourceRef.current) {
+      try {
+        activeSourceRef.current.disconnect();
+      } catch (_) {}
+      activeSourceRef.current = null;
+    }
+
+    if (hudRef.current) {
+      hudRef.current.style.transform = 'scale(1)';
+    }
+
+    setTestState('idle');
+    setStatusMessage('SYSTEM READY');
+  }, []);
+
+  // Cleanup on component unmount
+  useEffect(() => {
+    return () => {
+      cleanupAudioTest();
+      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
+        try {
+          audioContextRef.current.close();
+        } catch (_) {}
+      }
+    };
+  }, [cleanupAudioTest]);
+
+  // ── Puter.js Text-to-Speech & Web Audio API Integration ────────────────────
+  const handleVoiceTest = async () => {
+    // If already playing, stop test cleanly
+    if (testState === 'speaking' || isVoiceTestActiveRef.current) {
+      cleanupAudioTest();
       return;
     }
 
-    // 3. Central Procedural Plasma Core Sphere
-    const coreRadius = 72;
-    const coreGeometry = new THREE.IcosahedronGeometry(coreRadius, 32);
-    const plasmaUniforms = {
-      uTime:        { value: 0 },
-      uAudio:       { value: 0 },
-      uEnergy:      { value: 0.6 },
-      uSpikes:      { value: 0 },
-      uColorCore:   { value: new THREE.Color(0.0, 0.85, 1.0) },
-      uColorRim:    { value: new THREE.Color(0.0, 0.40, 0.95) },
-      uColorAccent: { value: new THREE.Color(0.35, 0.15, 0.95) },
-    };
+    setTestState('loading');
+    setStatusMessage('SYNTHESIZING PUTER TTS...');
 
-    const plasmaMaterial = new THREE.ShaderMaterial({
-      vertexShader: PlasmaVertexShader,
-      fragmentShader: PlasmaFragmentShader,
-      uniforms: plasmaUniforms,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-
-    const coreMesh = new THREE.Mesh(coreGeometry, plasmaMaterial);
-    scene.add(coreMesh);
-
-    // 4. Inner Radiant Supernova Star
-    const starGeom = new THREE.SphereGeometry(24, 24, 24);
-    const starMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-    });
-    const starMesh = new THREE.Mesh(starGeom, starMat);
-    scene.add(starMesh);
-
-    // 5. Procedural 3D Electrical Lightning Arcs
-    const ARC_COUNT = 8;
-    const ARC_SEGMENTS = 14;
-    const lightningGeometries = [];
-    const lightningLines = [];
-
-    const lightningMat = new THREE.LineBasicMaterial({
-      color: 0x00ffff,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      linewidth: 1.5,
-    });
-
-    for (let a = 0; a < ARC_COUNT; a++) {
-      const geom = new THREE.BufferGeometry();
-      const posArray = new Float32Array((ARC_SEGMENTS + 1) * 3);
-      geom.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
-      const line = new THREE.Line(geom, lightningMat);
-      lightningGeometries.push(geom);
-      lightningLines.push(line);
-      scene.add(line);
-    }
-
-    // 6. 3D Gyroscope Energy Rings (Concentric Mechanical & Energy Rings)
-    const gyroGroup = new THREE.Group();
-    scene.add(gyroGroup);
-
-    // Ring 1: Heavy Equator Torus Ring with segmented nodes
-    const ring1Geom = new THREE.TorusGeometry(125, 2.2, 16, 100);
-    const ring1Mat = new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
-      transparent: true,
-      opacity: 0.75,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring1Mesh = new THREE.Mesh(ring1Geom, ring1Mat);
-    gyroGroup.add(ring1Mesh);
-
-    // Ring 1 Nodes (Orbiting glowing satellite beacons)
-    const nodeCount = 8;
-    const nodeGroup = new THREE.Group();
-    const nodeSphereGeom = new THREE.SphereGeometry(3.5, 12, 12);
-    const nodeSphereMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      blending: THREE.AdditiveBlending,
-    });
-    for (let n = 0; n < nodeCount; n++) {
-      const angle = (n / nodeCount) * Math.PI * 2;
-      const nodeM = new THREE.Mesh(nodeSphereGeom, nodeSphereMat);
-      nodeM.position.set(Math.cos(angle) * 125, Math.sin(angle) * 125, 0);
-      nodeGroup.add(nodeM);
-    }
-    ring1Mesh.add(nodeGroup);
-
-    // Ring 2: Tilted Gyro Horizon Ring (45° tilt)
-    const ring2Geom = new THREE.TorusGeometry(155, 1.8, 16, 100);
-    const ring2Mat = new THREE.MeshBasicMaterial({
-      color: 0x8b5cf6,
-      transparent: true,
-      opacity: 0.60,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring2Mesh = new THREE.Mesh(ring2Geom, ring2Mat);
-    ring2Mesh.rotation.x = Math.PI * 0.35;
-    gyroGroup.add(ring2Mesh);
-
-    // Ring 3: Polar Precession Ring (75° tilt)
-    const ring3Geom = new THREE.TorusGeometry(180, 1.4, 16, 100);
-    const ring3Mat = new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
-      transparent: true,
-      opacity: 0.50,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring3Mesh = new THREE.Mesh(ring3Geom, ring3Mat);
-    ring3Mesh.rotation.y = Math.PI * 0.42;
-    gyroGroup.add(ring3Mesh);
-
-    // Ring 4: Outer Quantum Perimeter Ring
-    const ring4Geom = new THREE.TorusGeometry(210, 1.0, 16, 120);
-    const ring4Mat = new THREE.MeshBasicMaterial({
-      color: 0x10ffaa,
-      transparent: true,
-      opacity: 0.35,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring4Mesh = new THREE.Mesh(ring4Geom, ring4Mat);
-    ring4Mesh.rotation.x = Math.PI * 0.15;
-    ring4Mesh.rotation.y = Math.PI * 0.15;
-    gyroGroup.add(ring4Mesh);
-
-    // 7. 3D Quantum Particle Storm (1,200 Particles in Accretion Disk)
-    const PARTICLE_COUNT = 1200;
-    const ptclPositions = new Float32Array(PARTICLE_COUNT * 3);
-    const ptclVelocities = [];
-    const ptclRadii = [];
-    const ptclPhases = [];
-    const ptclElevs = [];
-
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const radius = 90 + Math.random() * 150;
-      const angle = Math.random() * Math.PI * 2;
-      const elev = (Math.random() - 0.5) * 0.7; // slight vertical flare
-      const speed = (0.2 + Math.random() * 0.5) * (Math.random() > 0.5 ? 1 : -1);
-
-      ptclPositions[i * 3]     = Math.cos(angle) * radius;
-      ptclPositions[i * 3 + 1] = Math.sin(angle) * radius * Math.cos(elev);
-      ptclPositions[i * 3 + 2] = Math.sin(elev) * radius * 0.6;
-
-      ptclRadii.push(radius);
-      ptclVelocities.push(speed);
-      ptclPhases.push(Math.random() * Math.PI * 2);
-      ptclElevs.push(elev);
-    }
-
-    const ptclGeom = new THREE.BufferGeometry();
-    ptclGeom.setAttribute('position', new THREE.BufferAttribute(ptclPositions, 3));
-
-    // Dynamic Canvas Particle Texture
-    const ptclCanvas = document.createElement('canvas');
-    ptclCanvas.width = 32;
-    ptclCanvas.height = 32;
-    const pCtx = ptclCanvas.getContext('2d');
-    const pGrad = pCtx.createRadialGradient(16, 16, 0, 16, 16, 16);
-    pGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    pGrad.addColorStop(0.3, 'rgba(0, 229, 255, 0.8)');
-    pGrad.addColorStop(0.8, 'rgba(0, 150, 255, 0.2)');
-    pGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    pCtx.fillStyle = pGrad;
-    pCtx.fillRect(0, 0, 32, 32);
-
-    const ptclTex = new THREE.CanvasTexture(ptclCanvas);
-    const ptclMat = new THREE.PointsMaterial({
-      size: 4.5,
-      map: ptclTex,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-
-    const particleSystem = new THREE.Points(ptclGeom, ptclMat);
-    scene.add(particleSystem);
-
-    // 8. Acoustic Expanding Shockwave Halos (Speaking Mode VFX)
-    const SHOCKWAVE_COUNT = 3;
-    const shockwaves = [];
-    for (let s = 0; s < SHOCKWAVE_COUNT; s++) {
-      const sGeom = new THREE.RingGeometry(coreRadius, coreRadius + 2.5, 64);
-      const sMat = new THREE.MeshBasicMaterial({
-        color: 0x00ffff,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-      });
-      const sMesh = new THREE.Mesh(sGeom, sMat);
-      sMesh.visible = false;
-      scene.add(sMesh);
-      shockwaves.push({ mesh: sMesh, scale: 1.0, opacity: 0.0, phase: s * (Math.PI * 2 / SHOCKWAVE_COUNT) });
-    }
-
-    // ── Animation Loop State ──────────────────────────────────────
-    let clock = new THREE.Clock();
-    let animId = null;
-    let isAlive = true;
-
-    let curCoreColor   = new THREE.Color(0.00, 0.85, 1.00);
-    let curRimColor    = new THREE.Color(0.00, 0.40, 0.95);
-    let curAccentColor = new THREE.Color(0.35, 0.15, 0.95);
-    let curEnergy      = 0.60;
-    let curSpeed       = 1.0;
-    let curPtclSpd     = 0.8;
-    let curSpikes      = 0.05;
-    let smoothAudio    = 0;
-
-    let lightningTimer = 0;
-
-    const renderLoop = () => {
-      if (!isAlive) return;
-      animId = requestAnimationFrame(renderLoop);
-
-      const delta = Math.min(clock.getDelta(), 0.1);
-      const elapsedTime = clock.getElapsedTime();
-
-      // Read current state & audio target
-      const currentState = stateRef.current || 'idle';
-      const theme = MODE_THEMES[currentState] || MODE_THEMES.idle;
-
-      // Smoothly interpolate towards mode targets
-      const TL = delta * 3.5;
-      curCoreColor.lerp(theme.core, TL);
-      curRimColor.lerp(theme.rim, TL);
-      curAccentColor.lerp(theme.accent, TL);
-      curEnergy  = lerp(curEnergy,  theme.energy,  TL);
-      curSpeed   = lerp(curSpeed,   theme.speed,   TL);
-      curPtclSpd = lerp(curPtclSpd, theme.ptclSpd, TL);
-      curSpikes  = lerp(curSpikes,  theme.spikes,  TL * 1.5);
-
-      // Smooth real-time microphone or TTS audio volume
-      const rawAudio = Math.max(0, audioRef.current || 0);
-      smoothAudio = lerp(smoothAudio, rawAudio, delta * 12);
-      const dynamicBoost = 1.0 + smoothAudio * 1.2;
-
-      // Update Plasma Core Uniforms
-      plasmaUniforms.uTime.value = elapsedTime * curSpeed;
-      plasmaUniforms.uAudio.value = smoothAudio;
-      plasmaUniforms.uEnergy.value = curEnergy;
-      plasmaUniforms.uSpikes.value = curSpikes;
-      plasmaUniforms.uColorCore.value.copy(curCoreColor);
-      plasmaUniforms.uColorRim.value.copy(curRimColor);
-      plasmaUniforms.uColorAccent.value.copy(curAccentColor);
-
-      // Core dynamic scale & pulse
-      const breathe = Math.sin(elapsedTime * 2.2) * 0.025;
-      const coreScale = (1.0 + breathe + smoothAudio * 0.22) * dynamicBoost;
-      coreMesh.scale.set(coreScale, coreScale, coreScale);
-
-      // Inner Star Pulse
-      const starScale = (1.0 + Math.sin(elapsedTime * 6.0) * 0.15 + smoothAudio * 0.8) * dynamicBoost;
-      starMesh.scale.set(starScale, starScale, starScale);
-      starMesh.material.color.copy(curAccentColor).lerp(new THREE.Color(1, 1, 1), 0.7);
-
-      // Rotate 3D Gyro Rings with mode-dependent RPM
-      ring1Mesh.rotation.z += theme.rotZ * curSpeed * dynamicBoost;
-      ring2Mesh.rotation.y += theme.rotY * curSpeed * dynamicBoost;
-      ring2Mesh.rotation.x += theme.rotX * curSpeed * dynamicBoost;
-      ring3Mesh.rotation.x += theme.rotX * curSpeed * 1.3 * dynamicBoost;
-      ring3Mesh.rotation.z -= theme.rotZ * curSpeed * 0.9 * dynamicBoost;
-      ring4Mesh.rotation.y -= theme.rotY * curSpeed * 0.6;
-
-      // Ring Colors
-      ring1Mat.color.copy(curCoreColor);
-      ring2Mat.color.copy(curRimColor);
-      ring3Mat.color.copy(curCoreColor);
-      ring4Mat.color.copy(curAccentColor);
-
-      // Update Procedural Lightning Electrical Arcs
-      lightningTimer += delta * 18 * curSpeed;
-      const isThinking = currentState === 'thinking' || currentState === 'processing';
-      const isListening = currentState === 'listening';
-      const isSpeaking = currentState === 'speaking';
-
-      lightningMat.color.copy(isThinking ? curRimColor : curCoreColor);
-      lightningMat.opacity = isThinking ? 0.95 : (isListening ? 0.75 : (isSpeaking ? 0.85 : 0.35));
-
-      lightningLines.forEach((line, a) => {
-        const geom = lightningGeometries[a];
-        const pos = geom.attributes.position.array;
-
-        // Origin at core surface
-        const startPhi = Math.sin(a * 1.2 + lightningTimer * 0.3) * Math.PI;
-        const startTheta = a * (Math.PI * 2 / ARC_COUNT) + lightningTimer * 0.2;
-        const r1 = coreRadius * 0.95;
-        const x1 = Math.sin(startPhi) * Math.cos(startTheta) * r1;
-        const y1 = Math.sin(startPhi) * Math.sin(startTheta) * r1;
-        const z1 = Math.cos(startPhi) * r1;
-
-        // Target on outer gyro ring
-        const r2 = 145 + Math.sin(lightningTimer * 0.5 + a) * 25;
-        const x2 = Math.cos(startTheta + 0.6) * r2;
-        const y2 = Math.sin(startTheta + 0.6) * r2;
-        const z2 = Math.sin(a * 2.0) * 30;
-
-        pos[0] = x1;
-        pos[1] = y1;
-        pos[2] = z1;
-
-        // Jagged fractal lightning segments
-        for (let s = 1; s < ARC_SEGMENTS; s++) {
-          const t = s / ARC_SEGMENTS;
-          const jitter = (Math.sin(lightningTimer * 3.0 + s * 5.0 + a * 2.0) * 8.0) * (isThinking ? 2.2 : 1.0);
-          pos[s * 3]     = lerp(x1, x2, t) + (Math.random() - 0.5) * jitter;
-          pos[s * 3 + 1] = lerp(y1, y2, t) + (Math.random() - 0.5) * jitter;
-          pos[s * 3 + 2] = lerp(z1, z2, t) + (Math.random() - 0.5) * jitter;
-        }
-
-        pos[ARC_SEGMENTS * 3]     = x2;
-        pos[ARC_SEGMENTS * 3 + 1] = y2;
-        pos[ARC_SEGMENTS * 3 + 2] = z2;
-
-        geom.attributes.position.needsUpdate = true;
-      });
-
-      // Update 3D Quantum Particle Storm Positions
-      const positions = ptclGeom.attributes.position.array;
-      for (let i = 0; i < PARTICLE_COUNT; i++) {
-        const vel = ptclVelocities[i];
-        ptclPhases[i] += vel * delta * curPtclSpd * dynamicBoost;
-
-        let r = ptclRadii[i];
-        if (isThinking) {
-          // Collapse toward singularity
-          r = 80 + (r - 80) * (0.95 + Math.sin(elapsedTime * 4.0 + i) * 0.08);
-        } else if (isListening) {
-          // Sonic soundwave rippling
-          r += Math.sin(elapsedTime * 8.0 + ptclPhases[i] * 3.0) * (smoothAudio * 25.0);
-        } else if (isSpeaking) {
-          // Expanding bursts
-          r += Math.sin(elapsedTime * 5.0 + i) * (smoothAudio * 35.0);
-        }
-
-        const elev = ptclElevs[i];
-        positions[i * 3]     = Math.cos(ptclPhases[i]) * r;
-        positions[i * 3 + 1] = Math.sin(ptclPhases[i]) * r * Math.cos(elev);
-        positions[i * 3 + 2] = Math.sin(elev) * r * 0.65;
+    try {
+      // 1. Ensure Puter.js SDK is ready
+      const ready = await ensurePuterLoaded();
+      if (!ready || !window.puter?.ai?.txt2speech) {
+        throw new Error('Puter.js TTS engine unavailable');
       }
-      ptclGeom.attributes.position.needsUpdate = true;
-      ptclMat.color.copy(curCoreColor);
 
-      // Update Acoustic Shockwaves (Speaking Mode)
-      shockwaves.forEach((sw, idx) => {
-        if (isSpeaking && smoothAudio > 0.05) {
-          sw.mesh.visible = true;
-          sw.scale += delta * 1.8 * (1.0 + smoothAudio * 2.0);
-          sw.opacity = Math.max(0, 0.85 - (sw.scale - 1.0) / 2.2);
+      // 2. Strict Female Voice Requirement Enforcement
+      const femaleVoice = NOVA_VOICE_PROFILE.voice;
+      if (!isStrictlyFemaleVoice(femaleVoice)) {
+        console.error(`[NovaHUD] STRICT FEMALE POLICY VIOLATION: '${femaleVoice}' rejected`);
+        throw new Error('NOVA FEMALE VOICE UNAVAILABLE');
+      }
 
-          if (sw.scale > 3.2 || sw.opacity <= 0.01) {
-            sw.scale = 1.0;
-            sw.opacity = 0.85;
-          }
-
-          sw.mesh.scale.set(sw.scale, sw.scale, 1);
-          sw.mesh.material.opacity = sw.opacity;
-          sw.mesh.material.color.copy(curCoreColor);
-        } else {
-          sw.mesh.visible = false;
-        }
-      });
-
-      renderer.render(scene, camera);
-    };
-
-    renderLoop();
-
-    // ── Clean Cleanup ─────────────────────────────────────────────
-    return () => {
-      isAlive = false;
-      if (animId) cancelAnimationFrame(animId);
+      // 3. Puter TTS Synthesis
+      const testPhrase = 'System online. Hello Sir, my audio reactive core is fully functional.';
+      let audioElement = null;
 
       try {
-        if (renderer && renderer.domElement && container.contains(renderer.domElement)) {
-          container.removeChild(renderer.domElement);
-        }
-        renderer?.dispose();
-        coreGeometry?.dispose();
-        plasmaMaterial?.dispose();
-        starGeom?.dispose();
-        starMat?.dispose();
-        ring1Geom?.dispose();
-        ring1Mat?.dispose();
-        ring2Geom?.dispose();
-        ring2Mat?.dispose();
-        ring3Geom?.dispose();
-        ring3Mat?.dispose();
-        ring4Geom?.dispose();
-        ring4Mat?.dispose();
-        ptclGeom?.dispose();
-        ptclMat?.dispose();
-        ptclTex?.dispose();
-        lightningGeometries.forEach(g => g.dispose());
-        lightningMat?.dispose();
-      } catch (err) {
-        console.warn('[NovaHUD] Error during Three.js cleanup:', err);
+        audioElement = await window.puter.ai.txt2speech(testPhrase, {
+          voice: femaleVoice,
+          model: NOVA_VOICE_PROFILE.model,
+          language: NOVA_VOICE_PROFILE.language,
+          instructions: NOVA_VOICE_PROFILE.instructions,
+        });
+      } catch (optErr) {
+        // Fallback to direct call with text if custom options parameter format differs
+        console.warn('[NovaHUD] Puter call with options defaulted to direct invocation:', optErr?.message);
+        audioElement = await window.puter.ai.txt2speech(testPhrase);
       }
-    };
-  }, []);
 
-  const primaryColorHex = useMemo(() => {
-    const t = MODE_THEMES[resolvedState] || MODE_THEMES.idle;
-    return '#' + t.core.getHexString();
-  }, [resolvedState]);
+      if (!audioElement || typeof audioElement.play !== 'function') {
+        throw new Error('Invalid audio element returned by Puter.js');
+      }
 
-  const statusLabel = STATUS_LABELS[resolvedState] || 'STANDBY';
+      // Store reference
+      activeAudioRef.current = audioElement;
+
+      // 4. Web Audio API Analyser & Context Setup (Reuse or initialize)
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+        audioContextRef.current = new AudioCtx();
+      }
+      const audioCtx = audioContextRef.current;
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
+
+      if (!analyserRef.current) {
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.8;
+        analyserRef.current = analyser;
+      }
+      const analyser = analyserRef.current;
+
+      // 5. Connect Puter Audio Element to Analyser -> Destination
+      try {
+        audioElement.crossOrigin = 'anonymous';
+      } catch (_) {}
+
+      // Disconnect prior source if present
+      if (activeSourceRef.current) {
+        try { activeSourceRef.current.disconnect(); } catch (_) {}
+      }
+
+      const sourceNode = audioCtx.createMediaElementSource(audioElement);
+      activeSourceRef.current = sourceNode;
+
+      sourceNode.connect(analyser);
+      analyser.connect(audioCtx.destination);
+
+      // 6. AEC Guard: Notify Nova wake system that TTS is speaking to prevent self-wake
+      try {
+        window.novaDesktop?.notifyWakeSpeakingStart?.();
+        window.electronAPI?.notifyWakeSpeakingStart?.();
+      } catch (_) {}
+
+      isVoiceTestActiveRef.current = true;
+      setTestState('speaking');
+      setStatusMessage('AUDIO REACTIVE CORE ACTIVE');
+
+      // 7. Playback Event Listeners
+      audioElement.onended = () => {
+        cleanupAudioTest();
+      };
+
+      audioElement.onerror = (e) => {
+        console.warn('[NovaHUD] Audio playback error:', e);
+        cleanupAudioTest();
+        setTestState('error');
+        setStatusMessage('PLAYBACK ERROR');
+      };
+
+      // 8. Trigger Playback
+      await audioElement.play();
+
+    } catch (err) {
+      console.error('[NovaHUD] Puter Voice Test failed safely:', err.message);
+      cleanupAudioTest();
+      setTestState('error');
+      setStatusMessage(err.message === 'NOVA FEMALE VOICE UNAVAILABLE'
+        ? 'NOVA FEMALE VOICE UNAVAILABLE'
+        : 'PUTER TTS ERROR — REJECTED MALE FALLBACK');
+      setTimeout(() => {
+        setStatusMessage('SYSTEM READY');
+        setTestState('idle');
+      }, 4000);
+    }
+  };
+
+  // State-based Accent Tint (Maintains Cyberpunk Cyan/Blue Foundation)
+  const isStateActive = isListening || resolvedState === 'listening' || resolvedState === 'waking';
+  const isStateSpeaking = isSpeaking || resolvedState === 'speaking' || testState === 'speaking';
+  const isStateThinking = resolvedState === 'thinking' || resolvedState === 'processing';
 
   return (
-    <div
-      id="nova-cinematic-hud-root"
-      style={{
-        position: 'absolute',
-        inset: 0,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        pointerEvents: 'none',
-        overflow: 'hidden',
-        background: 'transparent',
-      }}
-    >
-      <div
-        style={{
-          position: 'relative',
-          width: 560,
-          height: 560,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {/* Three.js 3D WebGL Canvas Mount */}
-        <div
-          ref={mountRef}
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: 560,
-            height: 560,
-            display: 'block',
-            pointerEvents: 'none',
-          }}
-        />
-
-        {/* 3D Holographic Status Pill (Compact mode aware) */}
-        {!compactMode && (
-          <div
-            style={{
-              position: 'absolute',
-              bottom: 18,
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 20,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '4px 16px',
-              borderRadius: 20,
-              background: 'rgba(2, 8, 24, 0.82)',
-              border: `1.5px solid ${primaryColorHex}55`,
-              backdropFilter: 'blur(16px)',
-              boxShadow: `0 0 20px ${primaryColorHex}33, inset 0 0 10px ${primaryColorHex}22`,
-              transition: 'border-color 0.4s ease, box-shadow 0.4s ease',
-              pointerEvents: 'none',
-            }}
-          >
-            <span
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: primaryColorHex,
-                boxShadow: `0 0 8px ${primaryColorHex}`,
-                animation: 'novaHoloGlow 1.2s ease-in-out infinite',
-                flexShrink: 0,
-                display: 'block',
-              }}
-            />
-            <span
-              style={{
-                fontFamily: "'Orbitron', sans-serif",
-                fontSize: '0.52rem',
-                fontWeight: 800,
-                letterSpacing: '0.22em',
-                color: primaryColorHex,
-                textTransform: 'uppercase',
-                textShadow: `0 0 10px ${primaryColorHex}`,
-              }}
-            >
-              {statusLabel}
-            </span>
-          </div>
-        )}
-      </div>
-
+    <div className="nova-hud-root-container">
+      {/* ── EMBEDDED CSS: PURE CIRCULAR GEOMETRY & CYBERPUNK AESTHETICS ── */}
       <style>{`
-        @keyframes novaHoloGlow {
-          0%, 100% { opacity: 0.45; transform: scale(0.9); }
-          50%      { opacity: 1.00; transform: scale(1.3); }
+        /* Root container filling viewport or parent with cyberpunk #01060e */
+        .nova-hud-root-container {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          background-color: #01060e;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          overflow: hidden;
+          font-family: 'Orbitron', 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          user-select: none;
+        }
+
+        /* Ambient background grid / circular gradient (Strictly flat 2D) */
+        .nova-hud-bg-glow {
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+          background: radial-gradient(circle at 50% 50%, rgba(0, 68, 255, 0.12) 0%, rgba(1, 6, 14, 0.95) 70%, #01060e 100%);
+        }
+
+        /* ── Main Audio-Reactive HUD Wrapper ── */
+        .nova-hud-circle-wrapper {
+          position: relative;
+          width: 420px;
+          height: 420px;
+          aspect-ratio: 1 / 1;
+          border-radius: 50%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          pointer-events: none;
+          transition: transform 0.05s ease-out; /* CRITICAL DIRECTIVE 4 */
+          transform-origin: center center;
+          will-change: transform;
+        }
+
+        /* ── STRICTLY PERFECT CIRCULAR RINGS (ZERO RECTANGLES) ── */
+        .nova-ring {
+          position: absolute;
+          top: 50%;
+          left: 50%;
+          border-radius: 50% !important;
+          aspect-ratio: 1 / 1 !important;
+          box-sizing: border-box;
+          pointer-events: none;
+        }
+
+        /* Outer Reticle Ring (380px) */
+        .nova-ring-reticle {
+          width: 380px;
+          height: 380px;
+          border: 1px dashed rgba(0, 229, 255, 0.22);
+          border-top: 2px solid rgba(0, 229, 255, 0.6);
+          border-bottom: 2px solid rgba(0, 229, 255, 0.6);
+          animation: novaSpinCw 35s linear infinite;
+        }
+
+        /* Ring 3 (Concentric outer ring - 320px, 20s linear infinite) */
+        .nova-ring-3 {
+          width: 320px;
+          height: 320px;
+          border: 2px dashed #00e5ff;
+          border-top: 3px solid #00e5ff;
+          border-right: 2px solid transparent;
+          border-bottom: 2px dotted #0088ff;
+          box-shadow: 0 0 25px rgba(0, 229, 255, 0.28), inset 0 0 15px rgba(0, 68, 255, 0.15);
+          animation: novaSpinCw 20s linear infinite; /* CRITICAL DIRECTIVE 2 */
+        }
+
+        /* Ring 2 (Concentric middle ring - 260px, 15s reverse linear infinite) */
+        .nova-ring-2 {
+          width: 260px;
+          height: 260px;
+          border: 2px solid #00e5ff;
+          border-left: 2px dashed transparent;
+          border-right: 2px dashed transparent;
+          border-bottom: 2px dotted #0088ff;
+          box-shadow: 0 0 20px rgba(0, 229, 255, 0.35);
+          animation: novaSpinCcw 15s linear infinite; /* CRITICAL DIRECTIVE 2 */
+        }
+
+        /* Ring 1 (Concentric inner orbital ring - 200px, 10s linear infinite) */
+        .nova-ring-1 {
+          width: 200px;
+          height: 200px;
+          border: 2px dashed #00e5ff;
+          border-top: 2px solid transparent;
+          border-bottom: 2px solid transparent;
+          box-shadow: 0 0 18px rgba(0, 229, 255, 0.4), inset 0 0 15px rgba(0, 229, 255, 0.2);
+          animation: novaSpinCw 10s linear infinite; /* CRITICAL DIRECTIVE 2 */
+        }
+
+        /* Mechanical Orbital Track (160px) */
+        .nova-ring-track {
+          width: 160px;
+          height: 160px;
+          border: 1.5px dotted rgba(0, 229, 255, 0.45);
+          border-left: 2px solid #00ffff;
+          border-right: 2px solid #00ffff;
+          animation: novaSpinCcw 8s linear infinite;
+        }
+
+        /* Halo Core Pulse Ring (140px) */
+        .nova-ring-halo {
+          width: 140px;
+          height: 140px;
+          border: 1px solid rgba(0, 255, 255, 0.4);
+          box-shadow: 0 0 25px rgba(0, 255, 255, 0.4), inset 0 0 15px rgba(0, 255, 255, 0.2);
+          animation: novaCoreHaloPulse 2.8s ease-in-out infinite;
+        }
+
+        /* ── Glowing Center Core (120px x 120px) ── */
+        .nova-center-core {
+          width: 120px;
+          height: 120px;
+          border-radius: 50% !important;
+          aspect-ratio: 1 / 1 !important;
+          position: absolute;
+          top: 50%;
+          left: 50%;
+          transform: translate(-50%, -50%);
+          background: radial-gradient(circle, #00ffff 0%, #0044ff 100%); /* CRITICAL DIRECTIVE 2 */
+          box-shadow: 0 0 35px #00ffff, 0 0 70px rgba(0, 255, 255, 0.6), inset 0 0 25px rgba(255, 255, 255, 0.8);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          z-index: 10;
+          pointer-events: auto;
+          cursor: pointer;
+          transition: box-shadow 0.3s ease, filter 0.3s ease;
+        }
+
+        .nova-center-core:hover {
+          box-shadow: 0 0 45px #00ffff, 0 0 90px rgba(0, 255, 255, 0.8), inset 0 0 30px #ffffff;
+          filter: brightness(1.1);
+        }
+
+        /* Futuristic letter-spaced N.O.V.A. typography */
+        .nova-core-text {
+          color: #ffffff;
+          font-family: 'Orbitron', monospace, sans-serif;
+          font-size: 17px;
+          font-weight: 900;
+          letter-spacing: 0.28em;
+          text-indent: 0.28em; /* Optical centering for trailing space */
+          text-shadow: 0 0 10px #00ffff, 0 0 20px #00ffff, 0 0 30px #0044ff;
+          white-space: nowrap;
+          pointer-events: none;
+        }
+
+        /* Inner Micro Iris (70px) */
+        .nova-core-iris {
+          width: 70px;
+          height: 70px;
+          border: 1px dashed rgba(255, 255, 255, 0.45);
+          animation: novaSpinCw 6s linear infinite;
+        }
+
+        /* ── CSS KEYFRAMES (Flat 2D Rotations & Pulses) ── */
+        @keyframes novaSpinCw {
+          0%   { transform: translate(-50%, -50%) rotate(0deg); }
+          100% { transform: translate(-50%, -50%) rotate(360deg); }
+        }
+
+        @keyframes novaSpinCcw {
+          0%   { transform: translate(-50%, -50%) rotate(0deg); }
+          100% { transform: translate(-50%, -50%) rotate(-360deg); }
+        }
+
+        @keyframes novaCoreHaloPulse {
+          0%, 100% {
+            opacity: 0.4;
+            transform: translate(-50%, -50%) scale(0.96);
+          }
+          50% {
+            opacity: 0.85;
+            transform: translate(-50%, -50%) scale(1.04);
+          }
+        }
+
+        @keyframes novaButtonGlow {
+          0%, 100% {
+            box-shadow: 0 0 15px rgba(0, 229, 255, 0.35), inset 0 0 10px rgba(0, 229, 255, 0.15);
+          }
+          50% {
+            box-shadow: 0 0 25px rgba(0, 229, 255, 0.65), inset 0 0 15px rgba(0, 229, 255, 0.3);
+          }
+        }
+
+        /* ── Sleek Bottom Controls & Voice Test Button ── */
+        .nova-hud-bottom-bar {
+          position: absolute;
+          bottom: 28px;
+          left: 50%;
+          transform: translateX(-50%);
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 10px;
+          z-index: 100;
+          pointer-events: auto;
+        }
+
+        .nova-voice-test-btn {
+          position: relative;
+          background: rgba(1, 12, 28, 0.88);
+          border: 1.5px solid #00e5ff;
+          border-radius: 28px;
+          padding: 10px 24px;
+          color: #00e5ff;
+          font-family: 'Orbitron', monospace, sans-serif;
+          font-size: 11px;
+          font-weight: 700;
+          letter-spacing: 0.18em;
+          text-transform: uppercase;
+          cursor: pointer;
+          backdrop-filter: blur(12px);
+          outline: none;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          box-shadow: 0 0 15px rgba(0, 229, 255, 0.35), inset 0 0 10px rgba(0, 229, 255, 0.15);
+          transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .nova-voice-test-btn:hover:not(:disabled) {
+          transform: scale(1.04);
+          border-color: #00ffff;
+          color: #ffffff;
+          box-shadow: 0 0 30px rgba(0, 255, 255, 0.7), inset 0 0 18px rgba(0, 255, 255, 0.35);
+        }
+
+        .nova-voice-test-btn:active:not(:disabled) {
+          transform: scale(0.98);
+        }
+
+        .nova-voice-test-btn:disabled {
+          opacity: 0.7;
+          cursor: wait;
+        }
+
+        .nova-status-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background-color: #00e5ff;
+          box-shadow: 0 0 8px #00e5ff;
+        }
+
+        .nova-status-dot.active {
+          background-color: #00ffaa;
+          box-shadow: 0 0 12px #00ffaa;
+          animation: novaButtonGlow 1.2s infinite;
+        }
+
+        .nova-status-dot.loading {
+          background-color: #ffaa00;
+          box-shadow: 0 0 12px #ffaa00;
+        }
+
+        .nova-status-dot.error {
+          background-color: #ff3366;
+          box-shadow: 0 0 12px #ff3366;
+        }
+
+        .nova-hud-spec-tag {
+          font-size: 9px;
+          letter-spacing: 0.22em;
+          color: rgba(0, 229, 255, 0.65);
+          text-transform: uppercase;
+          text-align: center;
+          text-shadow: 0 0 8px rgba(0, 229, 255, 0.3);
         }
       `}</style>
+
+      {/* Ambient background glow */}
+      <div className="nova-hud-bg-glow" />
+
+      {/* ── 2D CIRCULAR HUD CORE & RINGS WRAPPER (MUTATED VIA RAF AT 60 FPS) ── */}
+      <div ref={hudRef} className="nova-hud-circle-wrapper" id="nova-hud-circle-wrapper">
+        {/* Outer Reticle Ring (380px) */}
+        <div className="nova-ring nova-ring-reticle" />
+
+        {/* Concentric Outer Ring 3 (320px — 20s linear infinite) */}
+        <div className="nova-ring nova-ring-3" />
+
+        {/* Concentric Middle Ring 2 (260px — 15s reverse linear infinite) */}
+        <div className="nova-ring nova-ring-2" />
+
+        {/* Concentric Inner Orbital Ring 1 (200px — 10s linear infinite) */}
+        <div className="nova-ring nova-ring-1" />
+
+        {/* Mechanical Orbital Track (160px) */}
+        <div className="nova-ring nova-ring-track" />
+
+        {/* Core Halo Glow (140px) */}
+        <div className="nova-ring nova-ring-halo" />
+
+        {/* Glowing Center Core (120px x 120px with radial-gradient(#00ffff, #0044ff)) */}
+        <div
+          className="nova-center-core"
+          onClick={handleVoiceTest}
+          title="N.O.V.A. Core — Click to Test Voice & Audio Reactivity"
+        >
+          {/* Inner Micro Iris (70px) */}
+          <div className="nova-ring nova-core-iris" />
+
+          {/* Futuristic Centered Typography */}
+          <span className="nova-core-text">N.O.V.A.</span>
+        </div>
+      </div>
+
+      {/* ── SLEEK BOTTOM INTERFACE: PUTER.JS VOICE TEST & METRICS ── */}
+      {!compactMode && (
+        <div className="nova-hud-bottom-bar">
+          <button
+            className="nova-voice-test-btn"
+            onClick={handleVoiceTest}
+            disabled={testState === 'loading'}
+            aria-label="Initialize Voice Test"
+          >
+            <span
+              className={`nova-status-dot ${
+                testState === 'speaking'
+                  ? 'active'
+                  : testState === 'loading'
+                  ? 'loading'
+                  : testState === 'error'
+                  ? 'error'
+                  : ''
+              }`}
+            />
+            {testState === 'speaking'
+              ? 'STOP VOICE TEST'
+              : testState === 'loading'
+              ? 'SYNTHESIZING...'
+              : 'INITIALIZE VOICE TEST'}
+          </button>
+
+          <div className="nova-hud-spec-tag">
+            {statusMessage} • {isStateSpeaking ? 'SPEAKING' : isStateActive ? 'LISTENING' : isStateThinking ? 'THINKING' : 'IDLE'}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

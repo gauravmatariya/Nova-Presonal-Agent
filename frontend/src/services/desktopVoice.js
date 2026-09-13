@@ -30,7 +30,7 @@ const GROQ_API_KEY = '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';
 
 // ── Priming Prompt for Whisper (Preserves Technical Terms & Hinglish) ─
 export const HINGLISH_TECH_PROMPT =
-  "Nova, open YouTube, open Chrome, open VS Code, open PowerShell, open CMD, open calculator, Google kholo, YouTube kholo, Chrome kholo, VS Code kholo, PowerShell kholo, folder banao, code run karo, calculate karo, ek folder banao. Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, localhost, API, React, MongoDB, Desktop, Windows, terminal.";
+  "Nova, open Instagram, open YouTube, open Chrome, open VS Code, open PowerShell, open CMD, open calculator, Instagram kholo, Google kholo, YouTube kholo, Chrome kholo, VS Code kholo, PowerShell kholo, folder banao, code run karo, calculate karo, ek folder banao. Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, localhost, API, React, MongoDB, Desktop, Windows, terminal.";
 
 // ── 1. Authoritative State Enum ─────────────────────────────────────
 export const LIVE_STATE = {

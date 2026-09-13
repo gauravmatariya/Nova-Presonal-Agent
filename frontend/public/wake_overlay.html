@@ -45,24 +45,28 @@
       pointer-events: none !important;
     }
 
-    /* ── Compact Bixby-Style Nova Orb (68×68px) ── */
+    /* ── Compact Bixby-Style Nova Orb (82×82px — +20.6% size increase) ── */
     #orb-container {
       position: relative;
-      width: 68px;
-      height: 68px;
+      width: clamp(78px, 82px, 86px);
+      height: clamp(78px, 82px, 86px);
+      aspect-ratio: 1 / 1;
+      border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
-      margin-bottom: -10px;
+      margin-bottom: -12px;
       z-index: 2;
       pointer-events: none;
-      filter: drop-shadow(0 0 16px rgba(0, 229, 255, 0.65));
-      transition: transform 0.3s ease;
+      filter: drop-shadow(0 0 18px rgba(0, 229, 255, 0.65));
+      transition: filter 0.35s ease, transform 0.3s ease;
     }
 
     #orb-canvas {
-      width: 68px;
-      height: 68px;
+      width: 100%;
+      height: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 50%;
       display: block;
       pointer-events: none;
     }
@@ -304,9 +308,9 @@
   <div id="overlay-root">
     <div id="debug-badge">NOVA NBR • COMPACT BIXBY</div>
 
-    <!-- Small Procedural Energy Core Orb (68×68px) -->
+    <!-- Procedural Energy Core Orb (82×82px with Concentric Orbital Rings) -->
     <div id="orb-container">
-      <canvas id="orb-canvas" width="68" height="68"></canvas>
+      <canvas id="orb-canvas" width="164" height="164"></canvas>
     </div>
 
     <!-- Sleek Glassmorphic Voice Capsule -->
@@ -429,6 +433,13 @@
       const theme = THEMES[currentState] || THEMES.LISTENING;
 
       if (currentState === 'COLLAPSING' || currentState === 'CLOSING' || currentState === 'RETURN_TO_STANDBY') {
+        if (isLiveMode) {
+          // Continuous Live Mode: do NOT collapse, remain visible in listening state
+          currentState = 'LISTENING';
+          statusLabel.textContent = 'LIVE LISTENING';
+          debugBadge.textContent = `STATE: LISTENING • LIVE: ON`;
+          return;
+        }
         rootEl.classList.add('hidden');
         currentState = 'STANDBY';
         setTranscript('');
@@ -466,6 +477,9 @@
       isLiveMode = typeof forceVal === 'boolean' ? forceVal : !isLiveMode;
       liveToggle.classList.toggle('active', isLiveMode);
       liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE';
+      if (isLiveMode) {
+        rootEl.classList.remove('hidden');
+      }
       if (currentState === 'LISTENING') {
         statusLabel.textContent = isLiveMode ? 'LIVE LISTENING' : 'LISTENING';
       }
@@ -499,20 +513,88 @@
       }
     }
 
-    // ── Procedural Nova Core Canvas (68×68px) ──
-    const width = canvas.width = 68;
-    const height = canvas.height = 68;
-    const cx = width / 2;
-    const cy = height / 2;
+    // ── Procedural Nova Core Canvas (82×82px High-DPI Engine) ──
+    const dpr = Math.min(window.devicePixelRatio || 2, 2.5);
+    const displaySize = 82;
+    canvas.width = Math.round(displaySize * dpr);
+    canvas.height = Math.round(displaySize * dpr);
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+    const scaleFactor = dpr;
+
     let step = 0;
+
+    // Color Profiles for Smooth 200-350ms State Transitions
+    const COLOR_PROFILES = {
+      LISTENING: {
+        coreCenter: [255, 255, 255],
+        coreMid:    [0, 229, 255],      // Electric cyan
+        coreDeep:   [0, 75, 200],       // Deep electric blue
+        ringA:      [0, 229, 255],      // Cyan inner ring
+        ringB:      [16, 255, 170],     // Emerald dashed ring
+        ringC:      [0, 180, 255],      // Blue-cyan outer arc
+        aura:       [0, 229, 255],
+        shadow:     'rgba(0, 229, 255, 0.65)',
+      },
+      THINKING: {
+        coreCenter: [255, 255, 255],
+        coreMid:    [192, 132, 252],    // Violet
+        coreDeep:   [124, 58, 237],     // Deep purple
+        ringA:      [168, 85, 247],     // Violet inner ring
+        ringB:      [139, 92, 246],     // Blue-violet dashed ring
+        ringC:      [217, 70, 239],     // Pink-purple outer arc
+        aura:       [139, 92, 246],
+        shadow:     'rgba(139, 92, 246, 0.65)',
+      },
+      SPEAKING: {
+        coreCenter: [255, 255, 255],
+        coreMid:    [244, 63, 94],      // Warm rose-magenta
+        coreDeep:   [217, 70, 239],     // Pink-violet
+        ringA:      [236, 72, 153],     // Hot pink-violet
+        ringB:      [244, 63, 94],      // Warm magenta dashed ring
+        ringC:      [168, 85, 247],     // Violet electric outer arc
+        aura:       [236, 72, 153],
+        shadow:     'rgba(236, 72, 153, 0.65)',
+      },
+      ERROR: {
+        coreCenter: [255, 255, 255],
+        coreMid:    [255, 51, 102],
+        coreDeep:   [220, 38, 38],
+        ringA:      [255, 51, 102],
+        ringB:      [245, 158, 11],
+        ringC:      [239, 68, 68],
+        aura:       [255, 51, 102],
+        shadow:     'rgba(255, 51, 102, 0.65)',
+      }
+    };
+
+    // Interpolated Color State for continuous transitions
+    let curColors = {
+      coreCenter: [255, 255, 255],
+      coreMid:    [0, 229, 255],
+      coreDeep:   [0, 75, 200],
+      ringA:      [0, 229, 255],
+      ringB:      [16, 255, 170],
+      ringC:      [0, 180, 255],
+      aura:       [0, 229, 255],
+    };
+
+    let curGlowIntensity = 0.5;
+    let curPulseScale = 1.0;
+    let lastShadowColor = '';
+
+    function rgbStr(arr, alpha = 1) {
+      return `rgba(${Math.round(arr[0])}, ${Math.round(arr[1])}, ${Math.round(arr[2])}, ${alpha})`;
+    }
 
     function renderOrb() {
       step += 0.045;
-      ctx.clearRect(0, 0, width, height);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      audioVolume += (targetVolume - audioVolume) * 0.24;
+      // Audio volume smoothing (zero jitter)
+      audioVolume += (targetVolume - audioVolume) * 0.22;
 
-      // React equalizer bars to audio volume
+      // Equalizer bars reactivity
       if (currentState === 'LISTENING' || currentState === 'USER_SPEAKING' || currentState === 'RESPONDING' || currentState === 'SPEAKING') {
         eqBars.forEach((bar, idx) => {
           const factor = 0.28 + (audioVolume * 0.72) * (0.8 + Math.sin(step * 2.5 + idx) * 0.2);
@@ -520,71 +602,186 @@
         });
       }
 
+      // State classification
       const isSpeaking  = currentState === 'RESPONDING' || currentState === 'SPEAKING';
-      const isListening = currentState === 'LISTENING' || currentState === 'USER_SPEAKING';
       const isThinking  = currentState === 'THINKING' || currentState === 'PROCESSING' || currentState === 'EXECUTING' || currentState === 'VERIFYING';
+      const isError     = currentState === 'ERROR';
+      const isListening = !isSpeaking && !isThinking && !isError;
 
-      const dynVol = isSpeaking ? audioVolume : (isListening ? Math.max(0.12, audioVolume * 1.5) : (isThinking ? 0.25 : 0.10));
-      const baseRadius = 14 + dynVol * 8;
+      // Select target color profile
+      let targetProfileKey = 'LISTENING';
+      if (isThinking) targetProfileKey = 'THINKING';
+      else if (isSpeaking) targetProfileKey = 'SPEAKING';
+      else if (isError) targetProfileKey = 'ERROR';
+      const targetProfile = COLOR_PROFILES[targetProfileKey];
 
-      // 1. Radiant Aura
-      const auraGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.3, cx, cy, baseRadius * 2.1);
-      if (isListening) {
-        auraGrad.addColorStop(0, 'rgba(0, 229, 255, 0.45)');
-        auraGrad.addColorStop(0.6, 'rgba(16, 255, 170, 0.20)');
-        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else if (isThinking) {
-        auraGrad.addColorStop(0, 'rgba(139, 92, 246, 0.50)');
-        auraGrad.addColorStop(0.6, 'rgba(236, 72, 153, 0.22)');
-        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      } else {
-        auraGrad.addColorStop(0, 'rgba(0, 229, 255, 0.50)');
-        auraGrad.addColorStop(0.6, 'rgba(16, 255, 170, 0.25)');
-        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      // Smooth state transition lerp (200-350ms settling, zero color snapping)
+      const lerpSpeed = 0.085;
+      const lerpA = (c, t) => [
+        c[0] + (t[0] - c[0]) * lerpSpeed,
+        c[1] + (t[1] - c[1]) * lerpSpeed,
+        c[2] + (t[2] - c[2]) * lerpSpeed,
+      ];
+      curColors.coreCenter = lerpA(curColors.coreCenter, targetProfile.coreCenter);
+      curColors.coreMid    = lerpA(curColors.coreMid,    targetProfile.coreMid);
+      curColors.coreDeep   = lerpA(curColors.coreDeep,   targetProfile.coreDeep);
+      curColors.ringA      = lerpA(curColors.ringA,      targetProfile.ringA);
+      curColors.ringB      = lerpA(curColors.ringB,      targetProfile.ringB);
+      curColors.ringC      = lerpA(curColors.ringC,      targetProfile.ringC);
+      curColors.aura       = lerpA(curColors.aura,       targetProfile.aura);
+
+      // Smooth glow intensity transition
+      const targetGlow = isSpeaking ? (0.55 + audioVolume * 0.35) : (isThinking ? 0.50 : 0.45);
+      curGlowIntensity += (targetGlow - curGlowIntensity) * 0.1;
+
+      // Update drop-shadow filter smoothly on container
+      const shadowStr = targetProfile.shadow;
+      if (shadowStr !== lastShadowColor) {
+        const orbContainer = document.getElementById('orb-container');
+        if (orbContainer) orbContainer.style.filter = `drop-shadow(0 0 18px ${shadowStr})`;
+        lastShadowColor = shadowStr;
       }
+
+      // Dynamic pulse calculation per state
+      let statePulse = 0;
+      if (isThinking) {
+        statePulse = Math.sin(step * 2.2) * 0.045; // deeper, intellectual rhythm
+      } else if (isSpeaking) {
+        statePulse = Math.sin(step * 3.0) * 0.04 + (audioVolume * 0.16); // expressive speech reactivity
+      } else {
+        statePulse = Math.sin(step * 1.5) * 0.035 + (audioVolume * 0.08); // calm, alive listening
+      }
+      curPulseScale += ((1.0 + statePulse) - curPulseScale) * 0.15;
+
+      const dynVol = isSpeaking ? audioVolume : (isListening ? Math.max(0.12, audioVolume * 1.5) : 0.15);
+      const baseRadius = (16.0 + dynVol * 7.5) * scaleFactor * curPulseScale;
+
+      // ── Layer 0: Ambient Soft Outer Glow / Bloom ──
+      const auraMaxR = (39.0 + dynVol * 1.5) * scaleFactor;
+      const auraGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, auraMaxR);
+      auraGrad.addColorStop(0, rgbStr(curColors.aura, 0.45 * curGlowIntensity));
+      auraGrad.addColorStop(0.55, rgbStr(curColors.aura, 0.18 * curGlowIntensity));
+      auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
       ctx.fillStyle = auraGrad;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 2.1, 0, Math.PI * 2);
+      ctx.arc(cx, cy, auraMaxR, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Fluid Wave Undulation
-      const layers = [
-        { color: 'rgba(0, 229, 255, 0.85)', glow: 'rgba(0, 229, 255, 0.90)', freq: 3, speed: 1.4, offset: 0, radMod: 1.0 },
-        { color: 'rgba(139, 92, 246, 0.78)', glow: 'rgba(139, 92, 246, 0.85)', freq: 4, speed: -1.1, offset: Math.PI / 3, radMod: 0.92 },
-      ];
-
-      layers.forEach((layer) => {
-        ctx.save();
-        ctx.beginPath();
-        const pts = 24;
-        for (let i = 0; i <= pts; i++) {
-          const theta = (i / pts) * Math.PI * 2;
-          const wobble = Math.sin(theta * layer.freq + step * layer.speed + layer.offset);
-          const amp = (isSpeaking || isListening) ? (2.5 + dynVol * 6) : 2.0;
-          const r = (baseRadius * layer.radMod) + wobble * amp;
-          const x = cx + Math.cos(theta) * r;
-          const y = cy + Math.sin(theta) * r;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.closePath();
-        ctx.fillStyle = layer.color;
-        ctx.shadowColor = layer.glow;
-        ctx.shadowBlur = 8;
-        ctx.fill();
-        ctx.restore();
-      });
-
-      // 3. Central Energy Core
+      // ── Layer 1: Outer Ring (Ring C — subtle partial ring / energy arc, ~12.5s rotation) ──
+      const ringCAngle = step * 0.50;
+      const ringCRadius = (37.2 + dynVol * 1.5) * scaleFactor;
       ctx.save();
-      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseRadius * 0.7);
+      ctx.lineWidth = 1.2 * scaleFactor;
+      ctx.strokeStyle = rgbStr(curColors.ringC, 0.45 + dynVol * 0.3);
+      ctx.shadowColor = rgbStr(curColors.ringC, 0.6);
+      ctx.shadowBlur = 6 * scaleFactor;
+
+      // Two symmetric energy arcs
+      const arcLen = 1.15;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringCRadius, ringCAngle, ringCAngle + arcLen);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringCRadius, ringCAngle + Math.PI, ringCAngle + Math.PI + arcLen);
+      ctx.stroke();
+
+      // Glowing endpoint micro-beads
+      const tipX1 = cx + Math.cos(ringCAngle + arcLen) * ringCRadius;
+      const tipY1 = cy + Math.sin(ringCAngle + arcLen) * ringCRadius;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(tipX1, tipY1, 1.3 * scaleFactor, 0, Math.PI * 2);
+      ctx.fill();
+
+      const tipX2 = cx + Math.cos(ringCAngle + Math.PI + arcLen) * ringCRadius;
+      const tipY2 = cy + Math.sin(ringCAngle + Math.PI + arcLen) * ringCRadius;
+      ctx.beginPath();
+      ctx.arc(tipX2, tipY2, 1.3 * scaleFactor, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // ── Layer 2: Middle Ring (Ring B — segmented/dashed, ~6s reverse rotation) ──
+      const ringBAngle = -step * 1.05;
+      const ringBRadius = (29.5 + dynVol * 2.0) * scaleFactor;
+      ctx.save();
+      ctx.lineWidth = 1.4 * scaleFactor;
+      ctx.strokeStyle = rgbStr(curColors.ringB, 0.65 + dynVol * 0.25);
+      ctx.shadowColor = rgbStr(curColors.ringB, 0.7);
+      ctx.shadowBlur = 7 * scaleFactor;
+
+      // Translate & rotate to achieve continuous dashed spin
+      ctx.translate(cx, cy);
+      ctx.rotate(ringBAngle);
+      ctx.setLineDash([5 * scaleFactor, 6 * scaleFactor]);
+      ctx.beginPath();
+      ctx.arc(0, 0, ringBRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // ── Layer 3: Inner Ring (Ring A — very thin continuous ring with 2 orbital nodes, ~8.7s rotation) ──
+      const ringAAngle = step * 0.72;
+      const ringARadius = (22.5 + dynVol * 1.6) * scaleFactor;
+      ctx.save();
+      ctx.lineWidth = 1.0 * scaleFactor;
+      ctx.strokeStyle = rgbStr(curColors.ringA, 0.55 + dynVol * 0.2);
+      ctx.shadowColor = rgbStr(curColors.ringA, 0.5);
+      ctx.shadowBlur = 5 * scaleFactor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringARadius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 2 orbiting energy nodes on Ring A
+      const nodeR = 1.6 * scaleFactor;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = rgbStr(curColors.ringA, 0.9);
+      ctx.shadowBlur = 8 * scaleFactor;
+      for (let k = 0; k < 2; k++) {
+        const thetaK = ringAAngle + (k * Math.PI);
+        const nx = cx + Math.cos(thetaK) * ringARadius;
+        const ny = cy + Math.sin(thetaK) * ringARadius;
+        ctx.beginPath();
+        ctx.arc(nx, ny, nodeR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // ── Layer 4: Concentric Inner Energy Corona (Strictly Circular) ──
+      ctx.save();
+      const coronaR = (14.5 + dynVol * 3.5) * scaleFactor;
+      ctx.lineWidth = 1.6 * scaleFactor;
+      ctx.strokeStyle = rgbStr(curColors.ringA, 0.75 + dynVol * 0.25);
+      ctx.shadowColor = rgbStr(curColors.ringA, 0.85);
+      ctx.shadowBlur = 10 * scaleFactor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coronaR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // ── Layer 5: Luminous Core Gradient ──
+      ctx.save();
+      const coreR = baseRadius * 0.72;
+      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
       coreGrad.addColorStop(0, '#ffffff');
-      coreGrad.addColorStop(0.4, isThinking ? '#c084fc' : '#10ffaa');
-      coreGrad.addColorStop(0.9, isThinking ? '#7c3aed' : '#00e5ff');
+      coreGrad.addColorStop(0.35, rgbStr(curColors.coreMid, 1));
+      coreGrad.addColorStop(0.85, rgbStr(curColors.coreDeep, 1));
       coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = coreGrad;
       ctx.beginPath();
-      ctx.arc(cx, cy, baseRadius * 0.7, 0, Math.PI * 2);
+      ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // ── Layer 6: Bright Energetic Center Dot ──
+      ctx.save();
+      const dotR = (3.2 + dynVol * 1.5) * scaleFactor;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 10 * scaleFactor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
@@ -604,10 +801,28 @@
     // ── Electron Preload IPC Subscriptions ──
     if (window.novaDesktop) {
       window.novaDesktop.onWakeOverlayShow(() => {
-        setVisualState('LISTENING');
+        rootEl.classList.remove('hidden');
+        setVisualState('LISTENING', '');
       });
 
       window.novaDesktop.onWakeOverlayHide(() => {
+        if (isLiveMode) {
+          // Never hide during Live Mode
+          return;
+        }
+        if (
+          currentState === 'SPEAKING' ||
+          currentState === 'RESPONDING' ||
+          currentState === 'THINKING' ||
+          currentState === 'PROCESSING' ||
+          currentState === 'EXECUTING' ||
+          currentState === 'VERIFYING' ||
+          currentState === 'USER_SPEAKING' ||
+          currentState === 'WAITING_FOR_ENDPOINT'
+        ) {
+          // Never hide while an interaction is actively in progress
+          return;
+        }
         rootEl.classList.add('hidden');
         currentState = 'STANDBY';
         setTranscript('');
@@ -620,6 +835,9 @@
           isLiveMode = data.isLive;
           liveToggle.classList.toggle('active', isLiveMode);
           liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE';
+          if (isLiveMode) {
+            rootEl.classList.remove('hidden');
+          }
           debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
           if (currentState === 'LISTENING') {
             statusLabel.textContent = isLiveMode ? 'LIVE LISTENING' : 'LISTENING';
