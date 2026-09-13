@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import uuid
 import logging
 import threading
 from abc import ABC, abstractmethod
@@ -1404,9 +1405,22 @@ class AgentRegistry:
             elapsed_ms = (time.perf_counter() - start_t) * 1000.0
             with self._lock:
                 agent.health["latency_ms"] = round(elapsed_ms, 2)
+                agent.health["total_tasks"] = agent.health.get("total_tasks", 0) + 1
+                success = bool(result.get("success", False))
+                if success:
+                    agent.health["successful_tasks"] = agent.health.get("successful_tasks", 0) + 1
+                    agent.health["last_success"] = time.time()
+                else:
+                    agent.health["failed_tasks"] = agent.health.get("failed_tasks", 0) + 1
+                    agent.health["last_failure"] = time.time()
+                agent.health["failure_rate"] = round(agent.health.get("failed_tasks", 0) / max(1, agent.health["total_tasks"]), 3)
             return result
         except Exception as exc:
             logger.error(f"[AGENT_REGISTRY] Worker '{agent_id}' crashed during task '{packet.task_id}': {exc}", exc_info=True)
+            with self._lock:
+                agent.health["failed_tasks"] = agent.health.get("failed_tasks", 0) + 1
+                agent.health["last_failure"] = time.time()
+                agent.health["failure_rate"] = round(agent.health.get("failed_tasks", 0) / max(1, agent.health.get("total_tasks", 1)), 3)
             return {
                 "success": False,
                 "task_id": packet.task_id,
@@ -1420,6 +1434,83 @@ class AgentRegistry:
                 agent.current_tasks = max(0, agent.current_tasks - 1)
                 if agent.status == AgentStatus.BUSY and agent.current_tasks < agent.max_concurrency:
                     agent.status = AgentStatus.ONLINE
+
+    def find_capable_agent(self, required_capabilities: Set[AgentCapability], task_type: str = "") -> Optional[AgentDescriptor]:
+        """
+        Finds an online agent satisfying all required capabilities (Spec Section 21 & 91).
+        Returns None if missing capability.
+        """
+        with self._lock:
+            for agent in self._agents.values():
+                if not agent.availability or agent.status != AgentStatus.ONLINE:
+                    continue
+                if required_capabilities.issubset(agent.capabilities):
+                    if not task_type or task_type in agent.supported_task_types:
+                        return agent
+            return None
+
+    def form_agent_team(self, domains: List[str]) -> List[AgentDescriptor]:
+        """
+        Forms a specialized multi-agent team based on goal domains (Spec Section 20 & 83).
+        """
+        team: List[AgentDescriptor] = []
+        domain_map = {
+            "INFORMATION": "research_agent",
+            "RESEARCH": "research_agent",
+            "WEB": "web_browsing_agent",
+            "CODE": "developer_agent",
+            "FILE": "file_document_agent",
+            "DATA": "data_analysis_agent",
+            "DATABASE": "database_agent",
+            "TESTING": "testing_qa_agent",
+            "DEVOPS": "devops_deployment_agent",
+            "COMMUNICATION": "communications_agent",
+            "IMAGE": "image_agent",
+            "VIDEO": "video_media_agent",
+            "FINANCE": "finance_agent",
+            "SECURITY": "security_agent",
+            "VERIFICATION": "task_verification_agent",
+        }
+        with self._lock:
+            seen = set()
+            for d in domains:
+                aid = domain_map.get(d.upper())
+                if aid and aid not in seen:
+                    agent = self.get_agent(aid)
+                    if agent and agent.availability:
+                        team.append(agent)
+                        seen.add(aid)
+            # Default to OS agent if no domain matched
+            if not team:
+                os_agent = self.get_agent("os_system_agent")
+                if os_agent:
+                    team.append(os_agent)
+            return team
+
+    def record_agent_handoff(
+        self,
+        source_agent: str,
+        target_agent: str,
+        task_id: str,
+        goal: str,
+        data: Dict[str, Any],
+        artifacts: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Records a structured multi-agent handoff contract (Spec Section 26 & 58).
+        """
+        handoff = {
+            "handoff_id": f"hnd_{uuid.uuid4().hex[:8]}",
+            "source_agent": source_agent,
+            "target_agent": target_agent,
+            "task_id": task_id,
+            "goal": goal,
+            "data": data,
+            "artifacts": artifacts or [],
+            "timestamp": time.time(),
+        }
+        logger.info("[AGENT_REGISTRY] Structured Handoff: %s -> %s (task=%s)", source_agent, target_agent, task_id)
+        return handoff
 
     def get_health_summary(self) -> Dict[str, Any]:
         with self._lock:

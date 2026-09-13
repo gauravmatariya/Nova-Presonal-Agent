@@ -357,6 +357,16 @@ class MultitaskingManager:
                 status="RUNNING",
             )
             self._active_goals[goal_id] = g
+            try:
+                from modules.nova_task_scheduler import get_task_scheduler
+                get_task_scheduler().register_task(
+                    task_id=goal_id,
+                    goal=goal_text,
+                    session_id=session_id,
+                    priority=priority,
+                )
+            except Exception:
+                pass
             logger.info("[MULTITASKING] Registered active goal: %s (priority=%s)", goal_id, priority)
             return g
 
@@ -395,6 +405,11 @@ class MultitaskingManager:
                 g.status = "PAUSED"
                 g.updated_at = time.time()
                 self._paused_goals[goal_id] = g
+                try:
+                    from modules.nova_task_scheduler import get_task_scheduler
+                    get_task_scheduler().pause_task(goal_id, reason="Paused by user")
+                except Exception:
+                    pass
                 logger.info("[MULTITASKING] Goal %s paused", goal_id)
                 return True
         return False
@@ -406,6 +421,11 @@ class MultitaskingManager:
                 g.status = "RUNNING"
                 g.updated_at = time.time()
                 self._active_goals[goal_id] = g
+                try:
+                    from modules.nova_task_scheduler import get_task_scheduler
+                    get_task_scheduler().resume_task(goal_id)
+                except Exception:
+                    pass
                 logger.info("[MULTITASKING] Goal %s resumed", goal_id)
                 return True
         return False
@@ -418,6 +438,17 @@ class MultitaskingManager:
                 g.certificate = certificate
                 g.updated_at = time.time()
                 self._completed_goals[goal_id] = g
+                try:
+                    from modules.nova_task_scheduler import get_task_scheduler
+                    sched = get_task_scheduler()
+                    st = sched.get_task(goal_id)
+                    if st:
+                        if certificate.is_success:
+                            st.mark_completed()
+                        else:
+                            st.mark_failed("; ".join(certificate.failed_subtasks or ["Verification failed"]))
+                except Exception:
+                    pass
 
     def list_active_goals(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -504,7 +535,25 @@ class NovaMasterPlanner:
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         logger.info("[MASTER_PLANNER] === NEW RUN %s === '%s'", run_id, user_message[:80])
 
-        # ── Step 0: Check for User Interruption / Multitasking ────
+        # ── Step 0: Check for Live Status Questions & User Interruption ──
+        msg_clean = user_message.lower().strip()
+        if msg_clean in ("kya kar rahi ho", "kya kar rahi ho?", "kya chal raha hai", "what are you doing", "current task kya hai", "status kya hai", "kya kar rahi h"):
+            from modules.nova_task_scheduler import get_task_scheduler
+            sched = get_task_scheduler()
+            status_text = sched.format_current_status(session_id)
+            yield {"type": "sentence", "text": status_text}
+            yield {"type": "done", "success": True, "status": "LIVE_STATUS_REPORTED", "text": status_text}
+            return
+
+        if msg_clean in ("sab tasks ka kya status hai", "sab tasks ka kya status hai?", "all tasks status", "all tasks", "multi task status", "all tasks status kya hai", "tasks ka status"):
+            from modules.nova_task_scheduler import get_task_scheduler
+            sched = get_task_scheduler()
+            overview = sched.format_multitask_overview()
+            summary_text = f"Boss, total {overview['total_tasks']} tasks hain. {overview['summary']}"
+            yield {"type": "sentence", "text": summary_text}
+            yield {"type": "done", "success": True, "status": "MULTITASK_STATUS_REPORTED", "overview": overview}
+            return
+
         interrupt_type, active_g = self._multitasking.evaluate_interruption(user_message, session_id)
         if interrupt_type == InterruptionType.MODIFY and active_g:
             if any(k in user_message.lower() for k in ("ruk", "ruko", "pause")):
@@ -517,6 +566,12 @@ class NovaMasterPlanner:
                 yield {"type": "sentence", "text": "Task cancel kar diya Sir."}
                 yield {"type": "done", "success": True, "interruption": "CANCELLED", "goal_id": active_g.goal_id}
                 return
+        elif interrupt_type == InterruptionType.PRIORITY:
+            from modules.nova_task_scheduler import get_task_scheduler
+            sched = get_task_scheduler()
+            preempted = sched.preempt_for_priority(run_id, urgent_priority="HIGH")
+            if preempted:
+                yield {"type": "sentence", "text": "Theek hai Boss, urgent task pehle execute kar rahi hoon."}
 
         # ── Step 1: HEAR ─────────────────────────────────────────
         yield {"type": "event", "event": "HEARD", "run_id": run_id, "input": user_message}
@@ -670,8 +725,16 @@ class NovaMasterPlanner:
                 "unresolved_risks": risks,
             }
 
-        # ── Step 30: CLEANUP ──────────────────────────────────────
+        # ── Step 30: CLEANUP & RESUME PREEMPTED TASKS ────────────
         self._update_session_context(session_id, goal_obj, certificate)
+        try:
+            from modules.nova_task_scheduler import get_task_scheduler
+            resumed = get_task_scheduler().resume_preempted(run_id)
+            if resumed:
+                logger.info("[MASTER_PLANNER] Resumed %d preempted tasks after run %s", len(resumed), run_id)
+        except Exception as _res_e:
+            logger.debug("[MASTER_PLANNER] Resume preempted note: %s", _res_e)
+
         logger.info(
             "[MASTER_PLANNER] Run %s complete. Status: %s | Score: %.2f",
             run_id, certificate.final_verification_status, certificate.overall_score

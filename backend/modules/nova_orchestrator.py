@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Optional, Callable, List, Dict, Any, Generator, Set, Tuple
 from pathlib import Path
+from enum import Enum
 
 logger = logging.getLogger("nova.orchestrator")
 
@@ -276,14 +277,27 @@ class PlanDiff:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 2. RESOURCE LOCK MANAGER (Safe Parallelism)
+# 2. RESOURCE LOCK MANAGER (Safe Parallelism & Deadlock Prevention)
 # ═══════════════════════════════════════════════════════════════════
 
+class ResourceState(str, Enum):
+    AVAILABLE  = "AVAILABLE"
+    RESERVED   = "RESERVED"
+    LOCKED     = "LOCKED"
+    IN_USE     = "IN_USE"
+    RELEASED   = "RELEASED"
+    CONFLICTED = "CONFLICTED"
+
+
 class ResourceLockManager:
-    """Manages mutex locks on interactive physical and UI hardware."""
+    """
+    Manages mutex locks on interactive physical and UI hardware,
+    fine-grained files, workspaces, browser tabs, and agent capacity.
+    Provides wait-for graph cycle detection for deadlock prevention.
+    """
 
     def __init__(self):
-        self._locks = {
+        self._locks: Dict[str, threading.Lock] = {
             "KEYBOARD_FOCUS": threading.Lock(),
             "MOUSE_CONTROL": threading.Lock(),
             "CURRENT_BROWSER_SESSION": threading.Lock(),
@@ -293,6 +307,8 @@ class ResourceLockManager:
         self._file_lock_mutex = threading.Lock()
         self._task_held_locks: Dict[str, List[tuple]] = {}
         self._lock_owners: Dict[str, Dict[str, Any]] = {}
+        self._lock_states: Dict[str, ResourceState] = {}
+        self._task_waiting_for: Dict[str, Set[str]] = {}
 
     def get_lock(self, name: str) -> threading.Lock:
         if name in self._locks:
@@ -318,12 +334,84 @@ class ResourceLockManager:
             return False
         return True
 
+    def get_resource_state(self, name: str) -> ResourceState:
+        with self._file_lock_mutex:
+            if name in self._lock_owners:
+                return self._lock_states.get(name, ResourceState.LOCKED)
+            return ResourceState.AVAILABLE
+
     def get_lock_holders(self) -> Dict[str, Dict[str, Any]]:
         """Returns a snapshot of active lock ownership."""
         with self._file_lock_mutex:
             return dict(self._lock_owners)
 
-    def acquire_locks(self, task_or_locks, lock_names: Optional[List[str]] = None, blocking: bool = False, agent_id: Optional[str] = None, task_id: Optional[str] = None):
+    def check_conflict(self, lock_names: List[str], task_id: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+        """
+        Checks if any requested lock is currently held by a different task.
+        Returns (has_conflict, conflicting_task_or_resource).
+        """
+        with self._file_lock_mutex:
+            for name in lock_names:
+                owner_info = self._lock_owners.get(name)
+                if owner_info and owner_info.get("task_id") != task_id:
+                    return True, f"Resource '{name}' is held by task '{owner_info.get('task_id')}'"
+        return False, None
+
+    def detect_deadlock(self) -> Optional[Dict[str, Any]]:
+        """
+        Detects circular wait conditions in the resource wait-for graph.
+        Returns cycle details if a deadlock exists, None otherwise.
+        """
+        with self._file_lock_mutex:
+            # Build directed graph: task_A -> task_B if A waits for resource held by B
+            wait_graph: Dict[str, Set[str]] = {}
+            for waiter_task, wanted_res in self._task_waiting_for.items():
+                wait_graph.setdefault(waiter_task, set())
+                for r in wanted_res:
+                    owner_info = self._lock_owners.get(r)
+                    if owner_info and owner_info.get("task_id") and owner_info.get("task_id") != waiter_task:
+                        wait_graph[waiter_task].add(owner_info["task_id"])
+
+            # DFS cycle detection
+            visited = set()
+            rec_stack = set()
+            cycle_path = []
+
+            def dfs(node: str, path: List[str]) -> bool:
+                visited.add(node)
+                rec_stack.add(node)
+                path.append(node)
+                for neighbor in wait_graph.get(node, set()):
+                    if neighbor not in visited:
+                        if dfs(neighbor, path):
+                            return True
+                    elif neighbor in rec_stack:
+                        cycle_start = path.index(neighbor)
+                        cycle_path.extend(path[cycle_start:] + [neighbor])
+                        return True
+                rec_stack.remove(node)
+                path.pop()
+                return False
+
+            for t in list(wait_graph.keys()):
+                if t not in visited:
+                    if dfs(t, []):
+                        return {
+                            "deadlock_detected": True,
+                            "cycle": cycle_path,
+                            "reason": f"Circular resource wait detected: {' -> '.join(cycle_path)}",
+                        }
+        return None
+
+    def acquire_locks(
+        self,
+        task_or_locks,
+        lock_names: Optional[List[str]] = None,
+        blocking: bool = False,
+        agent_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ):
         """
         Acquires multiple locks in consistent alphabetical order to prevent deadlock.
         Supports:
@@ -349,11 +437,25 @@ class ResourceLockManager:
             is_task_scoped = True
 
         sorted_names = sorted(list(set(names)))
+        if not sorted_names:
+            return True if is_task_scoped else []
+
+        # Record wait state for deadlock detection
+        if task_id:
+            with self._file_lock_mutex:
+                self._task_waiting_for[task_id] = set(sorted_names)
+
         acquired = []
         try:
+            start_wait = time.time()
             for name in sorted_names:
                 lock = self.get_lock(name)
-                ok = lock.acquire(blocking=blocking)
+                if timeout is not None:
+                    rem_timeout = max(0.0, timeout - (time.time() - start_wait))
+                    ok = lock.acquire(timeout=rem_timeout)
+                else:
+                    ok = lock.acquire(blocking=blocking)
+
                 if not ok:
                     # Rollback partially acquired locks
                     for l_name, lk in reversed(acquired):
@@ -361,9 +463,11 @@ class ResourceLockManager:
                             lk.release()
                             with self._file_lock_mutex:
                                 self._lock_owners.pop(l_name, None)
+                                self._lock_states.pop(l_name, None)
                         except RuntimeError:
                             pass
                     return False if is_task_scoped else []
+
                 acquired.append((name, lock))
                 with self._file_lock_mutex:
                     self._lock_owners[name] = {
@@ -373,20 +477,16 @@ class ResourceLockManager:
                         "agent_id": agent_id or "orchestrator",
                         "acquired_at": time.time(),
                     }
+                    self._lock_states[name] = ResourceState.LOCKED
 
             if is_task_scoped and task_id:
                 self._task_held_locks[task_id] = acquired
                 return True
             return acquired
-        except Exception:
-            for l_name, lock in reversed(acquired):
-                try:
-                    lock.release()
-                    with self._file_lock_mutex:
-                        self._lock_owners.pop(l_name, None)
-                except RuntimeError:
-                    pass
-            raise
+        finally:
+            if task_id:
+                with self._file_lock_mutex:
+                    self._task_waiting_for.pop(task_id, None)
 
     def release_locks(self, task_or_acquired):
         if isinstance(task_or_acquired, str):
@@ -401,6 +501,7 @@ class ResourceLockManager:
                 lock.release()
                 with self._file_lock_mutex:
                     self._lock_owners.pop(name, None)
+                    self._lock_states[name] = ResourceState.RELEASED
             except RuntimeError:
                 pass
 
@@ -420,6 +521,7 @@ class ResourceLockManager:
                 pass
             with self._file_lock_mutex:
                 self._lock_owners.pop(name, None)
+                self._lock_states[name] = ResourceState.RELEASED
 
     def release_all(self) -> None:
         """Releases every active lock (used during master shutdown)."""
@@ -434,10 +536,11 @@ class ResourceLockManager:
                 except RuntimeError:
                     pass
             self._lock_owners.clear()
+            self._lock_states.clear()
+            self._task_waiting_for.clear()
 
     acquire = acquire_locks
     release = release_locks
-
 
 
 _RESOURCE_LOCKS = ResourceLockManager()
@@ -2884,6 +2987,11 @@ class NovaOrchestrator:
         self._lock_manager = _RESOURCE_LOCKS
         logger.info("[ORCHESTRATOR] NovaOrchestrator v2.0 initialized (Autonomous Brain)")
 
+    @property
+    def lock_mgr(self) -> ResourceLockManager:
+        """Returns the centralized system ResourceLockManager."""
+        return self._lock_manager
+
     def get_stats(self) -> Dict[str, Any]:
         """Returns orchestrator capacity and queue telemetry."""
         return {
@@ -3078,25 +3186,61 @@ class NovaOrchestrator:
                     break
                 break
 
-            # ── Safe Parallelism Check (Bounded by MAX_CONCURRENT_TASKS) ──
-            ui_lock_set = {"KEYBOARD_FOCUS", "MOUSE_CONTROL", "CURRENT_BROWSER_SESSION", "VS_CODE_SESSION"}
-            parallel_candidates = [
-                t for t in ready_tasks
-                if not any(l in ui_lock_set for l in t.required_locks)
-                and t.tool in ("verify_path", "list_files", "verify_process", "verify_output")
-            ]
+            # ── Safe Parallelism Check (Spec Section 6, 7, 8) ──
+            ui_exclusive_locks = {"KEYBOARD_FOCUS", "MOUSE_CONTROL"}
+            parallel_candidates: List[TaskNode] = []
+            claimed_locks: Set[str] = set()
 
-            # Execute parallel candidates if 2 or more independent read/verify tasks exist
-            if len(parallel_candidates) >= 2 and len(parallel_candidates) == len(ready_tasks):
+            for t in ready_tasks:
+                t_locks = set(getattr(t, "required_locks", []) or []) | set(getattr(t, "resource_requirements", []) or [])
+                if t.tool in ("write_file", "append_file", "edit_file", "create_file") and t.params.get("path"):
+                    t_locks.add(f"FILE_WRITE:{str(t.params['path']).lower()}")
+                if getattr(t, "target", None) and t.tool in ("project_builder", "developer_task"):
+                    t_locks.add(f"PROJECT:{str(t.target).lower()}")
+                if t.tool in ("browser_navigate", "browser_click", "browser_type", "web_search_task") and t.params.get("tab_id"):
+                    t_locks.add(f"BROWSER_TAB:{str(t.params['tab_id']).lower()}")
+                if getattr(t, "agent_id", None):
+                    t_locks.add(f"AGENT_CAPACITY:{str(t.agent_id).lower()}")
+
+                # 1. No two tasks can claim interactive UI focus simultaneously
+                if t_locks.intersection(ui_exclusive_locks) and claimed_locks.intersection(ui_exclusive_locks):
+                    continue
+
+                # 2. Locks must be mutually disjoint
+                if claimed_locks.intersection(t_locks):
+                    continue
+
+                # 3. No conflict with currently held external locks
+                has_conflict, _ = self._lock_manager.check_conflict(list(t_locks), task_id=t.task_id)
+                if has_conflict:
+                    continue
+
+                parallel_candidates.append(t)
+                claimed_locks.update(t_locks)
+
+            # Execute parallel batch if 2 or more independent tasks exist
+            if len(parallel_candidates) >= 2:
                 workers = min(self.MAX_CONCURRENT_TASKS, len(parallel_candidates))
-                logger.info(f"[ORCHESTRATOR] Executing {len(parallel_candidates)} independent tasks concurrently (workers={workers})")
+                logger.info(f"[ORCHESTRATOR] Safe Parallelism: Executing {len(parallel_candidates)} independent tasks concurrently (workers={workers})")
+
+                def _execute_parallel_worker(n_node: TaskNode) -> Tuple[TaskNode, Dict[str, Any]]:
+                    n_locks = list(set(getattr(n_node, "required_locks", []) or []) | set(getattr(n_node, "resource_requirements", []) or []))
+                    if n_locks:
+                        self._lock_manager.acquire_locks(n_node.task_id, n_locks, blocking=True)
+                    try:
+                        res = self._dispatcher.dispatch(n_node, graph.context)
+                        return n_node, (res if isinstance(res, dict) else {"success": False, "error": str(res)})
+                    finally:
+                        if n_locks:
+                            self._lock_manager.release_all_for_task(n_node.task_id)
+
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    future_map = {
-                        pool.submit(self._dispatcher.dispatch, n, graph.context): n
+                    future_to_node = {
+                        pool.submit(_execute_parallel_worker, n): n
                         for n in parallel_candidates
                     }
-                    for fut in as_completed(future_map):
-                        n = future_map[fut]
+                    for fut in as_completed(future_to_node):
+                        n = future_to_node[fut]
                         step_index += 1
                         n.mark_running()
                         yield {
@@ -3104,7 +3248,7 @@ class NovaOrchestrator:
                             "task_id": n.task_id, "description": n.description, "tool": n.tool
                         }
                         try:
-                            result = fut.result()
+                            _, result = fut.result()
                         except Exception as p_err:
                             result = {"success": False, "tool": n.tool, "error": str(p_err)}
 
@@ -3125,7 +3269,7 @@ class NovaOrchestrator:
                             if isinstance(result.get("artifacts"), dict):
                                 graph.context["artifacts"].update(result["artifacts"])
                         else:
-                            n.mark_failed(result.get("error") or "Failed in parallel execution")
+                            n.mark_failed(str(result.get("error") or "Failed in parallel execution"))
                 continue
 
             for node in ready_tasks:

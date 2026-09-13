@@ -4175,6 +4175,136 @@ def master_shutdown():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ═════════════════════════════════════════════════════════════════════
+# AUTONOMOUS TASK INTELLIGENCE 3.0 — SCHEDULER & MULTITASKING ENDPOINTS
+# ═════════════════════════════════════════════════════════════════════
+
+@app.get("/api/tasks/active", tags=["task-intelligence-3.0"])
+def get_all_active_tasks():
+    """Returns all active, running, paused, waiting, and completed tasks from NovaTaskScheduler."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        scheduler = get_task_scheduler()
+        return {
+            "success": True,
+            "tasks": scheduler.get_active_tasks(),
+            "stats": scheduler.get_scheduler_stats(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/tasks/status", tags=["task-intelligence-3.0"])
+def get_multitask_status(detailed: bool = False):
+    """Answers multitask status overview ('Sab tasks ka kya status hai?')."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        scheduler = get_task_scheduler()
+        return {
+            "success": True,
+            "current_status": scheduler.format_current_status(),
+            "multitask_overview": scheduler.format_multitask_overview(),
+            "stats": scheduler.get_scheduler_stats(),
+            "tasks": scheduler.get_active_tasks() if detailed else None,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/tasks/{task_id}/detail", tags=["task-intelligence-3.0"])
+def get_task_detail(task_id: str):
+    """Returns detailed context, checkpoints, and evidence for a specific task."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        scheduler = get_task_scheduler()
+        task = scheduler.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found")
+        return {"success": True, "task": task.to_dict()}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/tasks/{task_id}/pause", tags=["task-intelligence-3.0"])
+def pause_managed_task(task_id: str):
+    """Pauses a managed task in NovaTaskScheduler."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        scheduler = get_task_scheduler()
+        ok = scheduler.pause_task(task_id)
+        return {"success": ok, "task_id": task_id, "paused": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/tasks/{task_id}/resume", tags=["task-intelligence-3.0"])
+def resume_managed_task(task_id: str):
+    """Resumes a paused managed task in NovaTaskScheduler."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        scheduler = get_task_scheduler()
+        ok = scheduler.resume_task(task_id)
+        return {"success": ok, "task_id": task_id, "resumed": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/tasks/{task_id}/cancel", tags=["task-intelligence-3.0"])
+def cancel_managed_task(task_id: str):
+    """Cancels a managed task and releases all resource locks in NovaTaskScheduler."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        scheduler = get_task_scheduler()
+        ok = scheduler.cancel_task(task_id)
+        return {"success": ok, "task_id": task_id, "cancelled": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/tasks/checkpoint", tags=["task-intelligence-3.0"])
+async def create_task_checkpoint(request: Request):
+    """Saves an execution checkpoint for a task to support crash recovery and task switching."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        body = await request.json()
+        task_id = body.get("task_id")
+        step = body.get("step", 0)
+        metadata = body.get("metadata", {})
+        if not task_id:
+            raise HTTPException(status_code=400, detail="Missing required 'task_id'")
+        scheduler = get_task_scheduler()
+        cp = scheduler.create_checkpoint(task_id, step=step, metadata=metadata)
+        return {"success": bool(cp), "task_id": task_id, "checkpoint": cp}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/tasks/diagnostics", tags=["task-intelligence-3.0"])
+def get_task_diagnostics():
+    """Returns deadlock checks, resource allocation, and scheduler diagnostics."""
+    try:
+        from modules.nova_task_scheduler import get_task_scheduler
+        from modules.nova_orchestrator import get_orchestrator
+        scheduler = get_task_scheduler()
+        orch = get_orchestrator()
+        lock_mgr = orch.lock_mgr
+        deadlocks = lock_mgr.detect_deadlock() if hasattr(lock_mgr, "detect_deadlock") else []
+        return {
+            "success": True,
+            "scheduler_stats": scheduler.get_scheduler_stats(),
+            "active_tasks_count": len(scheduler.get_active_tasks()),
+            "deadlocks_detected": deadlocks,
+            "resources": orch.get_resource_state(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
 # ═══════════════════════════════════════════════════════════════════
 # TASK VERIFICATION AGENT ENDPOINTS (Phase 4 Specialist #16)
 # ═══════════════════════════════════════════════════════════════════
