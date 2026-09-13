@@ -660,8 +660,8 @@ export default function WakeOverlay() {
 
   const handleTranscriptUpdate = useCallback(({ text, interim }) => {
     const val = interim || text || '';
-    if (!isPureWakePhrase(val)) {
-      setTranscript(stripWakePhrase(val) || val);
+    if (val && val.trim()) {
+      setTranscript(val.trim());
     }
   }, []);
 

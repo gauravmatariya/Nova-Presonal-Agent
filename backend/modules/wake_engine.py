@@ -56,6 +56,39 @@ WAKE_GRAMMAR = [
     "[unk]"
 ]
 
+CASING_MAP = {
+    r'\bnova\b': 'Nova',
+    r'\byoutube\b': 'YouTube',
+    r'\bchrome\b': 'Chrome',
+    r'\bvs\s*code\b': 'VS Code',
+    r'\bvscode\b': 'VS Code',
+    r'\bgoogle\b': 'Google',
+    r'\binstagram\b': 'Instagram',
+    r'\bcmd\b': 'CMD',
+    r'\bcd\b': 'CD',
+    r'\bapi\b': 'API',
+    r'\bpowershell\b': 'PowerShell',
+    r'\bspotify\b': 'Spotify',
+    r'\bdesktop\b': 'Desktop',
+    r'\bpython\b': 'Python',
+    r'\bjethalal\b': 'Jethalal',
+    r'\bjavascript\b': 'JavaScript',
+    r'\breact\b': 'React',
+    r'\bmongodb\b': 'MongoDB',
+}
+
+def format_live_transcript(text: str) -> str:
+    """Format live transcript cleanly with proper technical and name casing without transliteration."""
+    if not text:
+        return ""
+    t = text.strip()
+    for pat, rep in CASING_MAP.items():
+        t = re.sub(pat, rep, t, flags=re.I)
+    if t:
+        t = t[0].upper() + t[1:]
+    return t
+
+
 class NovaLocalWakeEngine:
     """
     Thread-safe local wake word detector powered by Kaldi / Vosk.
@@ -125,93 +158,122 @@ class NovaLocalWakeEngine:
                 logger.warning(f"[WAKE] Error resetting recognizer: {e}")
 
     def feed_audio(self, pcm_bytes: bytes, recognizer=None) -> Optional[Dict[str, Any]]:
+        """Legacy helper returning single wake event if matched."""
+        dummy_state = {"mode": "STANDBY", "accumulated_text": "", "last_emitted_text": ""}
+        events = self.feed_audio_stream(pcm_bytes, recognizer=recognizer, session_state=dummy_state)
+        return events[0] if events else None
+
+    def feed_audio_stream(self, pcm_bytes: bytes, recognizer=None, session_state: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """
         Processes a raw 16kHz mono 16-bit PCM audio chunk.
-        Returns a wake payload dict if a wake word was detected, else None.
+        Supports continuous multi-turn recognition with STANDBY and COMMAND modes:
+          - STANDBY: emits WAKE_DETECTED when wake phrase detected and switches to COMMAND mode.
+          - COMMAND: emits PARTIAL_TRANSCRIPT progressively as words arrive (accumulated across pauses).
         """
         rec = recognizer or self.recognizer
         if not rec or not self.is_ready or not self.is_armed or not pcm_bytes:
-            return None
+            return []
+
+        if session_state is None:
+            session_state = {"mode": "STANDBY", "accumulated_text": "", "last_emitted_text": ""}
 
         self.audio_frames_received += 1
         self.last_audio_frame_time = time.time()
         now_ms = int(time.time() * 1000)
+        events = []
 
         try:
             is_final = rec.AcceptWaveform(pcm_bytes)
             res_raw = rec.Result() if is_final else rec.PartialResult()
             res_data = json.loads(res_raw)
 
-            # Check both full text and partial hypothesis
-            text = (res_data.get("text") or res_data.get("partial") or "").lower().strip()
+            final_seg = res_data.get("text", "").strip() if is_final else ""
+            partial_seg = res_data.get("partial", "").strip() if not is_final else ""
 
-            if not text:
-                return None
+            if is_final and final_seg:
+                accum = session_state.get("accumulated_text", "")
+                session_state["accumulated_text"] = (accum + " " + final_seg).strip()
+                current_raw = session_state["accumulated_text"]
+            else:
+                accum = session_state.get("accumulated_text", "")
+                current_raw = (accum + " " + partial_seg).strip()
 
-            logger.info(f"[WAKE ENGINE HEARD] '{text}'")
+            mode = session_state.get("mode", "STANDBY")
 
-            # Detect wake keywords with word-boundary regex (strictly canonical phrases)
-            matched_phrase = None
-            if re.search(r'\b(?:wake\s+up|wakeup)\s+nova\b', text, re.I):
-                matched_phrase = "Wake up Nova"
-            elif re.search(r'\b(?:okay|ok|okie)\s+nova\b', text, re.I):
-                matched_phrase = "Okay Nova"
-            elif re.search(r'\b(?:hey|hay|hi|hello|yo)\s+nova\b', text, re.I) or "हे नोवा" in text:
-                matched_phrase = "Hey Nova"
-            elif re.search(r'\bnova\b', text, re.I) or "नोवा" in text:
-                matched_phrase = "Nova"
+            if mode == "STANDBY":
+                if current_raw:
+                    raw_lower = current_raw.lower()
+                    matched_phrase = None
+                    if re.search(r'\b(?:wake\s+up|wakeup)\s+nova\b', raw_lower, re.I):
+                        matched_phrase = "Wake up Nova"
+                    elif re.search(r'\b(?:okay|ok|okie)\s+nova\b', raw_lower, re.I):
+                        matched_phrase = "Okay Nova"
+                    elif re.search(r'\b(?:hey|hay|hi|hello|yo)\s+nova\b', raw_lower, re.I) or "हे नोवा" in raw_lower:
+                        matched_phrase = "Hey Nova"
+                    elif re.search(r'\bnova\b', raw_lower, re.I) or "नोवा" in raw_lower:
+                        matched_phrase = "Nova"
 
-            if matched_phrase:
-                if (now_ms - self.last_wake_time_ms) < self.debounce_ms:
-                    logger.debug(f"[WAKE] Debounced duplicate: '{matched_phrase}'")
-                    return None
+                    if matched_phrase:
+                        if (now_ms - self.last_wake_time_ms) < self.debounce_ms:
+                            logger.debug(f"[WAKE] Debounced duplicate: '{matched_phrase}'")
+                            return []
 
-                self.last_wake_time_ms = now_ms
-                self.session_counter += 1
-                session_id = f"NOVA-WAKE-{datetime.now().strftime('%Y%m%d')}-{self.session_counter:04d}"
+                        self.last_wake_time_ms = now_ms
+                        self.session_counter += 1
+                        session_id = f"NOVA-WAKE-{datetime.now().strftime('%Y%m%d')}-{self.session_counter:04d}"
 
-                self.last_wake_phrase = matched_phrase
-                self.last_wake_confidence = 0.98
-                self.last_wake_timestamp = datetime.now().isoformat()
-                self.last_session_id = session_id
+                        self.last_wake_phrase = matched_phrase
+                        self.last_wake_confidence = 0.98
+                        self.last_wake_timestamp = datetime.now().isoformat()
+                        self.last_session_id = session_id
 
-                logger.info(f"[WAKE] ★★★ LOCAL WAKE DETECTED ★★★ phrase='{matched_phrase}' session={session_id}")
+                        logger.info(f"[WAKE] ★★★ LOCAL WAKE DETECTED ★★★ phrase='{matched_phrase}' session={session_id}")
 
-                # Extract command if spoken in the same breath (e.g. "Hey Nova YouTube kholo")
-                cmd = re.sub(
-                    r'^(?:.*?\b)?(?:hey|hay|hi|hello|wake\s+up|yo|okay|ok|okie|हे)?\s*(?:nova|नोवा)[,.\s]*',
-                    '',
-                    text,
-                    flags=re.I
-                ).strip()
-                cmd = re.sub(r'^[.,;:!?\-_]+', '', cmd).strip()
-                if cmd.lower() in ["nova", "hey nova", "okay nova", "hi nova", "hello nova", "wake up nova", "हे नोवा", "नोवा", ""]:
-                    cmd = ""
+                        # Extract command if spoken in the same breath
+                        cmd = re.sub(
+                            r'^(?:.*?\b)?(?:hey|hay|hi|hello|wake\s+up|yo|okay|ok|okie|हे)?\s*(?:nova|नोवा)[,.\s]*',
+                            '',
+                            current_raw,
+                            flags=re.I
+                        ).strip()
+                        cmd = re.sub(r'^[.,;:!?\-_]+', '', cmd).strip()
+                        if cmd.lower() in ["nova", "hey nova", "okay nova", "hi nova", "hello nova", "wake up nova", "हे नोवा", "नोवा", ""]:
+                            cmd = ""
 
-                return {
-                    "event": "WAKE_DETECTED",
-                    "wakePhrase": matched_phrase,
-                    "confidence": 0.98,
-                    "sessionId": session_id,
-                    "rawText": text,
-                    "command": cmd,
-                    "timestamp": now_ms,
-                    "engine": "VOSK_LOCAL_OFFLINE"
-                }
+                        # Switch session to COMMAND mode for live progressive speech streaming
+                        session_state["mode"] = "COMMAND"
+                        session_state["accumulated_text"] = current_raw
+                        session_state["last_emitted_text"] = current_raw
 
-            # If no wake phrase was matched, emit partial transcript hypothesis for live UI streaming
-            if text and len(text) >= 2:
-                return {
-                    "event": "PARTIAL_TRANSCRIPT",
-                    "text": text,
-                    "timestamp": now_ms,
-                    "engine": "VOSK_LOCAL_OFFLINE"
-                }
+                        events.append({
+                            "event": "WAKE_DETECTED",
+                            "wakePhrase": matched_phrase,
+                            "confidence": 0.98,
+                            "sessionId": session_id,
+                            "rawText": current_raw,
+                            "command": cmd,
+                            "timestamp": now_ms,
+                            "engine": "VOSK_LOCAL_OFFLINE"
+                        })
+                        return events
+
+            elif mode == "COMMAND":
+                # Real-time progressive partial speech transcript for visual feedback
+                if current_raw and current_raw != session_state.get("last_emitted_text"):
+                    session_state["last_emitted_text"] = current_raw
+                    formatted = format_live_transcript(current_raw)
+                    events.append({
+                        "event": "PARTIAL_TRANSCRIPT",
+                        "text": formatted,
+                        "rawText": current_raw,
+                        "timestamp": now_ms,
+                        "engine": "VOSK_LOCAL_OFFLINE"
+                    })
 
         except Exception as err:
             logger.error(f"[WAKE] Error processing audio chunk: {err}")
 
-        return None
+        return events
 
     def get_diagnostics(self) -> Dict[str, Any]:
         """Returns hard diagnostic state according to Master Spec Section 6 & 7."""
@@ -323,6 +385,7 @@ async def handle_wake_websocket(websocket: WebSocket):
     logger.info(f"[WAKE WS] Client connected: {websocket.client} (total: {len(_active_ws_clients)})")
 
     session_rec = _wake_engine.create_session_recognizer()
+    session_state = {"mode": "STANDBY", "accumulated_text": "", "last_emitted_text": ""}
 
     # Send initial status
     await websocket.send_text(json.dumps({
@@ -339,12 +402,17 @@ async def handle_wake_websocket(websocket: WebSocket):
 
             if "bytes" in message and message["bytes"]:
                 pcm_data = message["bytes"]
-                wake_event = _wake_engine.feed_audio(pcm_data, recognizer=session_rec)
+                events = _wake_engine.feed_audio_stream(
+                    pcm_data,
+                    recognizer=session_rec,
+                    session_state=session_state
+                )
 
-                if wake_event:
-                    # Instant wake detection push (<10ms)
-                    await websocket.send_text(json.dumps(wake_event))
-                    session_rec = _wake_engine.create_session_recognizer()
+                if events:
+                    for ev in events:
+                        await websocket.send_text(json.dumps(ev))
+                        if ev.get("event") == "WAKE_DETECTED":
+                            session_rec = _wake_engine.create_session_recognizer()
 
                 # Periodic heartbeat with diagnostics
                 if _wake_engine.audio_frames_received % 150 == 0:
@@ -356,10 +424,31 @@ async def handle_wake_websocket(websocket: WebSocket):
 
             elif "text" in message and message["text"]:
                 txt = message["text"]
-                if txt == "ping":
+                try:
+                    payload = json.loads(txt) if txt.startswith("{") else {"type": txt}
+                except Exception:
+                    payload = {"type": txt}
+
+                cmd_type = payload.get("type") or payload.get("cmd") or txt
+
+                if cmd_type == "ping":
                     await websocket.send_text(json.dumps({"event": "PONG", "timestamp": time.time()}))
-                elif txt == "reset":
+                elif cmd_type == "SET_MODE":
+                    new_mode = payload.get("mode", "STANDBY")
+                    session_state["mode"] = new_mode
+                    if new_mode == "COMMAND":
+                        session_state["accumulated_text"] = ""
+                        session_state["last_emitted_text"] = ""
+                        session_rec = _wake_engine.create_session_recognizer()
+                    elif new_mode == "STANDBY":
+                        session_state["accumulated_text"] = ""
+                        session_state["last_emitted_text"] = ""
+                        session_rec = _wake_engine.create_session_recognizer()
+                    logger.info(f"[WAKE WS] Mode switched to: {new_mode}")
+                elif cmd_type in ["reset", "RESET"]:
                     session_rec = _wake_engine.create_session_recognizer()
+                    session_state["accumulated_text"] = ""
+                    session_state["last_emitted_text"] = ""
                     _wake_engine.reset_recognizer()
                     await websocket.send_text(json.dumps({"event": "RESET_OK"}))
 

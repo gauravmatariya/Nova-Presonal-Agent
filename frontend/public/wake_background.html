@@ -140,11 +140,10 @@
             log('★★★ LOCAL VOSK WAKE DETECTED ★★★ phrase="' + msg.wakePhrase + '" session=' + msg.sessionId);
             handleWakeDetected(msg);
           } else if (msg.event === 'PARTIAL_TRANSCRIPT') {
-            if (isCommandCaptureActive && msg.text) {
-              var cleanP = msg.text.replace(WAKE_PREFIX_RE, '').trim();
-              cleanP = cleanP.replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
-              if (cleanP && cleanP.length >= 2 && !isWakeOnlyString(cleanP)) {
-                sendToMain('wake:partial-transcript', { text: cleanP });
+            if ((isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive) && msg.text) {
+              const liveText = msg.text.trim();
+              if (liveText && liveText.length >= 1) {
+                sendToMain('wake:partial-transcript', { text: liveText });
               }
             }
           } else if (msg.event === 'SHOW_MANUAL_OVERLAY') {
@@ -230,6 +229,10 @@
     activePcm = [];
     preRoll.length = 0;
 
+    if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+      try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'COMMAND' })); } catch (_) {}
+    }
+
     if (!finalCmd) {
       // Pure wake phrase ("Hey Nova", "Nova", "Okay Nova", "Wake up Nova") — remain armed to capture next utterance
       log('Pure wake detected ("' + normPhrase + '") — microphone armed immediately for complete user command');
@@ -243,6 +246,9 @@
           activePcm = [];
           log('Post-wake command listening timed out (10s elapsed)');
           sendToMain('wake:timeout', {});
+          if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+            try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' })); } catch (_) {}
+          }
         }
       }, 10000);
     } else {
@@ -583,6 +589,9 @@
 
         if (!isLiveModeActive) {
           isCommandCaptureActive = false;
+          if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+            try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' })); } catch (_) {}
+          }
         }
 
         log('★★★ CAPTURED COMPLETE USER COMMAND (4s silence endpoint confirmed) ★★★: "' + cleanCmd + '"');
@@ -868,6 +877,11 @@
       runningNoiseFloor = 0.012; // Authoritative reset of ambient noise floor
       if (!wakeWs || wakeWs.readyState !== WebSocket.OPEN) {
         connectWakeWs();
+      } else {
+        try {
+          wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' }));
+          wakeWs.send(JSON.stringify({ type: 'RESET' }));
+        } catch (_) {}
       }
       setTimeout(function() {
         if (!audioStream) {

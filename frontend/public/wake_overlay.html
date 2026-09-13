@@ -318,7 +318,7 @@
       <div id="voice-capsule">
         <!-- Prominent Live Progressive Transcript -->
         <div id="transcript-container">
-          <p id="transcript-text" class="placeholder">Listening...</p>
+          <p id="transcript-text" class="placeholder">Listening for command...</p>
         </div>
 
         <!-- Status & Controls Row -->
@@ -461,7 +461,12 @@
       });
 
       if (text !== undefined && text !== null) {
-        setTranscript(text);
+        const isProcessingState = currentState === 'THINKING' || currentState === 'PROCESSING' || currentState === 'EXECUTING' || currentState === 'VERIFYING';
+        if (isProcessingState && !text.trim() && currentRawText) {
+          // Keep existing user speech transcript visible during thinking
+        } else {
+          setTranscript(text);
+        }
       }
 
       if (currentState !== 'WAITING_FOR_ENDPOINT') {
