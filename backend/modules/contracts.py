@@ -738,7 +738,21 @@ class PreconditionEngine:
 
         # ── 1. GUI / Keyboard / Mouse Input Preconditions ──
         if act in ("type_text", "key_press", "key_combo", "hotkey", "mouse_click", "mouse_double_click", "mouse_right_click", "app_input"):
-            target_win = params.get("target_window") or params.get("window") or target
+            if act in ("type_text", "key_press", "key_combo", "hotkey"):
+                target_win = params.get("target_window") or params.get("window")
+                if not target_win:
+                    try:
+                        from modules.nova_context_engine import get_application_context_manager, get_active_context
+                        actx = get_active_context()
+                        app_mgr = get_application_context_manager()
+                        target_win = getattr(actx, "current_window", "") or getattr(actx, "current_application", "")
+                        act_app_cur = app_mgr.get_active_application() if app_mgr else None
+                        if not target_win and act_app_cur:
+                            target_win = act_app_cur.title or act_app_cur.application
+                    except Exception:
+                        target_win = ""
+            else:
+                target_win = params.get("target_window") or params.get("window") or target
             if target_win:
                 try:
                     from modules.automation import get_automation_engine
@@ -754,9 +768,32 @@ class PreconditionEngine:
                             evidence=["target_window_foreground_match"],
                         )
 
+                    # Check if registered as active in ApplicationContextManager (Spec Section 8)
+                    try:
+                        from modules.nova_context_engine import get_application_context_manager
+                        acm = get_application_context_manager()
+                        act_app = acm.get_active_application()
+                        if act_app and (target_clean in act_app.application.lower() or target_clean in act_app.title.lower()):
+                            return PreconditionResult(
+                                allowed=True,
+                                details=f"Target application '{target_win}' is registered and active in ApplicationContextManager.",
+                                evidence=["app_manager_active_context"],
+                            )
+                    except Exception:
+                        pass
+
                     # Check if target window exists on desktop at all
                     all_windows = auto.windows.list_windows()
                     win_exists = any(target_clean in str(w.get("title", "")).lower() for w in all_windows)
+                    if not win_exists:
+                        try:
+                            from modules.nova_context_engine import get_application_context_manager
+                            acm = get_application_context_manager()
+                            if acm.get_application(target_clean):
+                                win_exists = True
+                        except Exception:
+                            pass
+
                     if not win_exists:
                         return PreconditionResult(
                             allowed=False,

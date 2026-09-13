@@ -1344,6 +1344,10 @@ class AgentRegistry:
         with self._lock:
             return list(self._agents.values())
 
+    def list_all_agents(self) -> List[AgentDescriptor]:
+        """Spec Section 29, 70: Returns all registered specialist agents."""
+        return self.list_agents()
+
     def list_available_agents(self) -> List[AgentDescriptor]:
         with self._lock:
             return [a for a in self._agents.values() if a.availability and a.status == AgentStatus.ONLINE]

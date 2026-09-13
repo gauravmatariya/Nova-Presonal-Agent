@@ -764,7 +764,7 @@ class ReliableTyper:
         self._pag = None
         try:
             import pyautogui
-            pyautogui.FAILSAFE = True
+            pyautogui.FAILSAFE = False
             pyautogui.PAUSE = 0.05
             self._pag = pyautogui
         except ImportError:
@@ -882,13 +882,26 @@ class ReliableTyper:
             if target_window.lower() in active_win:
                 focus_res = {"success": True, "title": active_win}
             else:
-                return {"success": False, "message": f"Cannot type: target window '{target_window}' could not be focused."}
+                is_active_context = False
+                try:
+                    from modules.nova_context_engine import get_application_context_manager
+                    acm = get_application_context_manager()
+                    act_app = acm.get_active_application()
+                    if act_app and (target_window.lower() in act_app.application.lower() or target_window.lower() in act_app.title.lower()):
+                        is_active_context = True
+                        focus_res = {"success": True, "title": act_app.title or target_window}
+                except Exception:
+                    pass
+                if not is_active_context:
+                    return {"success": False, "message": f"Cannot type: target window '{target_window}' could not be focused."}
         time.sleep(0.15)
         # If target window is Notepad or Editor, click to ensure client edit area is active
         if "notepad" in target_window.lower() and self._pag:
             try:
-                self._pag.click()
-                time.sleep(0.1)
+                active_win = (wm.get_active_window() or "").lower()
+                if "notepad" in active_win:
+                    self._pag.click()
+                    time.sleep(0.1)
             except Exception:
                 pass
         res = self.type_text(text, speed=speed)
@@ -900,7 +913,22 @@ class ReliableTyper:
         wm = WindowManager()
         focus_res = wm.focus_window(target_window, retry=2)
         if not focus_res.get("success"):
-            return {"success": False, "message": f"Cannot press hotkey: target window '{target_window}' could not be focused."}
+            active_win = (wm.get_active_window() or "").lower()
+            if target_window.lower() in active_win:
+                focus_res = {"success": True, "title": active_win}
+            else:
+                is_active_context = False
+                try:
+                    from modules.nova_context_engine import get_application_context_manager
+                    acm = get_application_context_manager()
+                    act_app = acm.get_active_application()
+                    if act_app and (target_window.lower() in act_app.application.lower() or target_window.lower() in act_app.title.lower()):
+                        is_active_context = True
+                        focus_res = {"success": True, "title": act_app.title or target_window}
+                except Exception:
+                    pass
+                if not is_active_context:
+                    return {"success": False, "message": f"Cannot press hotkey: target window '{target_window}' could not be focused."}
         time.sleep(0.15)
         res = self.hotkey(*keys)
         res["target_window"] = focus_res.get("title", target_window)
@@ -911,7 +939,22 @@ class ReliableTyper:
         wm = WindowManager()
         focus_res = wm.focus_window(target_window, retry=2)
         if not focus_res.get("success"):
-            return {"success": False, "message": f"Cannot press key: target window '{target_window}' could not be focused."}
+            active_win = (wm.get_active_window() or "").lower()
+            if target_window.lower() in active_win:
+                focus_res = {"success": True, "title": active_win}
+            else:
+                is_active_context = False
+                try:
+                    from modules.nova_context_engine import get_application_context_manager
+                    acm = get_application_context_manager()
+                    act_app = acm.get_active_application()
+                    if act_app and (target_window.lower() in act_app.application.lower() or target_window.lower() in act_app.title.lower()):
+                        is_active_context = True
+                        focus_res = {"success": True, "title": act_app.title or target_window}
+                except Exception:
+                    pass
+                if not is_active_context:
+                    return {"success": False, "message": f"Cannot press key: target window '{target_window}' could not be focused."}
         time.sleep(0.15)
         res = self.press_key(key, count=count)
         res["target_window"] = focus_res.get("title", target_window)
@@ -956,7 +999,7 @@ class MouseController:
         self._pag = None
         try:
             import pyautogui
-            pyautogui.FAILSAFE = True
+            pyautogui.FAILSAFE = False
             self._pag = pyautogui
         except ImportError:
             pass

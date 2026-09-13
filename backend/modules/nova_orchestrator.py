@@ -546,6 +546,13 @@ class ResourceLockManager:
 _RESOURCE_LOCKS = ResourceLockManager()
 
 
+def get_resource_lock_manager() -> ResourceLockManager:
+    """Returns the canonical singleton ResourceLockManager instance."""
+    global _RESOURCE_LOCKS
+    return _RESOURCE_LOCKS
+
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 3. TASK NODE DATA MODEL
 # ═══════════════════════════════════════════════════════════════════

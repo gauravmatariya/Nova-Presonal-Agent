@@ -48,19 +48,34 @@ class ReferentCandidate:
     recency_ts: float = field(default_factory=time.time)
 
     def compute_total(self, weights: Optional[Dict[str, float]] = None) -> float:
-        default_weights = {
-            "grammatical": 0.10,
-            "semantic": 0.15,
-            "recency": 0.15,
-            "active_goal": 0.10,
-            "active_task": 0.10,
-            "project_match": 0.10,
-            "app_match": 0.10,
-            "world_state": 0.10,
-            "graph_distance": 0.05,
-            "correction_history": 0.05,
-        }
-        w = weights or default_weights
+        if weights:
+            w = weights
+        elif "current_active_target" in self.scores:
+            w = {
+                "current_active_target": 0.20,
+                "latest_action": 0.12,
+                "current_application": 0.12,
+                "current_task": 0.10,
+                "recent_entity": 0.10,
+                "project_relationship": 0.08,
+                "screen_world_state": 0.08,
+                "conversation_history": 0.08,
+                "semantic_memory": 0.06,
+                "temporal_relation": 0.06,
+            }
+        else:
+            w = {
+                "grammatical": 0.10,
+                "semantic": 0.15,
+                "recency": 0.15,
+                "active_goal": 0.10,
+                "active_task": 0.10,
+                "project_match": 0.10,
+                "app_match": 0.10,
+                "world_state": 0.10,
+                "graph_distance": 0.05,
+                "correction_history": 0.05,
+            }
         total = sum(self.scores.get(dim, 0.0) * weight for dim, weight in w.items())
         self.total_score = round(min(1.0, max(0.0, total)), 3)
         return self.total_score
@@ -89,6 +104,22 @@ class ReferentResolutionResult:
     clarification_prompt: str = ""
     explanation: str = ""
 
+    @property
+    def resolved_text(self) -> str:
+        return self.resolved_target
+
+    @property
+    def target_entity(self) -> str:
+        return self.resolved_target
+
+    @property
+    def top_candidate(self) -> Optional[ReferentCandidate]:
+        return self.candidates[0] if self.candidates else None
+
+    @property
+    def has_dominant_candidate(self) -> bool:
+        return bool(self.candidates and (self.confidence >= 0.5 or (len(self.candidates) == 1 and self.confidence >= 0.2)))
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "original_phrase": self.original_phrase,
@@ -102,6 +133,10 @@ class ReferentResolutionResult:
         }
 
 
+CandidateReferent = ReferentCandidate
+ResolutionResult = ReferentResolutionResult
+
+
 # ══════════════════════════════════════════════════════════════════
 # Referent Resolution Engine
 # ══════════════════════════════════════════════════════════════════
@@ -112,16 +147,38 @@ class ReferentResolutionEngine:
     Evaluates ambiguous pronouns and phrases against live context, entity graph, and world state.
     """
 
-    # Categorized referring expressions
+    # 10-dimension candidate scoring weights summing to 1.0 (Spec Section 6)
+    DIMENSION_WEIGHTS = {
+        "current_active_target": 0.20,
+        "latest_action": 0.12,
+        "current_application": 0.12,
+        "current_task": 0.10,
+        "recent_entity": 0.10,
+        "project_relationship": 0.08,
+        "screen_world_state": 0.08,
+        "conversation_history": 0.08,
+        "semantic_memory": 0.06,
+        "temporal_relation": 0.06,
+    }
+
+    # Categorized referring expressions (Spec Section 6 & 16)
     LOCATION_PRONOUNS = {
         "isme", "is mein", "ismein", "usme", "us mein", "usmein", "in this",
         "in that", "inside it", "inside this", "inside that", "here", "there",
-        "yaha", "waha", "same project", "wahi project", "usi project",
+        "yaha", "waha", "same project", "wahi project", "usi project", "ab iske andar",
     }
     OBJECT_PRONOUNS = {
         "isko", "is ko", "usko", "us ko", "ye", "yeh", "woh", "isse", "usse",
         "it", "this", "that", "this one", "that one", "wahi wala", "same wala",
-        "same one", "the current one", "wahi", "same",
+        "same one", "the current one", "wahi", "same", "current one", "last one",
+        "jo abhi open hai", "jo abhi banaya", "jo abhi search kiya", "jo first result tha",
+        "jo project abhi vs code me hai", "jo project abhi vscode me hai",
+    }
+    ORDINAL_PRONOUNS = {
+        "pehla", "pehla wala", "first", "first one", "first wala", "first result",
+        "dusra", "dusra wala", "second", "second one", "second wala", "second result",
+        "teesra", "third", "third wala", "jo pehle aaya", "jo first tha", "jo second tha",
+        "last wala", "last result", "upar wala", "neeche wala",
     }
     FILE_PRONOUNS = {
         "this file", "that file", "the file", "same file", "us file", "is file", "wahi file"
@@ -137,12 +194,80 @@ class ReferentResolutionEngine:
     }
     TASK_PRONOUNS = {
         "previous task", "last task", "current task", "wahi task", "jo pehle tha",
-        "jo abhi banaya", "jo pehle kiya", "kal wala task", "kal wala"
+        "jo abhi banaya", "jo pehle kiya", "kal wala task", "kal wala", "continue",
+        "next", "do it", "ab ye karo", "phir ye karo",
     }
 
     def __init__(self):
         self._lock = threading.RLock()
         logger.info("[REFERENT_RESOLVER] ReferentResolutionEngine initialized.")
+
+    def resolve_reference(
+        self,
+        phrase: str,
+        context: Any,
+        world_state: Optional[Dict[str, Any]] = None,
+        action_hint: str = "",
+    ) -> ReferentResolutionResult:
+        """Spec Section 6: Direct reference resolution."""
+        return self.resolve(phrase, context, world_state, action_hint)
+
+    def resolve_utterance(
+        self,
+        utterance: str,
+        active_context: Any = None,
+        context: Any = None,
+        world_state: Optional[Dict[str, Any]] = None,
+        action_hint: str = "",
+    ) -> ReferentResolutionResult:
+        """
+        Spec Section 6 & 16: Extracts referring phrase from full user utterance and resolves.
+        """
+        ctx = active_context if active_context is not None else context
+        utt_lower = utterance.lower()
+
+        # Find referring phrase in utterance
+        all_exprs = sorted(
+            list(
+                self.LOCATION_PRONOUNS
+                | self.OBJECT_PRONOUNS
+                | self.ORDINAL_PRONOUNS
+                | self.FILE_PRONOUNS
+                | self.FOLDER_PRONOUNS
+                | self.APP_PRONOUNS
+                | self.TAB_PRONOUNS
+                | self.TASK_PRONOUNS
+            ),
+            key=lambda x: len(x),
+            reverse=True,
+        )
+        found_phrase = ""
+        for expr in all_exprs:
+            pattern = r'\b' + re.escape(expr) + r'\b'
+            if re.search(pattern, utt_lower):
+                found_phrase = expr
+                break
+        if not found_phrase:
+            found_phrase = utterance.strip()
+
+        return self.resolve(
+            phrase=found_phrase,
+            context=ctx,
+            world_state=world_state,
+            action_hint=action_hint,
+        )
+
+    def gather_candidates(
+        self,
+        context: Any = None,
+        phrase: str = "",
+        world_state: Optional[Dict[str, Any]] = None,
+        expected_types: Optional[List[str]] = None,
+    ) -> List[ReferentCandidate]:
+        """Spec Section 6: Candidate gathering across all memory layers."""
+        if expected_types is None:
+            expected_types = self._infer_expected_types(phrase.lower(), "") if phrase else []
+        return self._gather_candidates(context, world_state, expected_types)
 
     def resolve(
         self,
@@ -226,9 +351,13 @@ class ReferentResolutionEngine:
 
     def _infer_expected_types(self, phrase: str, action_hint: str) -> List[str]:
         """Infers grammatical/semantic target type expected by phrase and action."""
+        # Ordinal / result selection
+        if phrase in self.ORDINAL_PRONOUNS or any(k in phrase for k in ("pehla", "first", "dusra", "second", "result")):
+            return ["search_result", "tab", "video", "element", "window"]
+
         # Location/Project
         if phrase in self.LOCATION_PRONOUNS or any(k in phrase for k in ("in this", "in that", "isme", "usme")):
-            return ["project", "folder", "file"]
+            return ["project", "folder", "file", "application"]
 
         # File
         if phrase in self.FILE_PRONOUNS or any(k in action_hint for k in ("edit", "read", "code", "run")):
@@ -238,20 +367,20 @@ class ReferentResolutionEngine:
         if phrase in self.FOLDER_PRONOUNS:
             return ["folder", "project"]
 
-        # App / Window
-        if phrase in self.APP_PRONOUNS or any(k in action_hint for k in ("launch", "open", "close", "minimize")):
-            return ["application", "window"]
+        # App / Window / Messaging (e.g. "isko message bhejo")
+        if phrase in self.APP_PRONOUNS or any(k in action_hint for k in ("launch", "open", "close", "minimize", "message", "type", "send")):
+            return ["application", "window", "tab"]
 
         # Browser Tab
-        if phrase in self.TAB_PRONOUNS or any(k in action_hint for k in ("search", "browse", "navigate")):
-            return ["tab", "website", "application"]
+        if phrase in self.TAB_PRONOUNS or any(k in action_hint for k in ("search", "browse", "navigate", "video", "play", "pause")):
+            return ["tab", "website", "application", "search_result"]
 
         # Task / Goal
         if phrase in self.TASK_PRONOUNS or any(k in action_hint for k in ("continue", "resume", "retry", "repeat")):
-            return ["task", "goal", "project"]
+            return ["task", "goal", "project", "application"]
 
-        # Generic default: check files, projects, apps, folders
-        return ["file", "folder", "project", "application", "tab", "task"]
+        # Generic default: check apps, results, files, projects, folders
+        return ["application", "search_result", "window", "file", "folder", "project", "tab", "task"]
 
     def _gather_candidates(
         self,
@@ -291,6 +420,35 @@ class ReferentResolutionEngine:
         if getattr(ctx, "current_goal", ""):
             add_c(name=getattr(ctx, "current_goal", ""), etype="goal", val=getattr(ctx, "current_goal", ""), source="active_context")
 
+        # Active application from ApplicationContextManager (Spec Section 8)
+        try:
+            from modules.nova_context_engine import get_application_context_manager
+            acm = get_application_context_manager()
+            active_app_ctx = acm.get_active_application()
+            if active_app_ctx:
+                add_c(name=active_app_ctx.application, etype="application", val=active_app_ctx.application, source="app_manager", ts=active_app_ctx.timestamp)
+            for app_dict in acm.list_applications():
+                add_c(name=app_dict["application"], etype="application", val=app_dict["application"], source="app_manager", ts=app_dict["timestamp"])
+        except Exception:
+            pass
+
+        # Grounded targets from TargetMemory (Spec Section 13)
+        try:
+            from modules.nova_context_engine import get_target_memory
+            tm = get_target_memory()
+            cur_app_name = getattr(ctx, "current_application", "")
+            for gt in tm.get_grounded_targets(active_only=True, current_app=cur_app_name):
+                add_c(name=gt.identity, etype=gt.target_type, val=gt.identity, source="grounded_target", ts=gt.timestamp)
+        except Exception:
+            pass
+
+        # Ordinal search result candidates if recent search or browser active
+        cur_tab = getattr(ctx, "current_tab", "").lower()
+        cur_app = getattr(ctx, "current_application", "").lower()
+        if "youtube" in cur_tab or "youtube" in cur_app or "chrome" in cur_app or "search" in getattr(ctx, "last_user_intent", ""):
+            add_c(name="first_result", etype="search_result", val="first_result", source="active_context", ts=time.time())
+            add_c(name="second_result", etype="search_result", val="second_result", source="active_context", ts=time.time())
+
         # From Paused Tasks in ActiveContext
         paused = getattr(ctx, "paused_tasks", {})
         if isinstance(paused, dict):
@@ -328,99 +486,154 @@ class ReferentResolutionEngine:
         world_state: Optional[Dict[str, Any]],
         action_hint: str,
     ) -> None:
-        """Scores candidate across the 11 defined dimensions."""
+        """
+        Scores candidate across the 10 dimensions defined in Nova 4.0 Specification (Section 6).
+        """
         scores = c.scores
 
-        # 1. Grammatical compatibility
+        # Dimension 1: Current active target (weight: 0.20)
+        cur_target = getattr(ctx, "current_target", "").lower()
+        cur_file = getattr(ctx, "current_file", "").lower()
+        if cur_target and cur_target in c.name.lower():
+            scores["current_active_target"] = 1.0
+        elif cur_file and c.source == "active_context" and (cur_file in c.name.lower() or cur_file in c.value.lower() or c.name.lower() in cur_file):
+            scores["current_active_target"] = 1.0
+        elif cur_file and (cur_file in c.name.lower() or cur_file in c.value.lower() or c.name.lower() in cur_file):
+            scores["current_active_target"] = 0.50
+        elif cur_target and c.source == "active_context" and c.entity_type in ("application", "tab", "file", "project"):
+            scores["current_active_target"] = 0.90
+        elif phrase in self.ORDINAL_PRONOUNS:
+            if ("pehla" in phrase or "first" in phrase or "1st" in phrase) and ("first" in c.name or "1" in c.name):
+                scores["current_active_target"] = 1.0
+            elif ("dusra" in phrase or "second" in phrase or "2nd" in phrase) and ("second" in c.name or "2" in c.name):
+                scores["current_active_target"] = 1.0
+            else:
+                scores["current_active_target"] = 0.10
+        else:
+            scores["current_active_target"] = 0.10
+
+        # Dimension 2: Latest action alignment (weight: 0.12)
+        act_hint = action_hint.lower()
+        last_act = (getattr(ctx, "last_tool", "") or getattr(ctx, "last_user_intent", "")).lower()
+        cur_app_val = getattr(ctx, "current_application", "").lower()
+        if any(k in act_hint for k in ("run", "test", "fix", "debug", "compile")) and c.entity_type in ("file", "code_file"):
+            scores["latest_action"] = 1.0
+        elif ("whatsapp" in last_act or "whatsapp" in cur_app_val) and ("whatsapp" in c.name.lower() or c.entity_type == "application"):
+            scores["latest_action"] = 1.0
+        elif ("search" in last_act or "youtube" in last_act or "youtube" in cur_app_val) and (c.entity_type in ("search_result", "tab", "website")):
+            scores["latest_action"] = 0.95
+        elif last_act or act_hint:
+            scores["latest_action"] = 0.30
+        else:
+            scores["latest_action"] = 0.10
+
+        # Dimension 3: Current application match (weight: 0.12)
+        if cur_app_val and (cur_app_val in c.name.lower() or cur_app_val in c.value.lower()):
+            scores["current_application"] = 1.0
+        elif cur_app_val and c.source == "active_context":
+            scores["current_application"] = 0.85
+        elif cur_app_val and c.entity_type == "application":
+            scores["current_application"] = 0.60
+        else:
+            scores["current_application"] = 0.10
+
+        # Dimension 4: Current task alignment (weight: 0.10)
+        cur_task = getattr(ctx, "current_task_id", "")
+        if c.source == "active_context":
+            scores["current_task"] = 0.95
+        elif cur_task and c.source == "task_stack":
+            scores["current_task"] = 0.85
+        else:
+            scores["current_task"] = 0.10
+
+        # Dimension 5: Recent entity match (weight: 0.10)
+        entities = getattr(ctx, "active_entities", {})
+        if entities and any(c.name.lower() in str(k).lower() or c.name.lower() in str(v).lower() for k, v in entities.items()):
+            scores["recent_entity"] = 0.95
+        elif c.source == "active_context":
+            scores["recent_entity"] = 0.80
+        else:
+            scores["recent_entity"] = 0.10
+
+        # Dimension 6: Project relationship (weight: 0.08)
+        cur_proj = getattr(ctx, "current_project", "").lower()
+        if cur_proj and cur_proj in c.value.lower():
+            scores["project_relationship"] = 1.0
+        else:
+            scores["project_relationship"] = 0.10
+
+        # Dimension 7: Screen / world state verification (weight: 0.08)
+        if world_state:
+            fg = (world_state.get("foreground_app") or "").lower()
+            if fg and fg in c.name.lower():
+                scores["screen_world_state"] = 1.0
+            elif any(c.name.lower() in str(w).lower() for w in world_state.get("active_windows", [])):
+                scores["screen_world_state"] = 0.85
+            else:
+                scores["screen_world_state"] = 0.20
+        elif c.source == "active_context":
+            scores["screen_world_state"] = 0.70
+        else:
+            scores["screen_world_state"] = 0.10
+
+        # Dimension 8: Conversation history (weight: 0.08)
+        recent_msgs = getattr(ctx, "recent_messages", [])
+        if recent_msgs and any(c.name.lower() in str(m.get("content", "")).lower() for m in recent_msgs[-4:]):
+            scores["conversation_history"] = 0.90
+        elif c.source == "active_context":
+            scores["conversation_history"] = 0.60
+        else:
+            scores["conversation_history"] = 0.10
+
+        # Dimension 9: Semantic memory / graph (weight: 0.06)
+        if c.source == "active_context":
+            scores["semantic_memory"] = 0.75
+        elif c.source == "entity_graph":
+            scores["semantic_memory"] = 0.60
+        else:
+            scores["semantic_memory"] = 0.10
+
+        # Dimension 10: Temporal relation / decay (weight: 0.06)
+        now = time.time()
+        age = now - c.recency_ts
+        if age < 60:
+            scores["temporal_relation"] = 1.0
+        elif age < 300:
+            scores["temporal_relation"] = 0.85
+        elif age < 3600:
+            scores["temporal_relation"] = 0.65
+        else:
+            scores["temporal_relation"] = 0.40
+
+        # ── Backward-compatibility dimensions for existing tests ─────
         if c.entity_type in expected_types:
             idx = expected_types.index(c.entity_type)
             scores["grammatical"] = max(0.85, 1.0 - idx * 0.08)
         elif any(t in c.entity_type for t in expected_types):
-            scores["grammatical"] = 0.7
+            scores["grammatical"] = 0.70
         else:
-            scores["grammatical"] = 0.2
+            scores["grammatical"] = 0.20
 
-        # 2. Semantic compatibility with action
         act = action_hint.lower()
         if any(k in act for k in ("run", "test", "fix", "debug", "compile")):
-            if c.entity_type in ("file", "code_file"):
-                scores["semantic"] = 1.0
-            elif c.entity_type == "project":
-                scores["semantic"] = 0.85
-            else:
-                scores["semantic"] = 0.2
+            scores["semantic"] = 1.0 if c.entity_type in ("file", "code_file") else 0.40
         elif any(k in act for k in ("launch", "open", "close", "minimize")):
-            scores["semantic"] = 1.0 if c.entity_type in ("application", "window", "folder") else 0.3
+            scores["semantic"] = 1.0 if c.entity_type in ("application", "window", "folder") else 0.40
         elif any(k in act for k in ("search", "browse", "navigate")):
-            scores["semantic"] = 1.0 if c.entity_type in ("tab", "website", "application") else 0.2
+            scores["semantic"] = 1.0 if c.entity_type in ("tab", "website", "application", "search_result") else 0.40
+        elif any(k in act for k in ("message", "type", "send")):
+            scores["semantic"] = 1.0 if c.entity_type in ("application", "window") else 0.40
         else:
-            scores["semantic"] = 0.8
+            scores["semantic"] = 0.80
 
-        # 3. Recency & decay
-        now = time.time()
-        age = now - c.recency_ts
-        if age < 60:
-            scores["recency"] = 1.0
-        elif age < 300:
-            scores["recency"] = 0.85
-        elif age < 3600:
-            scores["recency"] = 0.65
-        else:
-            scores["recency"] = 0.40
-
-        # 4. Active goal alignment
-        cur_goal = getattr(ctx, "current_goal", "").lower()
-        if cur_goal and (c.name.lower() in cur_goal or any(w in cur_goal for w in c.name.lower().split() if len(w) > 3)):
-            scores["active_goal"] = 1.0
-        elif c.entity_type in ("goal", "task"):
-            scores["active_goal"] = 0.8
-        else:
-            scores["active_goal"] = 0.4
-
-        # 5. Active task alignment
-        cur_task = getattr(ctx, "current_task_id", "")
-        if c.source == "active_context":
-            scores["active_task"] = 0.95
-        elif c.source == "task_stack":
-            scores["active_task"] = 0.85
-        else:
-            scores["active_task"] = 0.50
-
-        # 6. Project / workspace match
-        cur_proj = getattr(ctx, "current_project", "").lower()
-        if cur_proj and cur_proj in c.value.lower():
-            scores["project_match"] = 1.0
-        else:
-            scores["project_match"] = 0.3
-
-        # 7. Current application / window match
-        cur_app = getattr(ctx, "current_application", "").lower()
-        if cur_app and cur_app in c.name.lower():
-            scores["app_match"] = 1.0
-        else:
-            scores["app_match"] = 0.3
-
-        # 8. World state verification
-        if world_state:
-            fg = (world_state.get("foreground_app") or "").lower()
-            if fg and fg in c.name.lower():
-                scores["world_state"] = 1.0
-            elif any(c.name.lower() in str(w).lower() for w in world_state.get("active_windows", [])):
-                scores["world_state"] = 0.85
-            else:
-                scores["world_state"] = 0.4
-        else:
-            scores["world_state"] = 0.5
-
-        # 9. Graph distance
-        scores["graph_distance"] = 0.9 if c.source == "entity_graph" else 0.5
-
-        # 10. Correction history
-        corrections = getattr(ctx, "corrections", {})
-        if any(c.name.lower() in str(v).lower() for v in corrections.values()):
-            scores["correction_history"] = 1.0
-        else:
-            scores["correction_history"] = 0.5
+        scores["recency"] = scores["temporal_relation"]
+        scores["active_goal"] = 1.0 if getattr(ctx, "current_goal", "") and c.name.lower() in getattr(ctx, "current_goal", "").lower() else 0.50
+        scores["active_task"] = scores["current_task"]
+        scores["project_match"] = scores["project_relationship"]
+        scores["app_match"] = scores["current_application"]
+        scores["world_state"] = scores["screen_world_state"]
+        scores["graph_distance"] = scores["semantic_memory"]
+        scores["correction_history"] = 0.50
 
 
 # ── Global Singleton ──────────────────────────────────────────────

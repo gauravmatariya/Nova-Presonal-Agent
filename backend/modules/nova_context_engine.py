@@ -21,9 +21,224 @@ import uuid
 import logging
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger("nova.context_engine")
+
+
+# ══════════════════════════════════════════════════════════════════
+# Application Context Model & Manager (Spec Section 8)
+# ══════════════════════════════════════════════════════════════════
+
+@dataclass
+class ApplicationContext:
+    """
+    Spec Section 8: Maintain a context object per active application.
+    Tracks OS application state, process PID, HWND, capabilities, and task ownership.
+    """
+    application: str                  # e.g., "notepad", "whatsapp", "chrome", "code"
+    process: str = ""                 # e.g., "notepad.exe", "chrome.exe"
+    pid: int = 0
+    window_id: Any = None             # HWND on Windows
+    title: str = ""                   # Window title e.g. "*Untitled - Notepad"
+    path: str = ""                    # Executable path or project path
+    capabilities: List[str] = field(default_factory=list) # e.g. ["typing", "shortcuts", "tabs"]
+    focused: bool = False
+    previously_focused: bool = False
+    current_task: str = ""            # Task ID owning this app
+    last_action: str = ""             # e.g. "type_note", "search", "open"
+    last_result: Dict[str, Any] = field(default_factory=dict)
+    last_known_state: Dict[str, Any] = field(default_factory=dict)
+    screen_reference: Optional[Dict[str, Any]] = None
+    target_elements: List[Dict[str, Any]] = field(default_factory=list)
+    timestamp: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "application": self.application,
+            "process": self.process,
+            "pid": self.pid,
+            "window_id": self.window_id,
+            "title": self.title,
+            "path": self.path,
+            "capabilities": list(self.capabilities),
+            "focused": self.focused,
+            "previously_focused": self.previously_focused,
+            "current_task": self.current_task,
+            "last_action": self.last_action,
+            "last_result": self.last_result,
+            "last_known_state": self.last_known_state,
+            "screen_reference": self.screen_reference,
+            "target_elements": self.target_elements,
+            "timestamp": self.timestamp,
+        }
+
+
+@dataclass
+class GroundedTarget:
+    """
+    Spec Section 13: Every interactive action needs a grounded target.
+    Target record: type, identity, location, confidence, source, application, window, timestamp, ttl.
+    """
+    target_id: str = field(default_factory=lambda: f"gt_{uuid.uuid4().hex[:8]}")
+    target_type: str = "element"  # element, window, button, field, tab, menu, file, folder, process, app, search_result, message_box
+    identity: str = ""            # name / selector / text
+    location: Optional[Tuple[int, int]] = None
+    confidence: float = 1.0
+    source: str = "structured"    # "dom", "accessibility", "win32", "entity_graph", "user_input"
+    application: str = ""
+    window: str = ""
+    timestamp: float = field(default_factory=time.time)
+    ttl: float = 300.0            # Valid for 300s by default; search results / dialogs have shorter TTL
+    state: str = "VALID"          # "VALID", "STALE", "INVALIDATED", "CONSUMED"
+
+    def is_valid(self, current_app: str = "") -> bool:
+        if self.state != "VALID":
+            return False
+        if time.time() - self.timestamp > self.ttl:
+            self.state = "STALE"
+            return False
+        if current_app and self.application and current_app.lower() != self.application.lower():
+            # In-app targets like search results or fields become stale if user switched apps
+            if self.target_type in ("element", "button", "field", "search_result", "tab"):
+                return False
+        return True
+
+    def invalidate(self, reason: str = "invalidated") -> None:
+        self.state = "INVALIDATED"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target_id": self.target_id,
+            "target_type": self.target_type,
+            "identity": self.identity,
+            "location": self.location,
+            "confidence": self.confidence,
+            "source": self.source,
+            "application": self.application,
+            "window": self.window,
+            "timestamp": self.timestamp,
+            "ttl": self.ttl,
+            "state": self.state,
+        }
+
+
+class ApplicationContextManager:
+    """
+    Spec Section 8: Manages ApplicationContext objects across application switches.
+    Preserves what happened in each app, which is active, and which task owns it.
+    """
+    _instance = None
+    _shared_apps: Dict[str, ApplicationContext] = {}
+    _shared_lock = threading.RLock()
+
+    def __init__(self):
+        self._apps = ApplicationContextManager._shared_apps
+        self._active_app: Optional[str] = None
+        self._lock = ApplicationContextManager._shared_lock
+
+    @classmethod
+    def get_instance(cls) -> ApplicationContextManager:
+        if cls._instance is None:
+            with cls._shared_lock:
+                if cls._instance is None:
+                    cls._instance = ApplicationContextManager()
+        return cls._instance
+
+    def switch_application(
+        self,
+        app_name: str,
+        pid: int = 0,
+        window_id: Any = None,
+        title: str = "",
+        path: str = "",
+        task_id: str = "",
+        capabilities: Optional[List[str]] = None,
+    ) -> ApplicationContext:
+        """
+        When user switches application:
+        save old ApplicationContext -> activate new ApplicationContext.
+        """
+        app_key = app_name.lower().strip()
+        with self._lock:
+            # 1. Update old active app if exists
+            if self._active_app and self._active_app in self._apps:
+                old_ctx = self._apps[self._active_app]
+                old_ctx.focused = False
+                old_ctx.previously_focused = True
+                old_ctx.timestamp = time.time()
+
+            # 2. Get or create new application context
+            if app_key in self._apps:
+                ctx = self._apps[app_key]
+                if pid:
+                    ctx.pid = pid
+                if window_id:
+                    ctx.window_id = window_id
+                if title:
+                    ctx.title = title
+                if path:
+                    ctx.path = path
+                if task_id:
+                    ctx.current_task = task_id
+                if capabilities:
+                    ctx.capabilities = capabilities
+            else:
+                ctx = ApplicationContext(
+                    application=app_key,
+                    process=f"{app_key}.exe" if not app_key.endswith(".exe") else app_key,
+                    pid=pid,
+                    window_id=window_id,
+                    title=title,
+                    path=path,
+                    capabilities=capabilities or ["input", "window"],
+                    current_task=task_id,
+                )
+                self._apps[app_key] = ctx
+
+            ctx.focused = True
+            ctx.previously_focused = False
+            ctx.timestamp = time.time()
+            self._active_app = app_key
+            logger.info(f"[APP_CTX] Switched to application: {app_key} (PID: {pid}, HWND: {window_id})")
+            return ctx
+
+    def get_active_application(self) -> Optional[ApplicationContext]:
+        with self._lock:
+            return self._apps.get(self._active_app) if self._active_app else None
+
+    def get_application(self, app_name: str) -> Optional[ApplicationContext]:
+        app_key = app_name.lower().strip()
+        with self._lock:
+            return self._apps.get(app_key)
+
+    def record_action(
+        self,
+        app_name: str,
+        action: str,
+        result: Optional[Union[Dict[str, Any], str]] = None,
+        state: Optional[Dict[str, Any]] = None,
+        task_id: Optional[str] = None,
+    ) -> Optional[ApplicationContext]:
+        app_key = app_name.lower().strip()
+        with self._lock:
+            ctx = self._apps.get(app_key)
+            if ctx:
+                ctx.last_action = action
+                if isinstance(result, str):
+                    ctx.last_result = {"summary": result}
+                elif isinstance(result, dict):
+                    ctx.last_result = result
+                if state:
+                    ctx.last_known_state.update(state)
+                if task_id:
+                    ctx.current_task = task_id
+                ctx.timestamp = time.time()
+            return ctx
+
+    def list_applications(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [ctx.to_dict() for ctx in self._apps.values()]
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -407,6 +622,20 @@ class ActiveContext:
     # Developer Observability & Cognitive Trace
     cognitive_traces: List[CognitiveTraceEntry] = field(default_factory=list)
 
+    # Live Task Context 4.0 Operational Fields (Spec Section 3)
+    last_action: str = ""
+    current_selection: str = ""
+    current_conversation: str = ""
+    current_search_query: str = ""
+    last_observed_state: Dict[str, Any] = field(default_factory=dict)
+    last_verified_state: Dict[str, Any] = field(default_factory=dict)
+    pending_action: Optional[Dict[str, Any]] = None
+    active_agent: str = ""
+    active_resource: str = ""
+    recent_artifacts: List[str] = field(default_factory=list)
+    recent_errors: List[str] = field(default_factory=list)
+    reference_candidates: List[Dict[str, Any]] = field(default_factory=list)
+
     confidence: float = 1.0
     uncertainty: float = 0.0
     history: List[Dict[str, Any]] = field(default_factory=list)
@@ -415,6 +644,190 @@ class ActiveContext:
 
     _MAX_RECENT_MESSAGES = 15
     _MAX_TRACES = 50
+
+    # ── Live Task Context 4.0 Operational Properties (Spec Section 3) ────────
+    @property
+    def conversationId(self) -> str:
+        return self.conversation_id
+
+    @property
+    def sessionId(self) -> str:
+        return self.session_id
+
+    @property
+    def goalId(self) -> str:
+        return self.goal_id
+
+    @property
+    def taskId(self) -> str:
+        return self.current_task_id
+
+    @property
+    def subtaskId(self) -> str:
+        return self.current_subtask
+
+    @property
+    def currentApplication(self) -> str:
+        return self.current_application
+
+    @currentApplication.setter
+    def currentApplication(self, val: str) -> None:
+        self.current_application = val
+
+    @property
+    def currentWindow(self) -> str:
+        return self.current_window
+
+    @currentWindow.setter
+    def currentWindow(self, val: str) -> None:
+        self.current_window = val
+
+    @property
+    def currentBrowser(self) -> str:
+        return self.current_browser
+
+    @property
+    def currentTab(self) -> str:
+        return self.current_tab
+
+    @currentTab.setter
+    def currentTab(self, val: str) -> None:
+        self.current_tab = val
+
+    @property
+    def currentUrl(self) -> str:
+        return self.current_page
+
+    @currentUrl.setter
+    def currentUrl(self, val: str) -> None:
+        self.current_page = val
+
+    @property
+    def currentWebsite(self) -> str:
+        return self.current_tab or self.current_application
+
+    @property
+    def currentProject(self) -> str:
+        return self.current_project
+
+    @property
+    def currentFolder(self) -> str:
+        return self.current_folder
+
+    @property
+    def currentFile(self) -> str:
+        return self.current_file
+
+    @property
+    def currentSelection(self) -> str:
+        return self.current_selection
+
+    @property
+    def currentConversation(self) -> str:
+        return self.current_conversation
+
+    @property
+    def currentSearchQuery(self) -> str:
+        return self.current_search_query
+
+    @currentSearchQuery.setter
+    def currentSearchQuery(self, val: str) -> None:
+        self.current_search_query = val
+
+    @property
+    def currentEntities(self) -> Dict[str, Any]:
+        return self.active_entities
+
+    @property
+    def lastAction(self) -> str:
+        return self.last_tool or self.last_user_intent
+
+    @property
+    def lastObservedState(self) -> Dict[str, Any]:
+        return self.last_observed_state or self.current_world_state
+
+    @property
+    def lastVerifiedState(self) -> Dict[str, Any]:
+        return self.last_verified_state or self.last_verification
+
+    @property
+    def pendingAction(self) -> Optional[Dict[str, Any]]:
+        return self.pending_action
+
+    @property
+    def activeAgent(self) -> str:
+        return self.active_agent or self.last_agent
+
+    @property
+    def activeResource(self) -> str:
+        return self.active_resource or self.current_resource
+
+    @property
+    def recentResults(self) -> Dict[str, Any]:
+        return self.last_result
+
+    @property
+    def recentArtifacts(self) -> List[str]:
+        return self.recent_artifacts
+
+    @property
+    def recentErrors(self) -> List[str]:
+        return self.recent_errors
+
+    @property
+    def constraints(self) -> List[str]:
+        return self.negative_constraints
+
+    @property
+    def userPreferences(self) -> Dict[str, Any]:
+        return self.user_preferences
+
+    @property
+    def referenceCandidates(self) -> List[Dict[str, Any]]:
+        return self.reference_candidates
+
+    @property
+    def timestamp(self) -> float:
+        return self.updated_at
+
+    def to_live_task_context(self) -> Dict[str, Any]:
+        """
+        Exports the canonical 31-field LIVE_TASK_CONTEXT dictionary (Spec Section 3).
+        """
+        return {
+            "conversationId": self.conversation_id,
+            "sessionId": self.session_id,
+            "goalId": self.goal_id,
+            "taskId": self.current_task_id,
+            "subtaskId": self.current_subtask,
+            "currentApplication": self.current_application,
+            "currentWindow": self.current_window,
+            "currentBrowser": self.current_browser,
+            "currentTab": self.current_tab,
+            "currentUrl": self.current_page,
+            "currentWebsite": self.current_tab or self.current_application,
+            "currentProject": self.current_project,
+            "currentFolder": self.current_folder,
+            "currentFile": self.current_file,
+            "currentSelection": self.current_selection,
+            "currentConversation": self.current_conversation,
+            "currentSearchQuery": self.current_search_query,
+            "currentEntities": dict(self.active_entities),
+            "lastAction": self.lastAction,
+            "lastObservedState": self.lastObservedState,
+            "lastVerifiedState": self.lastVerifiedState,
+            "pendingAction": self.pending_action,
+            "activeAgent": self.activeAgent,
+            "activeResource": self.activeResource,
+            "recentResults": dict(self.last_result),
+            "recentArtifacts": list(self.recent_artifacts),
+            "recentErrors": list(self.recent_errors),
+            "constraints": list(self.negative_constraints),
+            "userPreferences": dict(self.user_preferences),
+            "referenceCandidates": list(self.reference_candidates),
+            "confidence": self.confidence,
+            "timestamp": self.updated_at,
+        }
 
     # ── State Machine & Tracing ───────────────────────────────────
 
@@ -756,8 +1169,10 @@ class TargetMemory:
         self._active_target_by_type: Dict[str, str] = {}  # type -> target_id
         self._last_active_target_id: Optional[str] = None
         self.resource_graph = ActiveResourceGraph()
+        self.app_manager = ApplicationContextManager.get_instance()
+        self._grounded_targets: Dict[str, GroundedTarget] = {}
         self._lock = threading.RLock()
-        logger.info("[TARGET_MEMORY] TargetMemory initialized.")
+        logger.info("[TARGET_MEMORY] TargetMemory initialized with ApplicationContextManager.")
 
     # ── Target Lifecycle ──────────────────────────────────────────
 
@@ -800,6 +1215,14 @@ class TargetMemory:
 
             self._active_target_by_type[target_type] = target.target_id
             self._last_active_target_id = target.target_id
+
+            # Sync ApplicationContextManager (Spec Section 8)
+            if application:
+                self.app_manager.switch_application(
+                    app_name=application,
+                    title=window_title,
+                    task_id=ownership,
+                )
 
             # Update session context
             ctx = self._session_contexts.setdefault(ownership, LiveTaskContext(session_id=ownership))
@@ -854,6 +1277,106 @@ class TargetMemory:
                 target.target_id, target.application, target.target_type, target.tab_title, target.window_title
             )
             return target
+
+    # ── Grounded Targets (Spec Section 13, 54, 55) ─────────────────
+
+    def register_grounded_target(
+        self,
+        target_type: str,
+        identity: str,
+        application: str = "",
+        window: str = "",
+        location: Optional[Tuple[int, int]] = None,
+        confidence: float = 1.0,
+        source: str = "structured",
+        ttl: float = 300.0,
+    ) -> GroundedTarget:
+        """
+        Spec Section 13: Registers a grounded interaction target.
+        """
+        with self._lock:
+            gt = GroundedTarget(
+                target_type=target_type,
+                identity=identity,
+                application=application.lower(),
+                window=window,
+                location=location,
+                confidence=confidence,
+                source=source,
+                ttl=ttl,
+            )
+            self._grounded_targets[gt.target_id] = gt
+            logger.info(f"[TARGET_MEMORY] Registered GroundedTarget: id={gt.target_id} type={gt.target_type} ident='{gt.identity}' app={gt.application}")
+            return gt
+
+    def get_grounded_target(self, target_id: str) -> Optional[GroundedTarget]:
+        with self._lock:
+            return self._grounded_targets.get(target_id)
+
+    def get_grounded_targets(self, active_only: bool = True, current_app: str = "") -> List[GroundedTarget]:
+        with self._lock:
+            if not active_only:
+                return list(self._grounded_targets.values())
+            return [t for t in self._grounded_targets.values() if t.is_valid(current_app=current_app)]
+
+    def invalidate_app_targets(self, app_name: str, reason: str = "app_switched") -> int:
+        """
+        Spec Section 54-55: Invalidates in-page targets when the user navigates away or switches app.
+        Prevents clicking stale search results or inputs from a previous application.
+        """
+        count = 0
+        app_key = app_name.lower().strip()
+        with self._lock:
+            for gt in self._grounded_targets.values():
+                if gt.application == app_key and gt.state == "VALID":
+                    gt.invalidate(reason)
+                    count += 1
+            if count > 0:
+                logger.info(f"[TARGET_MEMORY] Invalidated {count} targets for app '{app_name}' ({reason})")
+        return count
+
+    def switch_application(
+        self,
+        app_name: str,
+        pid: int = 0,
+        window_id: Any = None,
+        title: str = "",
+        path: str = "",
+        task_id: str = "",
+        session_id: str = "default",
+    ) -> ApplicationContext:
+        """
+        Spec Section 7 & 8: Cross-Application context switch.
+        Saves old application context, activates new application context,
+        and invalidates stale in-page targets of the previous application.
+        """
+        with self._lock:
+            old_app = self.app_manager.get_active_application()
+            old_app_name = old_app.application if old_app else ""
+            if old_app_name and old_app_name != app_name.lower():
+                self.invalidate_app_targets(old_app_name, reason=f"switched_to_{app_name.lower()}")
+
+            # Spec Section 54-55: Invalidate in-page grounded targets for other applications
+            for gt in self._grounded_targets.values():
+                if gt.application and gt.application != app_name.lower() and gt.state == "VALID":
+                    gt.invalidate(reason=f"switched_to_{app_name.lower()}")
+
+            app_ctx = self.app_manager.switch_application(
+                app_name=app_name,
+                pid=pid,
+                window_id=window_id,
+                title=title,
+                path=path,
+                task_id=task_id,
+            )
+
+            # Update live session context
+            ctx = self.get_context(session_id)
+            ctx.current_application = app_ctx.application
+            if title:
+                ctx.current_window = title
+
+            return app_ctx
 
     def _find_matching_target(
         self,
@@ -1143,3 +1666,14 @@ def get_target_memory() -> TargetMemory:
             if _target_memory is None:
                 _target_memory = TargetMemory()
     return _target_memory
+
+
+def get_application_context_manager() -> ApplicationContextManager:
+    """Returns the canonical ApplicationContextManager singleton."""
+    return ApplicationContextManager.get_instance()
+
+
+def get_active_context(session_id: str = "default") -> ActiveContext:
+    """Returns the current ActiveContext from TargetMemory."""
+    return get_target_memory().get_context(session_id)
+

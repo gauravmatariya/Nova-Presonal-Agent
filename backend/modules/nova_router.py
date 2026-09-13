@@ -1247,6 +1247,11 @@ class NovaRouter:
                     "negative_constraints": resolved_utt.negative_constraints,
                 }
 
+            # 2.5 Specific Application Task Resume (e.g. "Ab Notepad wale task ko continue karo")
+            resume_match = re.search(r"\b(?:ab\s+)?(\w+)\s+(?:wale\s+task\s+ko\s+continue\s+karo|wala\s+continue\s+karo|par\s+wapas\s+jao|par\s+jao|task\s+continue\s+karo)\b", msg.lower().strip())
+            if resume_match:
+                return self._handle_task_resume(msg, target_app=resume_match.group(1), session_id=session_id)
+
             # 3. Task continuation (e.g. "Banao" -> active coffee website goal)
             if resolved_utt.is_continuation and (resolved_utt.active_goal or resolved_utt.target_entity):
                 effective_goal = resolved_utt.resolved_text
@@ -1327,6 +1332,22 @@ class NovaRouter:
         search_platform_result = self._detect_search_or_action_intent(msg)
         if search_platform_result:
             return search_platform_result
+
+        # ── Priority 0.6: Cross-Application Task Resume ───────────
+        resume_match = re.search(r"\b(?:ab\s+)?(\w+)\s+(?:wale\s+task\s+ko\s+continue\s+karo|wala\s+continue\s+karo|par\s+wapas\s+jao|par\s+jao|task\s+continue\s+karo)\b", msg.lower().strip())
+        if resume_match:
+            return self._handle_task_resume(msg, target_app=resume_match.group(1), session_id=session_id)
+        if re.search(r"\b(?:continue|resume)\s+(?:previous|last|purana)?\s*task\b", msg.lower().strip()):
+            return self._handle_task_resume(msg, target_app="", session_id=session_id)
+
+        # ── Priority 0.7: Media Control (Pause/Play/Resume) ────────
+        if re.search(r"^(?:pause|play|pause\s+karo|play\s+karo|video\s+pause|video\s+play|chalao|rok\s+do|resume)\b", msg.lower().strip()):
+            return self._handle_media_control(msg, session_id=session_id)
+
+        # ── Priority 0.8: Ordinal Result Selection (first/second wala kholo) ─
+        ordinal_match = re.search(r"\b(first|pehla|1st|second|dusra|2nd|third|teesra|3rd)\s*(?:wala|result|video)?\s*(?:kholo|open|chalao|play|chala\s+do|open\s+karo|dekho)\b", msg.lower().strip())
+        if ordinal_match:
+            return self._handle_ordinal_selection(msg, ordinal_match.group(1), session_id=session_id)
 
         # ── Priority 0: Compound multi-step request ───────────────
         if _is_multi_step(msg):
@@ -2258,6 +2279,67 @@ class NovaRouter:
                         search_url=search_url, original_msg=message,
                     )
 
+        # ── Check 3: Implicit search within active application context ──
+        # e.g. user says: "Jethalal funny episodes search karo" or "search Jethalal"
+        # and active application is YouTube (or active tab is YouTube/Chrome).
+        search_words = ["search", "dhundho", "dhundh", "khojo", "khoj", "find"]
+        has_search_kw = any(w in msg_lower for w in search_words)
+        if has_search_kw:
+            try:
+                from modules.nova_context_engine import get_application_context_manager, get_active_context
+                app_mgr = get_application_context_manager()
+                active_app = app_mgr.get_active_application()
+                active_platform = None
+                if active_app:
+                    app_ident = (active_app.application or "").lower()
+                    app_title = (active_app.title or "").lower()
+                    if "youtube" in app_ident or "youtube" in app_title:
+                        active_platform = "youtube"
+                    elif "spotify" in app_ident or "spotify" in app_title:
+                        active_platform = "spotify"
+                    elif "amazon" in app_ident or "amazon" in app_title:
+                        active_platform = "amazon"
+                    elif "github" in app_ident or "github" in app_title:
+                        active_platform = "github"
+
+                if not active_platform:
+                    ctx = get_active_context()
+                    if ctx:
+                        cur_app = (getattr(ctx, "current_application", "") or "").lower()
+                        cur_tab = (getattr(ctx, "current_tab", "") or "").lower()
+                        cur_url = (getattr(ctx, "current_url", getattr(ctx, "current_page", "")) or "").lower()
+                        if "youtube" in cur_app or "youtube" in cur_tab or "youtube" in cur_url:
+                            active_platform = "youtube"
+                        elif "spotify" in cur_app or "spotify" in cur_tab or "spotify" in cur_url:
+                            active_platform = "spotify"
+                        elif "amazon" in cur_app or "amazon" in cur_tab or "amazon" in cur_url:
+                            active_platform = "amazon"
+
+                if active_platform and active_platform in SEARCH_URL_MAP:
+                    clean_query = msg_lower
+                    for term in [
+                        "search karo", "search kar do", "search kar", "search karna", "search",
+                        "dhundho", "dhundh do", "dhundh", "khojo", "khoj do", "find",
+                        "ko search karo", "ka search karo", "par search karo", "pe search karo"
+                    ]:
+                        clean_query = clean_query.replace(term, "")
+                    clean_query = clean_query.strip(" ,.-:")
+                    if clean_query and len(clean_query) > 1:
+                        import urllib.parse
+                        search_url = SEARCH_URL_MAP[active_platform].replace(
+                            "{query}", urllib.parse.quote_plus(clean_query)
+                        )
+                        logger.info(
+                            f"[ROUTER] IMPLICIT_PLATFORM_SEARCH: inferred platform={active_platform} "
+                            f"query='{clean_query}' from active context → {search_url}"
+                        )
+                        return self._handle_search_on_platform(
+                            platform=active_platform, query=clean_query,
+                            search_url=search_url, original_msg=message,
+                        )
+            except Exception as e:
+                logger.debug(f"[ROUTER] Implicit platform search check failed: {e}")
+
         return None
 
     def _handle_search_on_platform(
@@ -2286,6 +2368,119 @@ class NovaRouter:
             "speak": speak, "plan": None, "plan_result": None,
             "search_query": query, "search_platform": platform,
         }
+
+    # ── MEDIA CONTROL HANDLER ─────────────────────────────────────
+    def _handle_media_control(self, message: str, session_id: str = "default") -> dict:
+        msg_low = message.lower().strip()
+        is_pause = any(w in msg_low for w in ["pause", "rok"])
+        action = "pause" if is_pause else "play"
+        try:
+            from modules.browser_agent import get_browser_agent
+            ba = get_browser_agent()
+            res = ba.execute_browser_action("pause" if is_pause else "play")
+        except Exception:
+            try:
+                from modules.automation import ReliableTyper
+                typer = ReliableTyper()
+                res = typer.press_key("space")
+            except Exception as e:
+                res = {"success": False, "error": str(e)}
+
+        speak = "Video pause kar diya." if is_pause else "Video play kar diya."
+        return {
+            "intent": "media_control",
+            "action": action,
+            "target": "active_media",
+            "confirmation": f"Boss, {action} kar rahi hoon!",
+            "result": res,
+            "speak": speak,
+            "plan": None,
+            "plan_result": None,
+        }
+
+    # ── ORDINAL RESULT SELECTION HANDLER ──────────────────────────
+    def _handle_ordinal_selection(self, message: str, ordinal_kw: str, session_id: str = "default") -> dict:
+        ord_map = {
+            "first": 1, "pehla": 1, "1st": 1,
+            "second": 2, "dusra": 2, "2nd": 2,
+            "third": 3, "teesra": 3, "3rd": 3,
+        }
+        index = ord_map.get(ordinal_kw.lower().strip(), 1)
+        try:
+            from modules.browser_agent import get_browser_agent
+            ba = get_browser_agent()
+            res = ba.execute_browser_action("click_result", {"index": index})
+        except Exception:
+            try:
+                from modules.automation import ReliableTyper
+                typer = ReliableTyper()
+                typer.press_key("enter")
+                res = {"success": True, "method": "sendkeys"}
+            except Exception as e:
+                res = {"success": False, "error": str(e)}
+
+        ordinal_str = "first" if index == 1 else ("second" if index == 2 else f"{index}th")
+        speak = f"Ho gaya Boss! {ordinal_str.title()} result open kar diya."
+        return {
+            "intent": "browser_action",
+            "action": "open_result",
+            "target": f"result_{index}",
+            "index": index,
+            "confirmation": f"Boss, {ordinal_str} result open kar rahi hoon!",
+            "result": res,
+            "speak": speak,
+            "plan": None,
+            "plan_result": None,
+        }
+
+    # ── TASK RESUME HANDLER ───────────────────────────────────────
+    def _handle_task_resume(self, message: str, target_app: str = "", session_id: str = "default") -> dict:
+        clean_app = target_app.lower().strip()
+        try:
+            from modules.nova_context_engine import get_application_context_manager, get_active_context, get_target_memory
+            app_mgr = get_application_context_manager()
+            tm = get_target_memory()
+            act_ctx = get_active_context(session_id)
+
+            if not clean_app or clean_app in ("previous", "task", "last", "wahi"):
+                if act_ctx.paused_tasks:
+                    clean_app = list(act_ctx.paused_tasks.keys())[-1]
+                else:
+                    clean_app = "notepad"
+
+            # Switch ApplicationContext
+            app_ctx = app_mgr.switch_application(clean_app)
+            act_ctx.current_application = clean_app
+            tm.update_context(session_id=session_id, current_application=clean_app)
+
+            # Bring window to foreground
+            from modules.automation import WindowManager
+            wm = WindowManager()
+            focus_res = wm.focus_window(clean_app)
+
+            speak = f"Boss, wapas {clean_app.title()} par switch kar diya aur task resume kar diya! 📝"
+            return {
+                "intent": "task_resume",
+                "action": "resume_task",
+                "target": clean_app,
+                "confirmation": f"Boss, {clean_app.title()} resume kar rahi hoon!",
+                "result": {"success": True, "app": clean_app, "focus": focus_res},
+                "speak": speak,
+                "plan": None,
+                "plan_result": None,
+            }
+        except Exception as e:
+            logger.error(f"[ROUTER] _handle_task_resume error: {e}", exc_info=True)
+            return {
+                "intent": "task_resume",
+                "action": "resume_task",
+                "target": target_app,
+                "confirmation": None,
+                "result": {"success": False, "error": str(e)},
+                "speak": f"Boss, task resume karne mein error aaya: {e}",
+                "plan": None,
+                "plan_result": None,
+            }
 
 
 # ══════════════════════════════════════════════════════════════════

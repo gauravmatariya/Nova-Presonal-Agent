@@ -664,27 +664,93 @@ class ActionEngine:
         except Exception as e:
             return {"success": False, "action": "arrange_split_screen", "target": target, "message": str(e)}
 
+    # ── Target Resolution & Input Verification Helpers ────────────
+
+    def _resolve_target_window(self, params: Dict) -> Optional[str]:
+        target_win = params.get("target_window") or params.get("window")
+        if not target_win:
+            try:
+                from modules.nova_context_engine import get_application_context_manager, get_active_context
+                app_mgr = get_application_context_manager()
+                active_app = app_mgr.get_active_application()
+                if active_app and (active_app.title or active_app.application):
+                    target_win = active_app.title or active_app.application
+                else:
+                    ctx = get_active_context()
+                    if ctx and (ctx.current_window or ctx.current_application):
+                        target_win = ctx.current_window or ctx.current_application
+            except Exception:
+                pass
+        return target_win
+
+    def _record_input_action_result(self, app_name: Optional[str], action: str, result_summary: str, task_id: Optional[str] = None):
+        try:
+            from modules.nova_context_engine import get_application_context_manager, get_active_context
+            app_mgr = get_application_context_manager()
+            if app_name:
+                app_mgr.record_action(app_name, action=action, result=result_summary, task_id=task_id)
+            active_ctx = get_active_context()
+            active_ctx.last_action = f"{action}: {result_summary[:40]}"
+            active_ctx.last_verified_state = {"summary": result_summary, "timestamp": time.time()}
+        except Exception:
+            pass
+
+    def _acquire_input_lock(self, lock_name: str = "KEYBOARD_FOCUS", timeout: float = 5.0) -> bool:
+        """Acquires physical hardware lock to prevent concurrent interleaving (Spec Section 34)."""
+        try:
+            from modules.nova_orchestrator import get_resource_lock_manager
+            lock = get_resource_lock_manager().get_lock(lock_name)
+            return lock.acquire(timeout=timeout)
+        except Exception:
+            return False
+
+    def _release_input_lock(self, lock_name: str = "KEYBOARD_FOCUS", acquired: bool = False) -> None:
+        if acquired:
+            try:
+                from modules.nova_orchestrator import get_resource_lock_manager
+                lock = get_resource_lock_manager().get_lock(lock_name)
+                lock.release()
+            except Exception:
+                pass
+
     # ── Keyboard Automation ───────────────────────────────────────
 
     def _type_text(self, target: str, params: Dict) -> Dict:
-        target_win = params.get("target_window") or params.get("window")
+        target_win = self._resolve_target_window(params)
         text = params.get("text", target)
         speed = params.get("speed", "normal")
+        lock_held = self._acquire_input_lock("KEYBOARD_FOCUS", timeout=5.0)
         try:
-            from modules.automation import ReliableTyper
+            from modules.automation import ReliableTyper, WindowManager
             typer = ReliableTyper()
+            wm = WindowManager()
+
             if target_win:
                 res = typer.type_in_target(target_win, text, speed=speed)
             else:
+                active_win = wm.get_active_window()
                 res = typer.type_text(text, speed=speed)
+                res["target_window"] = active_win or "foreground"
+
             res["action"] = "type_text"
             res["target"] = target[:50]
+            if res.get("success"):
+                effective_win = res.get("target_window") or target_win or "desktop"
+                self._record_input_action_result(
+                    app_name=effective_win,
+                    action="type_text",
+                    result_summary=f"Typed {len(text)} chars in {effective_win}",
+                    task_id=params.get("task_id")
+                )
             return res
         except Exception as e:
             return {"success": False, "action": "type_text", "target": target[:50], "message": str(e)}
+        finally:
+            self._release_input_lock("KEYBOARD_FOCUS", lock_held)
 
     def _read_calculator_result(self, target: str, params: Dict) -> Dict:
         win_name = target or params.get("target_window") or params.get("window", "Calculator")
+        lock_held = self._acquire_input_lock("KEYBOARD_FOCUS", timeout=5.0)
         try:
             from modules.automation import ReliableTyper
             typer = ReliableTyper()
@@ -694,44 +760,78 @@ class ActionEngine:
             return res
         except Exception as e:
             return {"success": False, "action": "read_calculator_result", "target": win_name, "message": str(e)}
+        finally:
+            self._release_input_lock("KEYBOARD_FOCUS", lock_held)
 
     def _key_press(self, target: str, params: Dict) -> Dict:
-        target_win = params.get("target_window") or params.get("window")
+        target_win = self._resolve_target_window(params)
         count = int(params.get("count", 1))
+        lock_held = self._acquire_input_lock("KEYBOARD_FOCUS", timeout=5.0)
         try:
-            from modules.automation import ReliableTyper
+            from modules.automation import ReliableTyper, WindowManager
             typer = ReliableTyper()
+            wm = WindowManager()
             if target_win:
                 res = typer.press_in_target(target_win, target, count=count)
             else:
+                active_win = wm.get_active_window()
                 res = typer.press_key(target, count=count)
+                res["target_window"] = active_win or "foreground"
             res["action"] = "key_press"
             res["target"] = target
+            if res.get("success"):
+                effective_win = res.get("target_window") or target_win or "desktop"
+                self._record_input_action_result(
+                    app_name=effective_win,
+                    action="key_press",
+                    result_summary=f"Pressed {target} x{count} in {effective_win}",
+                    task_id=params.get("task_id")
+                )
             return res
         except Exception as e:
             return {"success": False, "action": "key_press", "target": target, "message": str(e)}
+        finally:
+            self._release_input_lock("KEYBOARD_FOCUS", lock_held)
 
     def _key_combo(self, target: str, params: Dict) -> Dict:
-        target_win = params.get("target_window") or params.get("window")
+        target_win = self._resolve_target_window(params)
         keys = [k.strip().lower() for k in target.split("+")]
+        lock_held = self._acquire_input_lock("KEYBOARD_FOCUS", timeout=5.0)
         try:
-            from modules.automation import ReliableTyper
+            from modules.automation import ReliableTyper, WindowManager
             typer = ReliableTyper()
+            wm = WindowManager()
             if target_win:
                 res = typer.hotkey_in_target(target_win, *keys)
             else:
+                active_win = wm.get_active_window()
                 res = typer.hotkey(*keys)
+                res["target_window"] = active_win or "foreground"
             res["action"] = "key_combo"
             res["target"] = target
+            if res.get("success"):
+                effective_win = res.get("target_window") or target_win or "desktop"
+                self._record_input_action_result(
+                    app_name=effective_win,
+                    action="key_combo",
+                    result_summary=f"Pressed hotkey {target} in {effective_win}",
+                    task_id=params.get("task_id")
+                )
             return res
         except Exception as e:
             return {"success": False, "action": "key_combo", "target": target, "message": str(e)}
+        finally:
+            self._release_input_lock("KEYBOARD_FOCUS", lock_held)
 
     # ── Mouse Automation ──────────────────────────────────────────
 
     def _mouse_click(self, target: str, params: Dict) -> Dict:
+        target_win = self._resolve_target_window(params)
+        lock_held = self._acquire_input_lock("MOUSE_CONTROL", timeout=5.0)
         try:
-            from modules.automation import MouseController
+            from modules.automation import MouseController, WindowManager
+            if target_win:
+                WindowManager().focus_window(target_win, retry=2)
             mc = MouseController()
             x = params.get("x")
             y = params.get("y")
@@ -739,29 +839,73 @@ class ActionEngine:
             clicks = int(params.get("clicks", 1))
             res = mc.click(x=x, y=y, button=button, clicks=clicks)
             res["action"] = "mouse_click"
+            if target_win:
+                res["target_window"] = target_win
+            if res.get("success"):
+                effective_win = target_win or "desktop"
+                self._record_input_action_result(
+                    app_name=effective_win,
+                    action="mouse_click",
+                    result_summary=f"Clicked {button} at ({x}, {y})",
+                    task_id=params.get("task_id")
+                )
             return res
         except Exception as e:
             return {"success": False, "action": "mouse_click", "message": str(e)}
+        finally:
+            self._release_input_lock("MOUSE_CONTROL", lock_held)
 
     def _mouse_double_click(self, target: str, params: Dict) -> Dict:
+        target_win = self._resolve_target_window(params)
+        lock_held = self._acquire_input_lock("MOUSE_CONTROL", timeout=5.0)
         try:
-            from modules.automation import MouseController
+            from modules.automation import MouseController, WindowManager
+            if target_win:
+                WindowManager().focus_window(target_win, retry=2)
             mc = MouseController()
             res = mc.double_click(x=params.get("x"), y=params.get("y"))
             res["action"] = "mouse_double_click"
+            if target_win:
+                res["target_window"] = target_win
+            if res.get("success"):
+                effective_win = target_win or "desktop"
+                self._record_input_action_result(
+                    app_name=effective_win,
+                    action="mouse_double_click",
+                    result_summary=f"Double clicked at ({params.get('x')}, {params.get('y')})",
+                    task_id=params.get("task_id")
+                )
             return res
         except Exception as e:
             return {"success": False, "action": "mouse_double_click", "message": str(e)}
+        finally:
+            self._release_input_lock("MOUSE_CONTROL", lock_held)
 
     def _mouse_right_click(self, target: str, params: Dict) -> Dict:
+        target_win = self._resolve_target_window(params)
+        lock_held = self._acquire_input_lock("MOUSE_CONTROL", timeout=5.0)
         try:
-            from modules.automation import MouseController
+            from modules.automation import MouseController, WindowManager
+            if target_win:
+                WindowManager().focus_window(target_win, retry=2)
             mc = MouseController()
             res = mc.right_click(x=params.get("x"), y=params.get("y"))
             res["action"] = "mouse_right_click"
+            if target_win:
+                res["target_window"] = target_win
+            if res.get("success"):
+                effective_win = target_win or "desktop"
+                self._record_input_action_result(
+                    app_name=effective_win,
+                    action="mouse_right_click",
+                    result_summary=f"Right clicked at ({params.get('x')}, {params.get('y')})",
+                    task_id=params.get("task_id")
+                )
             return res
         except Exception as e:
             return {"success": False, "action": "mouse_right_click", "message": str(e)}
+        finally:
+            self._release_input_lock("MOUSE_CONTROL", lock_held)
 
     def _mouse_move(self, target: str, params: Dict) -> Dict:
         try:

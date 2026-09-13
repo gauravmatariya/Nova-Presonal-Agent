@@ -1,0 +1,77 @@
+{
+  "yt_search_dom": {
+    "strategy_id": "yt_search_dom",
+    "intent": "search",
+    "target_type": "youtube",
+    "tool": "browser_control",
+    "method": "dom_search_input",
+    "environment": "windows_11",
+    "success_count": 6,
+    "failure_count": 0,
+    "confidence": 0.88,
+    "last_verified": 1789284073.2359047,
+    "metadata": {
+      "selector": "input#search",
+      "fallback": "accessibility"
+    }
+  },
+  "instagram_appx": {
+    "strategy_id": "instagram_appx",
+    "intent": "open_app",
+    "target_type": "instagram",
+    "tool": "os_launch",
+    "method": "appx_package",
+    "environment": "windows_11",
+    "success_count": 4,
+    "failure_count": 0,
+    "confidence": 0.92,
+    "last_verified": 1789283601.5545774,
+    "metadata": {
+      "package": "Facebook.Instagram",
+      "protocol": "instagram://"
+    }
+  },
+  "vscode_workspace": {
+    "strategy_id": "vscode_workspace",
+    "intent": "open_project",
+    "target_type": "vscode",
+    "tool": "developer_agent",
+    "method": "workspace_path_cli",
+    "environment": "windows_11",
+    "success_count": 8,
+    "failure_count": 0,
+    "confidence": 0.98,
+    "last_verified": 1789283601.5545774,
+    "metadata": {
+      "cmd": "code <workspace_path>"
+    }
+  },
+  "notepad_direct": {
+    "strategy_id": "notepad_direct",
+    "intent": "open_app",
+    "target_type": "notepad",
+    "tool": "os_agent",
+    "method": "win32_shell_exec",
+    "environment": "windows_11",
+    "success_count": 12,
+    "failure_count": 0,
+    "confidence": 0.93,
+    "last_verified": 1789283896.293227,
+    "metadata": {
+      "app": "notepad.exe"
+    }
+  },
+  "default_direct_exec": {
+    "strategy_id": "default_direct_exec",
+    "intent": "CREATE_PROJECT",
+    "target_type": "CODE_PROJECT",
+    "tool": "unknown",
+    "method": "default",
+    "environment": "windows_11",
+    "success_count": 9,
+    "failure_count": 0,
+    "confidence": 0.91,
+    "last_verified": 1789284105.0240674,
+    "metadata": {}
+  }
+}

@@ -2,12 +2,169 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_a213756a",
+      "goal": "Test Recovery",
+      "status": "FAILED",
+      "created_at": 1789283190.840286,
+      "updated_at": 1789283191.3415768,
+      "completed_at": 1789283191.3415768,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_6e12a257",
+      "goal": "Create CD project with calculator",
+      "status": "SUCCESS",
+      "created_at": 1789283187.098906,
+      "updated_at": 1789283187.2168078,
+      "completed_at": 1789283187.2168078,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_6a61bf8a",
+      "goal": "Test Recovery",
+      "status": "FAILED",
+      "created_at": 1789282233.6444976,
+      "updated_at": 1789282234.1306608,
+      "completed_at": 1789282234.1306608,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_b8f1dad3",
+      "goal": "Create CD project with calculator",
+      "status": "SUCCESS",
+      "created_at": 1789282229.917723,
+      "updated_at": 1789282230.0449116,
+      "completed_at": 1789282230.0449116,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_d1b3cb82",
+      "goal": "Test Recovery",
+      "status": "FAILED",
+      "created_at": 1789281567.4930506,
+      "updated_at": 1789281568.0120409,
+      "completed_at": 1789281568.0120409,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_a418a449",
+      "goal": "Create CD project with calculator",
+      "status": "SUCCESS",
+      "created_at": 1789281562.330304,
+      "updated_at": 1789281562.4561586,
+      "completed_at": 1789281562.4561586,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_899228d3",
+      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
+      "status": "ACTIVE",
+      "created_at": 1789281530.1463153,
+      "updated_at": 1789281530.1463153,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_af629833",
+      "goal": "Open PowerShell and run dir",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1789281522.9555917,
+      "updated_at": 1789281530.1204562,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_40455998",
+      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
+      "status": "ACTIVE",
+      "created_at": 1789281528.7789516,
+      "updated_at": 1789281528.7789516,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_6e4fe7bb",
+      "goal": "CMD kholo aur current directory list karo.",
+      "status": "PARTIAL_SUCCESS",
+      "created_at": 1789281519.0415077,
+      "updated_at": 1789281522.934886,
+      "completed_at": null,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_0e58583c",
+      "goal": "Cancelable task sequence",
+      "status": "FAILED",
+      "created_at": 1789281518.8820653,
+      "updated_at": 1789281519.2183967,
+      "completed_at": 1789281519.2183967,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_979abff1",
+      "goal": "Execute 28-step stress pipeline",
+      "status": "SUCCESS",
+      "created_at": 1789281517.474438,
+      "updated_at": 1789281518.8625686,
+      "completed_at": 1789281518.8625686,
+      "checkpoints": [
+        {
+          "name": "checkpoint_step_7",
+          "created_at": 1789281517.8119075
+        },
+        {
+          "name": "checkpoint_step_14",
+          "created_at": 1789281518.1380854
+        },
+        {
+          "name": "checkpoint_step_21",
+          "created_at": 1789281518.4844992
+        },
+        {
+          "name": "checkpoint_step_28",
+          "created_at": 1789281518.8306713
+        }
+      ]
+    },
+    {
       "task_id": "task_5f257071",
       "goal": "Notepad kholo, \"Hello Nova\" type karo aur file Desktop par save karo.",
-      "status": "ACTIVE",
+      "status": "FAILED",
       "created_at": 1789281504.1980886,
-      "updated_at": 1789281504.1980886,
-      "completed_at": null,
+      "updated_at": 1789281515.5643826,
+      "completed_at": 1789281515.5643826,
+      "checkpoints": [
+        {
+          "name": "checkpoint_notepad_file_saved",
+          "created_at": 1789281513.4322877
+        }
+      ]
+    },
+    {
+      "task_id": "task_6b99fbf6",
+      "goal": "Create project AutoDevTest, write main.py with print('Hello Nova'), and run it.",
+      "status": "SUCCESS",
+      "created_at": 1789281510.0402422,
+      "updated_at": 1789281512.936643,
+      "completed_at": 1789281512.936643,
+      "checkpoints": [
+        {
+          "name": "checkpoint_folder_created",
+          "created_at": 1789281510.0543296
+        },
+        {
+          "name": "checkpoint_code_run",
+          "created_at": 1789281512.202016
+        }
+      ]
+    },
+    {
+      "task_id": "task_01ef1848",
+      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
+      "status": "FAILED",
+      "created_at": 1789281497.0388024,
+      "updated_at": 1789281510.022178,
+      "completed_at": 1789281510.022178,
       "checkpoints": []
     },
     {
@@ -16,15 +173,6 @@
       "status": "PARTIAL_SUCCESS",
       "created_at": 1789281492.2176552,
       "updated_at": 1789281504.160327,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_01ef1848",
-      "goal": "Chrome kholo aur YouTube par Python tutorial search karo.",
-      "status": "ACTIVE",
-      "created_at": 1789281497.0388024,
-      "updated_at": 1789281497.0388024,
       "completed_at": null,
       "checkpoints": []
     },
@@ -414,133 +562,6 @@
       "updated_at": 1788767783.9934435,
       "completed_at": 1788767783.9934435,
       "checkpoints": []
-    },
-    {
-      "task_id": "task_a31c2d74",
-      "goal": "Create a test folder",
-      "status": "SUCCESS",
-      "created_at": 1788767775.4979498,
-      "updated_at": 1788767783.805739,
-      "completed_at": 1788767783.805739,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_0910f8a5",
-      "goal": "Calculator open karo, 25 multiply 30 karo aur answer batao.",
-      "status": "ACTIVE",
-      "created_at": 1788767518.044205,
-      "updated_at": 1788767518.044205,
-      "completed_at": null,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_32b77e79",
-      "goal": "Deploy personal website",
-      "status": "ACTIVE",
-      "created_at": 1788767364.768111,
-      "updated_at": 1788767364.768111,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_paused",
-          "created_at": 1788767364.7579489
-        }
-      ]
-    },
-    {
-      "task_id": "task_44c84591",
-      "goal": "Test agent crash containment",
-      "status": "FAILED",
-      "created_at": 1788767364.6144855,
-      "updated_at": 1788767364.7235682,
-      "completed_at": 1788767364.7235682,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_5a4c7cb2",
-      "goal": "Run independent parallel tasks",
-      "status": "SUCCESS",
-      "created_at": 1788767364.5170708,
-      "updated_at": 1788767364.5792456,
-      "completed_at": 1788767364.5792456,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_33d934e4",
-      "goal": "Check system node or python",
-      "status": "SUCCESS",
-      "created_at": 1788767364.3891938,
-      "updated_at": 1788767364.480831,
-      "completed_at": 1788767364.480831,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_b7d9b286",
-      "goal": "Create a test folder",
-      "status": "SUCCESS",
-      "created_at": 1788767355.9212513,
-      "updated_at": 1788767364.3013783,
-      "completed_at": 1788767364.3013783,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_1d3422d1",
-      "goal": "Deploy personal website",
-      "status": "ACTIVE",
-      "created_at": 1788767237.4789062,
-      "updated_at": 1788767237.4789062,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_paused",
-          "created_at": 1788767237.462705
-        }
-      ]
-    },
-    {
-      "task_id": "task_8e0be047",
-      "goal": "Test agent crash containment",
-      "status": "FAILED",
-      "created_at": 1788767237.294991,
-      "updated_at": 1788767237.4259603,
-      "completed_at": 1788767237.4259603,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_cbcf2151",
-      "goal": "Run independent parallel tasks",
-      "status": "SUCCESS",
-      "created_at": 1788767237.1928492,
-      "updated_at": 1788767237.263798,
-      "completed_at": 1788767237.263798,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_18b778b9",
-      "goal": "Check system node or python",
-      "status": "SUCCESS",
-      "created_at": 1788767237.0701184,
-      "updated_at": 1788767237.160602,
-      "completed_at": 1788767237.160602,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_c7bce369",
-      "goal": "Create a test folder",
-      "status": "SUCCESS",
-      "created_at": 1788767228.436925,
-      "updated_at": 1788767236.9770381,
-      "completed_at": 1788767236.9770381,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_d1c017d8",
-      "goal": "Deploy personal website",
-      "status": "ACTIVE",
-      "created_at": 1788766633.555249,
-      "updated_at": 1788766633.555249,
-      "completed_at": null,
-      "checkpoints": [
-        {
-          "name": "checkpoint_paused",
-          "created_at": 1788766633.5385737
+    }
+  ]
+}

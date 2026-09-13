@@ -746,12 +746,37 @@ class NovaMasterPlanner:
         """
         Converts user message into structured GoalObject.
         Uses NovaConversationEngine if available, falls back to GoalModel extraction.
+        Cognitive OS 5.0: Enhanced with Goal vs Entity disambiguation and Intent Simulator.
         """
         session_ctx = self._session_contexts.get(session_id, {})
+
+        # 5.0 Goal vs Entity Disambiguation (Spec Section 8)
+        domains_override = None
+        target_app_override = None
+        try:
+            from modules.nova_intent_simulator import get_intent_simulator, GoalVsEntityDisambiguator
+            action_type, entity = GoalVsEntityDisambiguator.disambiguate(user_message)
+            sim_res = get_intent_simulator().simulate(user_message, session_ctx)
+            cand = sim_res.chosen
+            logger.info("[MASTER_PLANNER] 5.0 Intent: %s", sim_res.diagnostic_string)
+            if cand.target_type == "CODE_PROJECT":
+                domains_override = ["CODE"]
+                target_app_override = None  # Do NOT open desktop app when asked to build/code!
+            elif cand.intent == "OPEN_APP" and cand.target_type == "LOCAL_APPLICATION":
+                domains_override = ["SYSTEM"]
+                target_app_override = cand.target
+        except Exception as _sim_e:
+            logger.debug("[MASTER_PLANNER] 5.0 Intent disambiguation note: %s", _sim_e)
+
         try:
             from modules.nova_conversation_engine import get_conversation_engine
             ce = get_conversation_engine()
-            return ce.understand(user_message, session_ctx)
+            res = ce.understand(user_message, session_ctx)
+            if domains_override:
+                res.domain_class = domains_override
+            if target_app_override is not None:
+                res.target_application = target_app_override
+            return res
         except Exception as e:
             logger.debug("[MASTER_PLANNER] ConversationEngine note: %s", e)
 
@@ -759,12 +784,14 @@ class NovaMasterPlanner:
         try:
             from modules.nova_goal_planner import extract_goal_model
             gm = extract_goal_model(user_message)
+            domain_class = domains_override or self._classify_domain(user_message)
+            target_app = target_app_override if target_app_override is not None else gm.target_application
             return GoalObject(
                 goal=user_message,
                 user_input=user_message,
-                environment=gm.target_application or "",
-                domain_class=self._classify_domain(user_message),
-                target_application=gm.target_application,
+                environment=target_app or "",
+                domain_class=domain_class,
+                target_application=target_app,
                 target_files=gm.target_files,
                 constraints=gm.constraints,
                 verification_required=gm.verification_requirement,

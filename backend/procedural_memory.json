@@ -1,0 +1,49 @@
+{
+  "start_dev_project": {
+    "procedure_name": "start_dev_project",
+    "description": "Start development server in VS Code",
+    "trigger_phrases": [
+      "project start karo",
+      "start dev server",
+      "npm run dev",
+      "run project"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "open_vscode",
+        "tool": "developer_agent",
+        "params": {
+          "path": "{project_path}"
+        }
+      },
+      {
+        "step": 2,
+        "action": "focus_terminal",
+        "tool": "developer_agent",
+        "params": {}
+      },
+      {
+        "step": 3,
+        "action": "run_command",
+        "tool": "developer_agent",
+        "params": {
+          "cmd": "npm run dev"
+        }
+      }
+    ],
+    "preconditions": [
+      "project_folder_exists"
+    ],
+    "verification_step": {
+      "action": "check_port",
+      "params": {
+        "port": 3000,
+        "url": "http://localhost:3000"
+      }
+    },
+    "created_at": 1789283601.5545774,
+    "usage_count": 1,
+    "confidence": 0.95
+  }
+}

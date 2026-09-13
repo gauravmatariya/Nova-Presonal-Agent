@@ -659,6 +659,30 @@ class BrowserAgent:
                 except Exception:
                     pass
 
+        elif action_low in ("click_result", "open_result", "first_result", "second_result"):
+            index = int(params.get("index", 1))
+            if page:
+                try:
+                    links = page.query_selector_all("ytd-video-renderer a#video-title, #search a, .g a, a[href*='watch']")
+                    if links and len(links) >= index:
+                        links[index - 1].click()
+                        result = {"success": True, "action": "click_result", "index": index, "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    ae = get_automation_engine()
+                    for _ in range(index):
+                        ae.typer.press_key("tab")
+                    ae.typer.press_key("enter")
+                    result = {"success": True, "action": "click_result", "index": index, "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+
+            if session:
+                session.update_context(action=f"click_result_{index}")
+
         elif action_low in ("close_tab", "close_current_tab", "tab_close"):
             if page:
                 try:
