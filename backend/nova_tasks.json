@@ -2,6 +2,24 @@
   "version": "2.0",
   "tasks": [
     {
+      "task_id": "task_e8fb760a",
+      "goal": "Test Recovery",
+      "status": "FAILED",
+      "created_at": 1789284187.1720297,
+      "updated_at": 1789284187.7021596,
+      "completed_at": 1789284187.7021596,
+      "checkpoints": []
+    },
+    {
+      "task_id": "task_fb0d5a92",
+      "goal": "Create CD project with calculator",
+      "status": "SUCCESS",
+      "created_at": 1789284183.2486906,
+      "updated_at": 1789284183.3614569,
+      "completed_at": 1789284183.3614569,
+      "checkpoints": []
+    },
+    {
       "task_id": "task_a213756a",
       "goal": "Test Recovery",
       "status": "FAILED",
@@ -543,24 +561,6 @@
       "created_at": 1788767784.129576,
       "updated_at": 1788767784.2301638,
       "completed_at": 1788767784.2301638,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_4d3be918",
-      "goal": "Run independent parallel tasks",
-      "status": "SUCCESS",
-      "created_at": 1788767784.0330584,
-      "updated_at": 1788767784.0995636,
-      "completed_at": 1788767784.0995636,
-      "checkpoints": []
-    },
-    {
-      "task_id": "task_3fde29ec",
-      "goal": "Check system node or python",
-      "status": "SUCCESS",
-      "created_at": 1788767783.8977382,
-      "updated_at": 1788767783.9934435,
-      "completed_at": 1788767783.9934435,
       "checkpoints": []
     }
   ]
