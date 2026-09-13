@@ -193,6 +193,58 @@ WEBSITE_MAP: dict = {
 }
 
 # ══════════════════════════════════════════════════════════════════
+# PLATFORM SEARCH URL MAP — for "X par Y search karo" intent
+# ══════════════════════════════════════════════════════════════════
+
+SEARCH_URL_MAP: dict = {
+    "youtube":       "https://www.youtube.com/results?search_query={query}",
+    "google":        "https://www.google.com/search?q={query}",
+    "amazon":        "https://www.amazon.in/s?k={query}",
+    "flipkart":      "https://www.flipkart.com/search?q={query}",
+    "github":        "https://github.com/search?q={query}",
+    "stackoverflow": "https://stackoverflow.com/search?q={query}",
+    "stack overflow":"https://stackoverflow.com/search?q={query}",
+    "reddit":        "https://www.reddit.com/search/?q={query}",
+    "linkedin":      "https://www.linkedin.com/search/results/all/?keywords={query}",
+    "twitter":       "https://twitter.com/search?q={query}",
+    "x":             "https://x.com/search?q={query}",
+    "spotify":       "https://open.spotify.com/search/{query}",
+    "pinterest":     "https://www.pinterest.com/search/pins/?q={query}",
+    "netflix":       "https://www.netflix.com/search?q={query}",
+}
+
+# ══════════════════════════════════════════════════════════════════
+# SEARCH-ON-PLATFORM / ACTION-INTENT PATTERNS
+# ══════════════════════════════════════════════════════════════════
+# Detects "YouTube par Jethalal search karo", "Chrome me Instagram search karo",
+# "Amazon par shoes dhundho", etc.  Runs BEFORE site/app open matching.
+
+# Pattern: <platform> par/pe/me/mein <query> search/dhundh/khoj karo
+# OR: <query> <platform> par/pe/me search karo
+_SEARCH_ON_PLATFORM_PATTERN = re.compile(
+    r"(?:"
+    # Form 1: <platform> par/pe/me <query> <search_verb>
+    r"(?P<plat1>\w+)\s+(?:par|pe|mein|me|pe|pr)\s+(?P<q1>.+?)\s+(?:search|dhundh[o]?|khoj[o]?|find)\s*(?:karo?|kar\s+do|kar\s+na|karna)?"
+    r"|"
+    # Form 2: <platform> pe/par <search_verb> <query>
+    r"(?P<plat2>\w+)\s+(?:par|pe|mein|me|pr)\s+(?:search|dhundh[o]?|khoj[o]?)\s+(?:karo?\s+)?(?P<q2>.+)"
+    r"|"
+    # Form 3: <query> <platform> par/pe search karo
+    r"(?P<q3>.+?)\s+(?P<plat3>\w+)\s+(?:par|pe|mein|me|pr)\s+(?:search|dhundh[o]?|khoj[o]?)\s*(?:karo?|kar\s+do)?"
+    r"|"
+    # Form 4: "search <query> on <platform>" / "search for <query> on <platform>"
+    r"search\s+(?:for\s+)?(?P<q4>.+?)\s+(?:on|in)\s+(?P<plat4>\w+)"
+    r")",
+    re.IGNORECASE,
+)
+
+# Pattern: "Chrome me X search karo" — browser-environment override
+_BROWSER_ENV_SEARCH_PATTERN = re.compile(
+    r"(?P<browser>chrome|browser|edge|firefox|brave|opera)\s+(?:mein|me|m)\s+(?P<query>.+?)\s+(?:search|dhundh[o]?|khoj[o]?|find)\s*(?:karo?|kar\s+do|kar\s+na)?",
+    re.IGNORECASE,
+)
+
+# ══════════════════════════════════════════════════════════════════
 # INTENT PATTERNS
 # ══════════════════════════════════════════════════════════════════
 
@@ -1135,8 +1187,91 @@ class NovaRouter:
         self._ctrl = get_os_controller()
 
     # ── PUBLIC ENTRY POINT ─────────────────────────────────────────
-    def route(self, message: str) -> dict:
+    # ── PUBLIC ENTRY POINT ─────────────────────────────────────────
+    def route(self, message: str, session_id: str = "default") -> dict:
         msg = message.strip()
+
+        # ══════════════════════════════════════════════════════════
+        # STEP 0: CONVERSATIONAL CONTEXT & CONTINUITY RESOLUTION
+        # ══════════════════════════════════════════════════════════
+        # Resolves:
+        #   - Short follow-ups ("Banao" -> active coffee website goal)
+        #   - Requirement updates ("Dark theme rakhna" -> stored in active context)
+        #   - Negative constraints ("Backend mat chhedna" -> stored in active context)
+        #   - Corrections ("Blue nahi black karo" -> updated in active context)
+        #   - Pronoun references ("Usko VS Code me kholo", "Usme calculator code likho")
+        #   - Action continuations ("Ab run karo", "Error fix karo", "Ab test karo")
+        # ══════════════════════════════════════════════════════════
+        resolved_utt = None
+        try:
+            from modules.nova_conversation_engine import get_conversation_engine
+            ce = get_conversation_engine()
+            resolved_utt = ce.resolve_conversational_utterance(msg, session_id=session_id)
+        except Exception as _ce_err:
+            logger.debug(f"[ROUTER] Conversation resolution note: {_ce_err}")
+
+        if resolved_utt:
+            # 1. Requirement addition during active task
+            if resolved_utt.intent_type == "requirement_update":
+                req_val = resolved_utt.resolved_text.split(":")[-1].strip()
+                logger.info(f"[ROUTER] requirement_update noted: {resolved_utt.resolved_text}")
+                return {
+                    "intent":       "chat",
+                    "action":       "note_requirement",
+                    "target":       None,
+                    "site_name":    None,
+                    "confirmation": None,
+                    "result":       {"success": True, "requirements": resolved_utt.accumulated_requirements},
+                    "speak":        f"Theek hai Boss! {req_val} requirement add kar li. Aur koi requirement hai ya shuru karoon?",
+                    "plan":         None,
+                    "plan_result":  None,
+                    "requirements": resolved_utt.accumulated_requirements,
+                    "negative_constraints": resolved_utt.negative_constraints,
+                }
+
+            # 2. Negative constraint addition
+            if resolved_utt.intent_type == "constraint_update":
+                cons_val = resolved_utt.resolved_text.split(":")[-1].strip()
+                logger.info(f"[ROUTER] constraint_update noted: {resolved_utt.resolved_text}")
+                return {
+                    "intent":       "chat",
+                    "action":       "note_constraint",
+                    "target":       None,
+                    "site_name":    None,
+                    "confirmation": None,
+                    "result":       {"success": True, "constraints": resolved_utt.negative_constraints},
+                    "speak":        f"Samajh gayi Boss! {cons_val} dhyan rakhungi.",
+                    "plan":         None,
+                    "plan_result":  None,
+                    "requirements": resolved_utt.accumulated_requirements,
+                    "negative_constraints": resolved_utt.negative_constraints,
+                }
+
+            # 3. Task continuation (e.g. "Banao" -> active coffee website goal)
+            if resolved_utt.is_continuation and (resolved_utt.active_goal or resolved_utt.target_entity):
+                effective_goal = resolved_utt.resolved_text
+                logger.info(f"[ROUTER] Continuation resolved to active goal -> multi_step: '{effective_goal[:80]}'")
+                try:
+                    from modules.nova_context_engine import get_target_memory, ConversationState
+                    get_target_memory().get_active_context(session_id).transition_state(ConversationState.FOLLOW_UP, "Continuation requested")
+                except Exception:
+                    pass
+                return {
+                    "intent":       "multi_step",
+                    "action":       "orchestrate",
+                    "target":       effective_goal,
+                    "goal":         effective_goal,
+                    "result":       None,
+                    "speak":        None,
+                    "plan":         None,
+                    "plan_result":  None,
+                    "requirements": resolved_utt.accumulated_requirements,
+                    "negative_constraints": resolved_utt.negative_constraints,
+                }
+
+            # 4. Use resolved text if pronouns were substituted
+            if resolved_utt.resolved_text and resolved_utt.resolved_text != msg:
+                msg = resolved_utt.resolved_text
 
         # ══════════════════════════════════════════════════════════
         # INTENT GUARD: Creation / Development / Research intent
@@ -1155,6 +1290,26 @@ class NovaRouter:
         # ══════════════════════════════════════════════════════════
         if _is_creation_or_goal_intent(msg):
             logger.info(f"[ROUTER] creation/goal intent detected — routing to Master Planner: '{msg[:60]}'")
+            # Save goal to ActiveContext immediately
+            try:
+                from modules.nova_context_engine import get_target_memory, ConversationState
+                tm = get_target_memory()
+                actx = tm.get_active_context(session_id)
+                actx.set_active_goal(msg)
+                actx.transition_state(ConversationState.GOAL_ESTABLISHED, "Creation intent detected")
+
+                # If folder creation: "Desktop par CD folder banao"
+                m_f = re.search(r'([a-zA-Z0-9_\-\.]+)\s+folder\s+(?:banao|bana|create)', msg, flags=re.IGNORECASE)
+                if m_f:
+                    import os
+                    f_name = m_f.group(1).strip()
+                    f_path = os.path.join(os.path.expanduser("~"), "Desktop", f_name)
+                    actx.current_folder = f_path
+                    actx.current_target = f_path
+                    actx.current_project = f_name
+                    tm.register_target("folder", "Explorer", resource_path=f_path, ownership=session_id)
+            except Exception:
+                pass
             return {
                 "intent":      "multi_step",
                 "action":      "orchestrate",
@@ -1166,13 +1321,21 @@ class NovaRouter:
                 "plan_result": None,
             }
 
+        # ══════════════════════════════════════════════════════════
+        # PRIORITY 0.5: SEARCH-ON-PLATFORM / BROWSER-ENV SEARCH
+        # ══════════════════════════════════════════════════════════
+        search_platform_result = self._detect_search_or_action_intent(msg)
+        if search_platform_result:
+            return search_platform_result
+
         # ── Priority 0: Compound multi-step request ───────────────
-        # Detected BEFORE single-action routing so compound goals are
-        # handled by the orchestrator, not stopped after one sub-agent.
-        # NOTE: The orchestrator is called from chat_stream_endpoint;
-        # we just signal "multi_step" intent here.
         if _is_multi_step(msg):
             logger.info(f"[ROUTER] multi_step detected: '{msg[:60]}'")
+            try:
+                from modules.nova_context_engine import get_target_memory
+                get_target_memory().update_context(session_id=session_id, current_goal=msg)
+            except Exception:
+                pass
             return {
                 "intent":      "multi_step",
                 "action":      "orchestrate",
@@ -1187,43 +1350,38 @@ class NovaRouter:
         # ── Priority 1: Direct URL + open-intent ──────────────────
         url_match = _URL_PATTERN.search(msg)
         if url_match and _OPEN_PATTERNS.search(msg):
-            return self._handle_open_website(url_match.group(0), msg)
+            return self._handle_open_website(url_match.group(0), msg, session_id=session_id)
 
         # ── Priority 1b: Direct URL with no open verb (e.g. "youtube.com") ─
         if url_match and not _OPEN_PATTERNS.search(msg):
-            return self._handle_open_website(url_match.group(0), msg)
+            return self._handle_open_website(url_match.group(0), msg, session_id=session_id)
 
         # ── Priority 2: Known site name + open-intent ─────────────
-        # LOCAL-FIRST: Before opening in browser, check if there's a
-        # locally installed application that matches the entity.
-        # Exception: explicit "website" keyword always forces web.
         site_key = self._detect_site(msg)
         if site_key and _OPEN_PATTERNS.search(msg):
             local_result = self._try_local_first(msg, site_key)
             if local_result is not None:
                 return local_result
-            return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
+            return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key, session_id=session_id)
 
         # ── Priority 2b: Known site name alone (verb-less command) ─
-        # e.g. user just says "YouTube" or "boss YouTube khol"
         if site_key:
             msg_words = msg.lower().split()
             if len(msg_words) <= 6:
                 local_result = self._try_local_first(msg, site_key)
                 if local_result is not None:
                     return local_result
-                return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key)
+                return self._handle_open_website(WEBSITE_MAP[site_key], msg, site_key=site_key, session_id=session_id)
 
         # ── Priority 2c: Known app name + open-intent (app control) ─
-        # e.g. "open chrome", "notepad kholo", "vlc chala"
         if _OPEN_PATTERNS.search(msg):
             app_key = self._detect_app(msg)
             if app_key:
-                return self._handle_open_app(app_key, msg)
+                return self._handle_open_app(app_key, msg, session_id=session_id)
 
         # ── Priority 3: Workspace task (Step 2 — Sub-Agent 2) ─────
         if _WORKSPACE_PATTERNS.search(msg):
-            return self._handle_workspace_task(msg)
+            return self._handle_workspace_task(msg, session_id=session_id)
 
         # ── Priority 4: WhatsApp message (Step 4 — Sub-Agent 4) ───
         if _WHATSAPP_PATTERNS.search(msg):
@@ -1270,19 +1428,27 @@ class NovaRouter:
 
     # ── OS TASK HANDLER ────────────────────────────────────────────
     def _handle_open_website(self, url: str, original_msg: str,
-                              site_key: Optional[str] = None) -> dict:
+                              site_key: Optional[str] = None,
+                              session_id: str = "default") -> dict:
         site_name = site_key.title() if site_key else url
         confirmation = f"Boss, main {site_name} open kar rahi hoon! Ek second..."
         result = self._ctrl.open_website(url)
         if result.get("success"):
             try:
                 from modules.nova_context_engine import get_target_memory
-                get_target_memory().register_target(
+                tm = get_target_memory()
+                tm.register_target(
                     target_type="website" if site_key else "url",
                     application="chrome",
                     tab_title=site_name,
                     page_url=url,
                     metadata={"site_key": site_key or "", "url": url}
+                )
+                tm.update_context(
+                    session_id=session_id,
+                    current_url=url,
+                    current_target=site_name or url,
+                    current_application="chrome",
                 )
             except Exception:
                 pass
@@ -1345,19 +1511,13 @@ class NovaRouter:
             pass
         return None
 
-    def _try_local_first(self, msg: str, site_key: str) -> Optional[dict]:
+    def _try_local_first(self, msg: str, site_key: str, session_id: str = "default") -> Optional[dict]:
         """
         LOCAL-FIRST decision logic for known site names.
         
         Checks if the entity has a locally installed application.
         Returns a routed dict (to _handle_open_app) if LOCAL app found with HIGH confidence.
         Returns None if web should be used (app not installed or "website" explicitly requested).
-        
-        Rules:
-          - "instagram website kholo" → None (explicit web keyword) → caller uses web
-          - "instagram chalao" + Instagram installed → _handle_open_app result
-          - "youtube kholo" → None (YouTube is web-only) → caller uses web
-          - "spotify chalao" + Spotify installed → _handle_open_app result
         """
         msg_lower = msg.lower()
 
@@ -1386,24 +1546,63 @@ class NovaRouter:
                     "[ROUTER] LOCAL-FIRST: '%s' resolved to installed app '%s' (confidence=%.2f)",
                     site_key, app_name, resolution.confidence,
                 )
-                return self._handle_open_app(app_name, msg)
+                return self._handle_open_app(app_name, msg, session_id=session_id)
         except Exception as e:
             logger.debug("[ROUTER] _try_local_first error (falling back to web): %s", e)
 
         return None
 
-    def _handle_open_app(self, app_name: str, original_msg: str) -> dict:
+    def _handle_open_app(self, app_name: str, original_msg: str, session_id: str = "default") -> dict:
         """Route an app-open command through NovaOSController.open_app()."""
         confirmation = f"Boss, {app_name.title()} open kar rahi hoon!"
         result = self._ctrl.open_app(app_name)
+
+        # ── VERIFICATION: Check that the opened app matches what was requested ──
+        if result.get("success"):
+            opened_app = (result.get("app") or "").lower().strip()
+            requested_app = app_name.lower().strip()
+            # If the result message mentions a DIFFERENT app, it's a wrong-app launch
+            opened_msg = (result.get("message") or "").lower()
+            if opened_app and requested_app and opened_app != requested_app:
+                # Check if the message indicates a different app was opened
+                if opened_app not in requested_app and requested_app not in opened_app:
+                    logger.warning(
+                        f"[ROUTER] VERIFICATION FAILED: requested '{app_name}' "
+                        f"but opened '{result.get('app')}' — marking as failure"
+                    )
+                    result["success"] = False
+                    result["message"] = (
+                        f"Wrong app opened: {result.get('app')} instead of {app_name}. "
+                        f"Application '{app_name}' may not be installed."
+                    )
+
+        # ── FALLBACK: If local app launch failed and entity has a WEBSITE_MAP entry,
+        #    automatically fall back to opening the website instead of returning error.
+        if not result.get("success"):
+            site_key = app_name.lower().strip()
+            if site_key in WEBSITE_MAP:
+                logger.info(
+                    f"[ROUTER] Local app '{app_name}' not available — "
+                    f"falling back to website: {WEBSITE_MAP[site_key]}"
+                )
+                return self._handle_open_website(
+                    WEBSITE_MAP[site_key], original_msg, site_key=site_key, session_id=session_id
+                )
+
         if result.get("success"):
             try:
                 from modules.nova_context_engine import get_target_memory
-                get_target_memory().register_target(
+                tm = get_target_memory()
+                tm.register_target(
                     target_type="application",
                     application=app_name,
                     window_title=app_name.title(),
                     metadata={"app": app_name}
+                )
+                tm.update_context(
+                    session_id=session_id,
+                    current_application=app_name,
+                    current_target=app_name,
                 )
             except Exception:
                 pass
@@ -1421,7 +1620,7 @@ class NovaRouter:
         }
 
     # ── WORKSPACE TASK HANDLER (Step 2) ───────────────────────────
-    def _handle_workspace_task(self, message: str) -> dict:
+    def _handle_workspace_task(self, message: str, session_id: str = "default") -> dict:
         """
         Full Step 2 pipeline:
           1. NovaPlanner generates a JSON plan (LLM or rule-based)
@@ -1459,6 +1658,46 @@ class NovaRouter:
 
             # ── Step D: Build Hinglish confirmation ───────────────
             speak = _build_workspace_confirmation(plan, plan_result, folder_name)
+
+            # ── Step E: TargetMemory Writeback for conversational chaining ──
+            target_path = plan_result.get("results", [{}])[0].get("path", "") if plan_result.get("results") else ""
+            if plan_result.get("success") and target_path:
+                try:
+                    import os as _os
+                    from modules.nova_context_engine import get_target_memory
+                    tm = get_target_memory()
+                    resolved_folder_name = folder_name or _os.path.basename(target_path.replace("\\", "/").rstrip("/"))
+                    if _os.path.isdir(target_path):
+                        tm.update_context(
+                            session_id=session_id,
+                            current_folder=target_path,
+                            current_project=resolved_folder_name,
+                            current_target=f"{resolved_folder_name} folder",
+                        )
+                        tm.register_target(
+                            target_type="folder",
+                            application="explorer",
+                            resource_path=target_path,
+                            ownership=session_id,
+                            metadata={"name": resolved_folder_name, "path": target_path}
+                        )
+                    else:
+                        tm.update_context(
+                            session_id=session_id,
+                            current_file=target_path,
+                            current_folder=_os.path.dirname(target_path),
+                            current_project=resolved_folder_name,
+                            current_target=target_path,
+                        )
+                        tm.register_target(
+                            target_type="file",
+                            application="editor",
+                            resource_path=target_path,
+                            ownership=session_id,
+                            metadata={"name": _os.path.basename(target_path), "path": target_path}
+                        )
+                except Exception as _wte:
+                    logger.debug(f"[ROUTER] Workspace target writeback error: {_wte}")
 
             logger.info(
                 f"[ROUTER] workspace_task complete: "
@@ -1940,6 +2179,113 @@ class NovaRouter:
             if key in msg_lower:
                 return key
         return None
+
+    # ══════════════════════════════════════════════════════════════
+    # SEARCH-ON-PLATFORM & BROWSER-ENV SEARCH DETECTION
+    # ══════════════════════════════════════════════════════════════
+
+    def _detect_search_or_action_intent(self, message: str) -> Optional[dict]:
+        """
+        Detects search/action intent on a specific platform or browser.
+        Runs BEFORE site/app open matching to prevent open-only behavior.
+
+        Examples:
+          "YouTube par Jethalal search karo"  → search Jethalal on YouTube
+          "Chrome me Instagram search karo"   → search Instagram in Chrome
+          "Amazon par shoes dhundho"           → search shoes on Amazon
+          "search Python tutorials on YouTube" → search on YouTube
+
+        Returns a routed dict or None if no search-on-platform intent.
+        """
+        msg_lower = message.lower().strip()
+
+        # ── Check 1: Browser-environment search ("Chrome me X search karo") ──
+        m_browser = _BROWSER_ENV_SEARCH_PATTERN.search(msg_lower)
+        if m_browser:
+            browser = m_browser.group("browser").strip()
+            query = m_browser.group("query").strip()
+            if query and len(query) > 1:
+                # Search query in browser → Google search
+                import urllib.parse
+                search_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+                logger.info(
+                    f"[ROUTER] BROWSER_ENV_SEARCH: browser={browser} query='{query}' → {search_url}"
+                )
+                return self._handle_search_on_platform(
+                    platform="google", query=query,
+                    search_url=search_url, original_msg=message,
+                )
+
+        # ── Check 2: Platform-specific search ("YouTube par X search karo") ──
+        m_plat = _SEARCH_ON_PLATFORM_PATTERN.search(msg_lower)
+        if m_plat:
+            # Extract platform and query from whichever form matched
+            platform = (
+                m_plat.group("plat1") or m_plat.group("plat2")
+                or m_plat.group("plat3") or m_plat.group("plat4") or ""
+            ).strip().lower()
+            query = (
+                m_plat.group("q1") or m_plat.group("q2")
+                or m_plat.group("q3") or m_plat.group("q4") or ""
+            ).strip()
+
+            # Only proceed if we have a valid platform in SEARCH_URL_MAP or WEBSITE_MAP
+            if platform and query and len(query) > 1:
+                if platform in SEARCH_URL_MAP:
+                    import urllib.parse
+                    search_url = SEARCH_URL_MAP[platform].replace(
+                        "{query}", urllib.parse.quote_plus(query)
+                    )
+                    logger.info(
+                        f"[ROUTER] SEARCH_ON_PLATFORM: platform={platform} "
+                        f"query='{query}' → {search_url}"
+                    )
+                    return self._handle_search_on_platform(
+                        platform=platform, query=query,
+                        search_url=search_url, original_msg=message,
+                    )
+                elif platform in WEBSITE_MAP:
+                    # Known site but no search URL template → fall back to Google site-search
+                    import urllib.parse
+                    site_url = WEBSITE_MAP[platform]
+                    search_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}+site:{site_url.replace('https://', '').replace('http://', '').rstrip('/')}"
+                    logger.info(
+                        f"[ROUTER] SEARCH_ON_PLATFORM (via Google site:): "
+                        f"platform={platform} query='{query}' → {search_url}"
+                    )
+                    return self._handle_search_on_platform(
+                        platform=platform, query=query,
+                        search_url=search_url, original_msg=message,
+                    )
+
+        return None
+
+    def _handle_search_on_platform(
+        self, platform: str, query: str, search_url: str, original_msg: str
+    ) -> dict:
+        """
+        Execute a search-on-platform action: open the platform's search URL
+        with the user's query pre-filled.
+        """
+        site_name = platform.title()
+        confirmation = f"Boss, {site_name} par '{query}' search kar rahi hoon!"
+        result = self._ctrl.open_website(search_url)
+        speak = (
+            f"Ho gaya Boss! {site_name} par '{query}' search kar diya. Results dekho! 🔍"
+            if result.get("success")
+            else f"Boss, {site_name} par search nahi ho paya: {result.get('message', 'error')}"
+        )
+        logger.info(
+            f"[ROUTER] web_task:search_on_platform → {platform}/{query} "
+            f"| success={result.get('success')}"
+        )
+        return {
+            "intent": "os_task", "action": "search_on_platform",
+            "target": search_url, "site_name": site_name,
+            "confirmation": confirmation, "result": result,
+            "speak": speak, "plan": None, "plan_result": None,
+            "search_query": query, "search_platform": platform,
+        }
 
 
 # ══════════════════════════════════════════════════════════════════

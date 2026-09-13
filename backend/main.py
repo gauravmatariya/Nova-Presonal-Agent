@@ -1344,6 +1344,28 @@ _ACTION_PROMPT_SUPPLEMENT = (
 
 
 
+def _record_memory_and_turn(
+    session_id: str,
+    user_message: str,
+    assistant_reply: str = "",
+    actions: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Records user and assistant utterances to memory and TargetMemory ActiveContext."""
+    try:
+        mem = get_memory()
+        if user_message:
+            mem.add(session_id, "user", user_message)
+        if assistant_reply:
+            mem.add(session_id, "assistant", assistant_reply)
+    except Exception as me:
+        logger.debug(f"[MEMORY] record error: {me}")
+    try:
+        from modules.nova_context_engine import get_target_memory
+        get_target_memory().record_turn(session_id or "default", user_message, assistant_reply, actions=actions)
+    except Exception as te:
+        logger.debug(f"[TARGET_MEMORY] record_turn error: {te}")
+
+
 @app.post("/api/chat", tags=["ai"])
 def chat_endpoint(req: ChatRequest):
     """
@@ -1367,8 +1389,9 @@ def chat_endpoint(req: ChatRequest):
     # ══════════════════════════════════════════════════════════════
     if _NOVA_ROUTER_AVAILABLE:
         try:
+            sess_id = req.session_id or "default"
             router = get_nova_router()
-            route_result = router.route(req.message)
+            route_result = router.route(req.message, session_id=sess_id)
 
             # ── Sub-Agent 0 (UPGRADED): NovaMasterPlanner 30-Step God-Tier Loop ──
             # NovaMasterPlanner is the canonical God-Tier coordinator:
@@ -1879,9 +1902,10 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                 try:
                     _stream_loop = asyncio.get_event_loop()
                     _stream_router = get_nova_router()
+                    _stream_sess_id = req.session_id or "default"
                     # Router may call Groq (network I/O) — run in thread pool
                     _route_result = await _stream_loop.run_in_executor(
-                        None, lambda: _stream_router.route(req.message)
+                        None, lambda: _stream_router.route(req.message, session_id=_stream_sess_id)
                     )
                     _intent = _route_result.get("intent", "chat")
 
@@ -1961,13 +1985,13 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                 summary = event.get("summary", {})
                                 logger.info(f"STREAM [{req.session_id}] master planner done: {summary}")
                                 final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task verified aur complete!"
-                                memory.add(req.session_id, "assistant", final_speak)
+                                _record_memory_and_turn(req.session_id or "default", req.message, final_speak, actions=all_actions)
                                 yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate, 'summary': summary})}\n\n"
                                 return
 
                         # If we exit the loop without a done event, emit done anyway
                         final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task complete!"
-                        memory.add(req.session_id, "assistant", final_speak)
+                        _record_memory_and_turn(req.session_id or "default", req.message, final_speak, actions=all_actions)
                         yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate})}\n\n"
                         return
 
@@ -1981,7 +2005,7 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                    "system_control_task"):
 
                         _speak_text = _route_result.get("speak") or "Ho gaya Boss!"
-                        memory.add(req.session_id, "assistant", _speak_text)
+                        _record_memory_and_turn(req.session_id or "default", req.message, _speak_text)
 
                         # Build actions list for the frontend action badge
                         if _intent == "workspace_task":
@@ -2094,8 +2118,8 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                 if i < len(sentences) - 1:
                     await asyncio.sleep(0.02)
 
-            # Save full reply to memory
-            memory.add(req.session_id, "assistant", clean_reply)
+            # Save full reply to memory & active context
+            _record_memory_and_turn(req.session_id or "default", req.message, clean_reply)
 
             # Emit done signal
             yield f"data: {json.dumps({'type': 'done', 'full_text': clean_reply, 'provider': BRAIN_CONFIG.get('provider', 'local')})}\n\n"

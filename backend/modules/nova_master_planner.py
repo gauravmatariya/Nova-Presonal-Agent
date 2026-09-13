@@ -538,18 +538,49 @@ class NovaMasterPlanner:
             }
             self._inject_resume_context(session_id, resume_context)
 
-        # ── Step 2-3: UNDERSTAND + RESOLVE_CONTEXT ───────────────
+        # ── Step 2-3: UNDERSTAND + RESOLVE_CONTEXT + QUALITY GATE ─
         goal_obj = self._understand(user_message, session_id)
         yield {"type": "event", "event": "GOAL_UNDERSTOOD", "goal": goal_obj.to_dict()}
 
         # Register in multitasking engine
         self._multitasking.register_goal(goal_obj.goal_id, goal_obj.goal, session_id, priority=TaskPriority.NORMAL)
+        try:
+            from modules.nova_context_engine import get_target_memory, ConversationState
+            tm = get_target_memory()
+            actx = tm.get_active_context(session_id)
+            actx.current_goal = goal_obj.goal
+            actx.current_task_id = goal_obj.goal_id
+            if goal_obj.target_application:
+                actx.current_application = goal_obj.target_application
+            if goal_obj.target_files:
+                actx.current_file = goal_obj.target_files[-1]
+            actx.transition_state(ConversationState.UNDERSTANDING, "Goal understood")
+        except Exception as _ctx_e:
+            logger.debug("[MASTER_PLANNER] Initial ActiveContext note: %s", _ctx_e)
+
+        # Context Assembler & Quality Gate (Spec Section 7, 8, 75)
+        try:
+            from modules.nova_context_assembler import get_context_assembler
+            casm = get_context_assembler()
+            ctx_pkt = casm.assemble_packet(user_message, session_id=session_id)
+            score, is_sufficient, clarif_q = casm.quality_gate.evaluate(ctx_pkt)
+            yield {
+                "type": "event",
+                "event": "CONTEXT_QUALITY_EVALUATED",
+                "completeness_score": score,
+                "is_sufficient": is_sufficient,
+            }
+            if not is_sufficient and clarif_q and not getattr(goal_obj, "is_followup", False):
+                yield {"type": "clarification_needed", "question": clarif_q, "goal": goal_obj.to_dict()}
+                return
+        except Exception as _qg_e:
+            logger.debug("[MASTER_PLANNER] QualityGate note: %s", _qg_e)
 
         # Natural language status update
         domain_str = "/".join(goal_obj.domain_class) if goal_obj.domain_class else "general"
         yield {
             "type": "sentence",
-            "text": f"Samajh liya Sir \u2014 {domain_str} task hai. Plan bana rahi hoon...",
+            "text": f"Samajh liya Sir — {domain_str} task hai. Plan bana rahi hoon...",
         }
 
 
@@ -560,6 +591,12 @@ class NovaMasterPlanner:
             return
 
         # ── Step 6-7: DECOMPOSE + CREATE_DAG ─────────────────────
+        try:
+            from modules.nova_context_engine import get_target_memory, ConversationState
+            get_target_memory().get_active_context(session_id).transition_state(ConversationState.PLANNING, "Decomposing DAG")
+        except Exception:
+            pass
+
         graph = self._decompose_goal(goal_obj)
         if graph is None:
             yield {"type": "sentence", "text": "Boss, is request ko plan mein convert nahi kar payi. Thoda aur detail mein bolo?"}
@@ -586,7 +623,7 @@ class NovaMasterPlanner:
             return
 
         # ── Steps 10-11: PROMPT_CREATOR + VALIDATE ───────────────
-        self._enhance_packets_via_prompt_creator(graph)
+        self._enhance_packets_via_prompt_creator(graph, session_id=session_id)
         yield {"type": "event", "event": "PACKETS_VALIDATED", "task_count": len(graph.nodes)}
         yield {
             "type": "sentence",
@@ -594,6 +631,12 @@ class NovaMasterPlanner:
         }
 
         # ── Steps 12-25: DISPATCH + MONITOR + VERIFY + RECOVER ───
+        try:
+            from modules.nova_context_engine import get_target_memory, ConversationState
+            get_target_memory().get_active_context(session_id).transition_state(ConversationState.EXECUTING, "Executing DAG")
+        except Exception:
+            pass
+
         # Delegate to NovaOrchestrator which already implements the full
         # execute_graph loop with recovery, replanning, and TVA integration.
         orchestrator = self._get_orchestrator()
@@ -800,19 +843,47 @@ class NovaMasterPlanner:
 
     # ── Steps 10-11: Prompt Creator Enhancement ────────────────────
 
-    def _enhance_packets_via_prompt_creator(self, graph: Any) -> None:
+    def _enhance_packets_via_prompt_creator(self, graph: Any, session_id: str = "default") -> None:
         """
         Routes each specialist task through PromptCreatorAgent to produce
         specialist-optimized task packets (Spec Sections 16-18, GAP-2).
         Gracefully skips if PromptCreator unavailable.
+        Injects ActiveContext (requirements, constraints, project, goal) into inputs.
         """
         try:
             from modules.agents.prompt_creator import PromptCreatorAgent
+            from modules.nova_context_engine import get_target_memory
             pc = PromptCreatorAgent()
+            actx = get_target_memory().get_active_context(session_id)
+            requirements = list(getattr(actx, "requirements", []))
+            neg_constraints = list(getattr(actx, "negative_constraints", []))
+            active_project = getattr(actx, "current_project", "") or getattr(actx, "current_folder", "")
+            active_goal = getattr(actx, "current_goal", "")
+
             for node in graph.nodes.values():
                 if not node.agent_id or node.agent_id in ("", "none", "action_engine"):
                     continue
                 try:
+                    node_inputs = dict(node.params if hasattr(node, "params") and isinstance(node.params, dict) else getattr(node, "inputs", {}))
+                    if requirements:
+                        node_inputs["requirements"] = requirements
+                    if active_project:
+                        node_inputs["project_path"] = active_project
+                    if active_goal:
+                        node_inputs["overall_goal"] = active_goal
+
+                    # Inject known-good operational strategy from AgentStrategyMemory
+                    try:
+                        from modules.memory import MemoryManager
+                        mm = MemoryManager()
+                        tool_name = node.tool or ""
+                        domain_name = getattr(node, "domain", "general")
+                        pref_strat = mm.get_preferred_agent_strategy(node.agent_id, domain_name, tool_name)
+                        if pref_strat:
+                            node_inputs["preferred_strategy"] = pref_strat
+                    except Exception:
+                        pass
+
                     if hasattr(pc, "enhance_task_node"):
                         pc.enhance_task_node(node)
                     elif hasattr(pc, "create_task_packet"):
@@ -821,14 +892,18 @@ class NovaMasterPlanner:
                             "objective": node.description,
                             "agent_id": node.agent_id,
                             "tool": node.tool,
-                            "inputs": node.params if hasattr(node, "params") else getattr(node, "inputs", {}),
-                            "constraints": [],
+                            "inputs": node_inputs,
+                            "constraints": neg_constraints,
                             "risk_level": getattr(node, "risk", "LOW"),
                             "expected_output": node.expected_result or "",
                         })
-                        if enhanced and isinstance(enhanced, dict):
+                        if enhanced:
+                            enh_dict = enhanced.to_dict() if hasattr(enhanced, "to_dict") else (enhanced if isinstance(enhanced, dict) else {})
+                            ctx_info = enh_dict.get("context", {})
                             if hasattr(node, "inputs") and isinstance(node.inputs, dict):
-                                node.inputs.update(enhanced.get("context", {}))
+                                node.inputs.update(ctx_info)
+                            if hasattr(node, "params") and isinstance(node.params, dict):
+                                node.params.update(ctx_info)
                 except Exception as ne:
                     logger.debug("[MASTER_PLANNER] PromptCreator note for %r: %s", node.task_id, ne)
         except Exception as e:
@@ -958,7 +1033,7 @@ class NovaMasterPlanner:
         except Exception as e:
             logger.debug("[MASTER_PLANNER] Episodic save note: %s", e)
 
-        # Update TargetMemory for live conversational continuity
+        # Update TargetMemory & ActiveContext for live conversational continuity
         try:
             from modules.nova_context_engine import get_target_memory
             tm = get_target_memory()
@@ -967,6 +1042,25 @@ class NovaMasterPlanner:
             if goal_obj.target_files:
                 for f in goal_obj.target_files:
                     tm.register_target("file", goal_obj.target_application or "system", resource_path=f, ownership=session_id)
+            # Update ActiveContext
+            actx = tm.get_active_context(session_id)
+            actx.current_goal = goal_obj.goal
+            actx.current_task_id = goal_obj.goal_id
+            if project_path:
+                actx.current_project = project_path
+                actx.current_folder = project_path
+                actx.current_target = project_path
+            if goal_obj.target_application:
+                actx.current_application = goal_obj.target_application
+            if goal_obj.target_files:
+                actx.current_file = goal_obj.target_files[-1]
+            if certificate.is_success:
+                actx.completed_actions.append({"goal": goal_obj.goal, "ts": time.time()})
+                actx.last_result = {"status": "SUCCESS", "goal": goal_obj.goal}
+            else:
+                actx.failed_actions.append({"goal": goal_obj.goal, "ts": time.time()})
+                actx.last_result = {"status": "FAILED", "goal": goal_obj.goal}
+            tm.update_context(session_id=session_id)
         except Exception as te:
             logger.debug("[MASTER_PLANNER] TargetMemory update note: %s", te)
 

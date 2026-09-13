@@ -34,7 +34,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("nova.target_resolver")
 
@@ -207,7 +207,7 @@ _ALIAS_MAP: Dict[str, str] = {
 }
 
 # Web-only entities — these should NEVER be resolved to local apps
-_WEB_ONLY_ENTITIES: set = {
+_WEB_ONLY_ENTITIES: Set[str] = {
     "youtube", "gmail", "google", "bing", "duckduckgo", "github",
     "stackoverflow", "twitter", "x", "facebook", "linkedin", "reddit",
     "pinterest", "tiktok", "netflix", "amazon prime", "hotstar",
@@ -447,7 +447,7 @@ class TargetResolutionEngine:
             return TargetResolution(
                 entity=primary_entity,
                 canonical_name=canonical,
-                resolved_target=rec.get("executable_path", rec.get("display_name", canonical)),
+                resolved_target=rec.get("executable_path") or rec.get("executablePath") or rec.get("display_name") or rec.get("displayName", canonical),
                 type=TargetType.LOCAL_APPLICATION,
                 confidence=confidence,
                 confidence_level=self._confidence_level(confidence),
@@ -455,8 +455,8 @@ class TargetResolutionEngine:
                 source=rec.get("source", "registry"),
                 is_installed=True,
                 is_running=is_running,
-                executable_path=rec.get("executable_path", ""),
-                app_id=rec.get("app_id", ""),
+                executable_path=rec.get("executable_path") or rec.get("executablePath", ""),
+                app_id=rec.get("app_id") or rec.get("appId", ""),
                 metadata=rec,
             )
 
@@ -549,63 +549,102 @@ class TargetResolutionEngine:
         Returns AppRecord dict or None.
         """
         registry = self._get_registry()
-        name_lower = canonical_name.lower()
+        name_lower = canonical_name.lower().strip()
+        if not name_lower:
+            return None
+
+        def _rec_display_name(rec) -> str:
+            if hasattr(rec, "display_name") and rec.display_name:
+                return str(rec.display_name)
+            if hasattr(rec, "to_dict"):
+                d = rec.to_dict()
+                return str(d.get("displayName") or d.get("display_name") or "")
+            if isinstance(rec, dict):
+                return str(rec.get("displayName") or rec.get("display_name") or "")
+            return ""
+
+        def _rec_aliases(rec) -> List[str]:
+            if hasattr(rec, "aliases") and rec.aliases:
+                return list(rec.aliases)
+            if hasattr(rec, "to_dict"):
+                d = rec.to_dict()
+                return list(d.get("aliases") or [])
+            if isinstance(rec, dict):
+                return list(rec.get("aliases") or [])
+            return []
+
+        def _rec_app_id(rec, default_id: str = "") -> str:
+            if hasattr(rec, "app_id") and rec.app_id:
+                return str(rec.app_id)
+            if hasattr(rec, "to_dict"):
+                d = rec.to_dict()
+                return str(d.get("appId") or d.get("app_id") or default_id)
+            if isinstance(rec, dict):
+                return str(rec.get("appId") or rec.get("app_id") or default_id)
+            return default_id
+
+        def _to_rec_dict(rec) -> Dict[str, Any]:
+            if hasattr(rec, "to_dict"):
+                return rec.to_dict()
+            return dict(rec)
 
         # 1. Exact display name match
         for rec in registry.values():
-            rec_dict = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
-            if rec_dict.get("display_name", "").lower() == name_lower:
-                return rec_dict
+            dname = _rec_display_name(rec).lower()
+            if dname and dname == name_lower:
+                return _to_rec_dict(rec)
 
         # 2. Alias match
         for rec in registry.values():
-            rec_dict = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
-            aliases = rec_dict.get("aliases", [])
+            aliases = _rec_aliases(rec)
             if any(a.lower() == name_lower for a in aliases):
-                return rec_dict
+                return _to_rec_dict(rec)
 
         # 3. App ID match
+        target_app_id = name_lower.replace(" ", "_")
         for app_id, rec in registry.items():
-            rec_dict = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
-            if app_id == name_lower.replace(" ", "_"):
-                return rec_dict
+            if app_id.lower() == target_app_id or _rec_app_id(rec).lower() == target_app_id:
+                return _to_rec_dict(rec)
 
-        # 4. Partial display name match (for fuzzy resolution)
+        # 4. Partial word-overlap match (strict: all query words must match)
         name_words = set(name_lower.split())
         best_match = None
-        best_score = 0
+        best_score = 0.0
         for rec in registry.values():
-            rec_dict = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
-            dname = rec_dict.get("display_name", "").lower()
+            dname = _rec_display_name(rec).lower()
+            if not dname:
+                continue
             dname_words = set(dname.split())
             common = name_words & dname_words
-            if common and len(common) >= max(1, len(name_words) - 1):
+            if common and len(common) >= len(name_words):
                 score = len(common) / max(len(name_words), len(dname_words))
-                if score > best_score and score >= 0.5:
+                if score > best_score and score >= 0.6:
                     best_score = score
-                    best_match = rec_dict
+                    best_match = _to_rec_dict(rec)
         if best_match:
             return best_match
 
-        # 5. Substring match on display name
-        for rec in registry.values():
-            rec_dict = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
-            dname = rec_dict.get("display_name", "").lower()
-            if name_lower in dname or dname in name_lower:
-                if len(name_lower) > 3:  # avoid matching single letters
-                    return rec_dict
+        # 5. Substring match on display name (strict: length >= 3, no empty strings)
+        if len(name_lower) >= 3:
+            for rec in registry.values():
+                dname = _rec_display_name(rec).lower()
+                if dname and len(dname) >= 3:
+                    if name_lower == dname or name_lower in dname:
+                        return _to_rec_dict(rec)
 
         return None
 
     def _find_running_app(self, canonical_name: str) -> Optional[Dict[str, Any]]:
         """Check if app is currently running. Returns running app info or None."""
         running = self._get_running_apps()
-        name_lower = canonical_name.lower()
+        name_lower = canonical_name.lower().strip()
+        if not name_lower or len(name_lower) < 2:
+            return None
         for app in running:
             if isinstance(app, dict):
-                dname = app.get("display_name", "").lower()
-                proc = app.get("process_name", "").lower()
-                if name_lower in dname or name_lower in proc:
+                dname = (app.get("display_name") or app.get("displayName") or "").lower()
+                proc = (app.get("process_name") or app.get("processName") or "").lower()
+                if (dname and name_lower in dname) or (proc and name_lower in proc):
                     return app
         return None
 

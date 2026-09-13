@@ -58,12 +58,15 @@ class ConversationContext:
     """
     session_id: str
     current_goal: str = ""
+    current_project: str = ""
     current_target: str = ""        # last resolved file/folder/app
     current_application: str = ""
     current_file: str = ""
     current_folder: str = ""
     current_url: str = ""
     current_artifact: str = ""
+    requirements: List[str] = field(default_factory=list)
+    negative_constraints: List[str] = field(default_factory=list)
     last_domain: List[str] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
@@ -86,6 +89,8 @@ class ConversationContext:
         if result.get("current_file"):
             self.current_file = result["current_file"]
             self.current_target = result["current_file"]
+        if result.get("current_project"):
+            self.current_project = result["current_project"]
         if result.get("current_application"):
             self.current_application = result["current_application"]
         self.updated_at = time.time()
@@ -94,11 +99,14 @@ class ConversationContext:
         return {
             "session_id": self.session_id,
             "current_goal": self.current_goal,
+            "current_project": self.current_project,
             "current_target": self.current_target,
             "current_application": self.current_application,
             "current_file": self.current_file,
             "current_folder": self.current_folder,
             "current_url": self.current_url,
+            "requirements": list(self.requirements),
+            "negative_constraints": list(self.negative_constraints),
             "last_domain": self.last_domain,
             "history_count": len(self.history),
             "updated_at": self.updated_at,
@@ -154,6 +162,130 @@ class ConversationGoalObject:
 
 
 # ══════════════════════════════════════════════════════════════════
+# Resolved Utterance & Conversational Resolution Patterns
+# ══════════════════════════════════════════════════════════════════
+
+@dataclass
+class ResolvedUtterance:
+    """
+    Result of resolving a conversational utterance against ActiveContext.
+    Enables short follow-ups ('banao', 'run karo', 'usko kholo') to execute
+    without asking 'Kya banao?'.
+    """
+    original_text: str
+    resolved_text: str
+    is_continuation: bool = False
+    is_interruption: bool = False
+    is_correction: bool = False
+    reference_resolved: bool = False
+    active_goal: str = ""
+    target_entity: str = ""
+    accumulated_requirements: List[str] = field(default_factory=list)
+    negative_constraints: List[str] = field(default_factory=list)
+    confidence: str = "HIGH"  # HIGH | MEDIUM | LOW
+    intent_type: str = "general"  # continue_task | action_on_target | requirement_update | correction | interruption | chat | new_task
+    explanation: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "original_text": self.original_text,
+            "resolved_text": self.resolved_text,
+            "is_continuation": self.is_continuation,
+            "is_interruption": self.is_interruption,
+            "is_correction": self.is_correction,
+            "reference_resolved": self.reference_resolved,
+            "active_goal": self.active_goal,
+            "target_entity": self.target_entity,
+            "accumulated_requirements": list(self.accumulated_requirements),
+            "negative_constraints": list(self.negative_constraints),
+            "confidence": self.confidence,
+            "intent_type": self.intent_type,
+            "explanation": self.explanation,
+        }
+
+
+# Pure continuation commands: single words or short affirmative phrases meaning "execute/proceed with active goal"
+_PURE_CONTINUATION_PATTERNS = re.compile(
+    r"^(?:haan\s+|ok\s+|okay\s+|theek\s+hai\s+|ha\s+|ji\s+)?"
+    r"(banao|banado|bana\s+do|bana\s+dijiye|bana|karo|kardo|kar\s+do|chalao|chalado|chala\s+do|"
+    r"continue|carry\s+on|aage\s+badho|aage\s+karo|start\s+karo|start|execute|execute\s+karo|"
+    r"poora\s+karo|khatam\s+karo|proceed|next|ab\s+ye\s+karo|iske\s+baad|wahi\s+karo|same\s+karo|"
+    r"chalu\s+karo|shuru\s+karo|kar\s+dijiye|ab\s+banao|ab\s+karo)[.!?]?$",
+    re.IGNORECASE,
+)
+
+# Action commands on active project/target (e.g. "Ab run karo", "Error fix karo", "Ab test karo", "Deploy karo")
+_ACTION_CONTINUATION_PATTERNS = [
+    # Run/execute
+    (re.compile(r"^(?:ab\s+)?(?:isko\s+|usko\s+)?(?:ek\s+baar\s+)?(?:run|chalao|execute)(?:\s+karo|\s+kar\s+do)?[.!?]?$", re.IGNORECASE), "run"),
+    # Test/verify
+    (re.compile(r"^(?:ab\s+)?(?:isko\s+|usko\s+)?(?:test|verify|check)(?:\s+karo|\s+kar\s+do)?[.!?]?$", re.IGNORECASE), "test"),
+    # Fix error / debug
+    (re.compile(r"^(?:error\s+(?:aa\s+raha\s+hai\s+)?(?:fix|theek)\s+karo|fix\s+(?:it|karo|kar\s+do)|theek\s+karo|bug\s+fix\s+karo)[.!?]?$", re.IGNORECASE), "fix"),
+    # Deploy
+    (re.compile(r"^(?:phir\s+|ab\s+)?(?:isko\s+|usko\s+)?deploy(?:\s+karo|\s+kar\s+do)?[.!?]?$", re.IGNORECASE), "deploy"),
+    # Git / GitHub push
+    (re.compile(r"^(?:github|git)\s+(?:par|pe)?\s*push(?:\s+karo|\s+kar\s+do)?[.!?]?$", re.IGNORECASE), "push"),
+]
+
+# Negative constraint patterns ("backend mat chhedna", "existing UI mat todna", "sirf frontend change karna")
+_NEGATIVE_CONSTRAINT_PATTERNS = re.compile(
+    r"\b(?:"
+    r"(?:backend|database|db|server|existing\s+ui|ui|design|code)\s+(?:mat|don'?t|never|nahi)\s+(?:chhedna|todna|badalna|change|touch|delete|modify)|"
+    r"(?:mat|don'?t|never|nahi)\s+(?:chhedna|todna|badalna|change\s+karna|touch|delete)\s+(?:backend|database|db|server|existing\s+ui|ui|design|code)?|"
+    r"sirf\s+(?:frontend|ui|client|page)\s+(?:change\s+karna|rakhna|bana)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Correction patterns ("nahi blue hatao, black rakho", "blue nahi black karo", "nahi black karo", "replace X with Y")
+_CORRECTION_PATTERNS = re.compile(
+    r"^(?:"
+    r"(?P<old0>\w+)\s+nahi[,\s]+(?P<new0>.+?)(?:\s+karo|\s+rakho)?|"
+    r"(?:nahi|nhi|no)[,\s]+(?P<old1>\w+)\s+(?:hatao|delete\s+karo|remove\s+karo)[,\s]+(?P<new1>.+?)\s+(?:rakho|karo|daalo|use\s+karo)|"
+    r"(?:nahi|nhi|no)[,\s]+(?P<old2>\w+)\s+nahi\s+(?P<new2>.+?)(?:\s+karo|\s+rakho)?|"
+    r"(?:nahi|nhi|no)[,\s]+(?P<new3>.+?)\s+(?:rakho|karo|daalo|use\s+karo)|"
+    r"(?:nahi|nhi|no)[,\s]+(?P<new4>.+)"
+    r")[.!?]?$",
+    re.IGNORECASE,
+)
+
+# Requirement addition hints when an active task is running
+_REQUIREMENT_HINTS = re.compile(
+    r"\b("
+    r"dark\s+theme|light\s+theme|dark\s+mode|light\s+mode|responsive|mobile\s+friendly|"
+    r"animation|navbar|nav\s+bar|menu|header|footer|hero\s+section|sidebar|"
+    r"clean\s+ui|modern\s+ui|minimalist|minimal|"
+    r"python\s+me|python\s+mein|javascript\s+me|react\s+me|html\s+css\s+me|"
+    r"black\s+color|white\s+color|blue\s+color|red\s+color|"
+    r"login\s+page|signup\s+page|contact\s+form|about\s+us"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_REQUIREMENT_STRUCTURE = re.compile(
+    r"^(?:is(?:me|mein)?\s+|aur\s+)?"
+    r"(?P<req>.+?)\s+"
+    r"(?:rakhna|rakho|hona\s+chahiye|bhi\s+hona\s+chahiye|bhi\s+add\s+karo|bhi|daal\s+do|daalo|add\s+karo|use\s+karna)[.!?]?$",
+    re.IGNORECASE,
+)
+
+# Interruption queries that ask about system status or casual questions
+_INTERRUPTION_QUERIES = re.compile(
+    r"^(?:waise\s+|by\s+the\s+way\s+|accha\s+)?"
+    r"(?:kya\s+)?(?:bluetooth|wifi|internet|battery|sound|volume|time|weather|mausam)\s+"
+    r"(?:on\s+hai|off\s+hai|kaisa\s+hai|kitna\s+hai|chal\s+raha\s+hai|check\s+karo)[?.]?$",
+    re.IGNORECASE,
+)
+
+# Resume task specific queries ("coffee wala continue karo", "wapas coffee website pe aao")
+_RESUME_SPECIFIC_TASK = re.compile(
+    r"^(?:ab\s+|wapas\s+)?(?P<hint>.+?)\s+(?:wala|wali|pe|par)?\s*(?:continue|resume|wapas\s+shuru|aage\s+badhao)(?:\s+karo)?$",
+    re.IGNORECASE,
+)
+
+
+# ══════════════════════════════════════════════════════════════════
 # Nova Conversation Engine
 # ══════════════════════════════════════════════════════════════════
 
@@ -178,6 +310,278 @@ class NovaConversationEngine:
 
     # ── Public API ────────────────────────────────────────────────
 
+    def resolve_conversational_utterance(
+        self,
+        text: str,
+        session_id: str = "default",
+    ) -> ResolvedUtterance:
+        """
+        Main Conversational Reference & Continuity Resolver.
+        Translates short user utterances ('banao', 'run karo', 'usko kholo')
+        into fully-qualified, context-aware command strings.
+
+        Spec Sections 3, 4, 5, 10, 11, 13, 14, 19, 20, 21:
+          - "Banao" -> Continues active goal (e.g. coffee website creation)
+          - "Dark theme rakhna" -> Adds requirement to active goal
+          - "Nahi black karo" -> Corrects requirement
+          - "Backend mat chhedna" -> Adds negative constraint
+          - "Usko VS Code me kholo" -> Resolves 'usko' to active folder/target
+          - "Usme calculator ka code likho" -> Resolves 'usme' to active project
+          - "Waise Bluetooth on hai?" -> Pauses active task, allows interruption
+          - "Coffee wala continue karo" -> Resumes paused coffee task
+        """
+        raw = text.strip()
+        session = self._get_or_create_session(session_id)
+
+        # Pull active context from TargetMemory
+        active_ctx = None
+        try:
+            from modules.nova_context_engine import get_target_memory
+            active_ctx = get_target_memory().get_active_context(session_id)
+        except Exception as te:
+            logger.debug("[CONVERSATION_ENGINE] ActiveContext lookup note: %s", te)
+
+        # Sync active_ctx fields onto session
+        current_goal = getattr(active_ctx, "current_goal", "") or session.current_goal
+        current_project = getattr(active_ctx, "current_project", "") or session.current_project
+        current_folder = getattr(active_ctx, "current_folder", "") or session.current_folder
+        current_file = getattr(active_ctx, "current_file", "") or session.current_file
+        current_target = getattr(active_ctx, "current_target", "") or session.current_target
+        requirements = list(getattr(active_ctx, "requirements", [])) or list(session.requirements)
+        negative_constraints = list(getattr(active_ctx, "negative_constraints", [])) or list(session.negative_constraints)
+
+        # ── 1. Check Specific Task Resumption ("Coffee wala continue karo", "wapas ... pe aao") ──
+        m_resume = _RESUME_SPECIFIC_TASK.match(raw)
+        if m_resume:
+            hint = m_resume.group("hint").strip()
+            resumed_goal = ""
+            if active_ctx:
+                resumed_goal = active_ctx.resume_task(hint)
+            if not resumed_goal:
+                # Try episodic store via TaskResumeEngine
+                try:
+                    from modules.nova_task_resume_engine import get_resume_engine
+                    ep = get_resume_engine().find_episode(raw, session.to_dict())
+                    if ep:
+                        resumed_goal = ep.goal
+                        if active_ctx:
+                            active_ctx.current_goal = ep.goal
+                            if ep.project_path:
+                                active_ctx.current_project = ep.task_name
+                                active_ctx.current_folder = ep.project_path
+                                active_ctx.current_target = ep.project_path
+                except Exception as re_err:
+                    logger.debug("[CONVERSATION_ENGINE] Task resume lookup note: %s", re_err)
+
+            if resumed_goal:
+                resolved_text = f"Continue task: {resumed_goal}"
+                logger.info("[CONVERSATION_ENGINE] Resumed task '%s' -> %s", hint, resolved_text)
+                return ResolvedUtterance(
+                    original_text=raw,
+                    resolved_text=resolved_text,
+                    is_continuation=True,
+                    active_goal=resumed_goal,
+                    accumulated_requirements=requirements,
+                    negative_constraints=negative_constraints,
+                    confidence="HIGH",
+                    intent_type="continue_task",
+                    explanation=f"Resumed previous task matching '{hint}'",
+                )
+
+        # ── 2. Check Negative Constraints ("Backend mat chhedna", "existing UI mat todna") ──
+        m_neg = _NEGATIVE_CONSTRAINT_PATTERNS.search(raw)
+        if m_neg:
+            constraint_text = m_neg.group(0).strip()
+            if active_ctx:
+                active_ctx.add_negative_constraint(constraint_text)
+            if constraint_text not in session.negative_constraints:
+                session.negative_constraints.append(constraint_text)
+            logger.info("[CONVERSATION_ENGINE] Negative constraint added: '%s'", constraint_text)
+            return ResolvedUtterance(
+                original_text=raw,
+                resolved_text=f"Constraint noted: {constraint_text}",
+                is_continuation=True,
+                active_goal=current_goal,
+                accumulated_requirements=requirements,
+                negative_constraints=session.negative_constraints,
+                confidence="HIGH",
+                intent_type="constraint_update",
+                explanation=f"Recorded negative constraint: '{constraint_text}'",
+            )
+
+        # ── 3. Check Corrections ("Nahi blue hatao, black rakho", "blue nahi black karo", "nahi black karo") ──
+        m_corr = _CORRECTION_PATTERNS.match(raw)
+        if m_corr and current_goal:
+            old_item = (m_corr.group("old0") or m_corr.group("old1") or m_corr.group("old2") or "").strip()
+            new_item = (m_corr.group("new0") or m_corr.group("new1") or m_corr.group("new2") or m_corr.group("new3") or m_corr.group("new4") or "").strip()
+            if new_item:
+                if active_ctx:
+                    active_ctx.correct_requirement(old_item, new_item)
+                    requirements = list(active_ctx.requirements)
+                    session.requirements = list(requirements)
+                else:
+                    if old_item:
+                        session.requirements = [r for r in session.requirements if old_item.lower() not in r.lower()]
+                    session.requirements.append(new_item)
+                    requirements = list(session.requirements)
+                logger.info("[CONVERSATION_ENGINE] Correction applied: replaced '%s' with '%s'", old_item, new_item)
+                return ResolvedUtterance(
+                    original_text=raw,
+                    resolved_text=f"Updated requirement for {current_goal}: {new_item}" + (f" (removed {old_item})" if old_item else ""),
+                    is_continuation=True,
+                    is_correction=True,
+                    active_goal=current_goal,
+                    accumulated_requirements=requirements,
+                    negative_constraints=negative_constraints,
+                    confidence="HIGH",
+                    intent_type="correction",
+                    explanation=f"Applied user correction replacing '{old_item}' with '{new_item}'",
+                )
+
+        # ── 4. Check Pure Continuation Commands ("Banao", "Karo", "Continue", "Aage badho") ──
+        # If user says "Banao." while an active goal exists (e.g. coffee website), resolve to the goal!
+        if _PURE_CONTINUATION_PATTERNS.match(raw):
+            if current_goal:
+                full_goal = current_goal
+                req_parts = []
+                if requirements:
+                    req_parts.append(f"Requirements: {', '.join(requirements)}")
+                if negative_constraints:
+                    req_parts.append(f"Constraints: {', '.join(negative_constraints)}")
+                if req_parts:
+                    full_goal += f" ({'; '.join(req_parts)})"
+
+                logger.info(
+                    "[CONVERSATION_ENGINE] Pure continuation '%s' resolved to active goal: '%s'",
+                    raw, full_goal
+                )
+                return ResolvedUtterance(
+                    original_text=raw,
+                    resolved_text=full_goal,
+                    is_continuation=True,
+                    active_goal=current_goal,
+                    target_entity=current_project or current_target,
+                    accumulated_requirements=requirements,
+                    negative_constraints=negative_constraints,
+                    confidence="HIGH",
+                    intent_type="continue_task",
+                    explanation=f"Resolved short command '{raw}' against active goal '{current_goal}'",
+                )
+
+        # ── 5. Check Action Continuations on Active Project/Target ("Ab run karo", "Error fix karo", "Ab test karo") ──
+        for action_pat, action_name in _ACTION_CONTINUATION_PATTERNS:
+            if action_pat.match(raw):
+                target = current_file or current_project or current_folder or current_target or current_goal
+                if target:
+                    if action_name == "run":
+                        resolved_text = f"Run and execute active target: {target}"
+                    elif action_name == "test":
+                        resolved_text = f"Test and verify active target: {target}"
+                    elif action_name == "fix":
+                        resolved_text = f"Fix error in active target: {target}"
+                    elif action_name == "deploy":
+                        resolved_text = f"Deploy active target: {target}"
+                    elif action_name == "push":
+                        resolved_text = f"Push active target {target} to GitHub"
+                    else:
+                        resolved_text = f"{action_name.title()} active target: {target}"
+
+                    logger.info(
+                        "[CONVERSATION_ENGINE] Action '%s' on active target: '%s'",
+                        action_name, target
+                    )
+                    return ResolvedUtterance(
+                        original_text=raw,
+                        resolved_text=resolved_text,
+                        is_continuation=True,
+                        active_goal=current_goal,
+                        target_entity=target,
+                        accumulated_requirements=requirements,
+                        negative_constraints=negative_constraints,
+                        confidence="HIGH",
+                        intent_type="action_on_target",
+                        explanation=f"Resolved action '{action_name}' on active target '{target}'",
+                    )
+
+        # ── 6. Check Requirement Additions When an Active Task Exists ──
+        # e.g., "Dark theme rakhna", "Responsive bhi", "Homepage me menu rakhna", "Python me"
+        if current_goal:
+            m_struct = _REQUIREMENT_STRUCTURE.match(raw)
+            m_hints = _REQUIREMENT_HINTS.search(raw)
+            words = raw.split()
+            # If matches requirement hint or structure, and is a concise attribute (<= 7 words)
+            if (m_hints or m_struct) and len(words) <= 7:
+                req_text = m_struct.group("req").strip() if m_struct else raw
+                if active_ctx:
+                    active_ctx.add_requirement(req_text)
+                    requirements = list(active_ctx.requirements)
+                if req_text not in session.requirements:
+                    session.requirements.append(req_text)
+                    requirements = list(session.requirements)
+
+                logger.info(
+                    "[CONVERSATION_ENGINE] Added requirement to goal '%s': '%s'",
+                    current_goal, req_text
+                )
+                return ResolvedUtterance(
+                    original_text=raw,
+                    resolved_text=f"Requirement added for {current_goal}: {req_text}",
+                    is_continuation=True,
+                    active_goal=current_goal,
+                    accumulated_requirements=requirements,
+                    negative_constraints=negative_constraints,
+                    confidence="HIGH",
+                    intent_type="requirement_update",
+                    explanation=f"Added requirement '{req_text}' to active goal '{current_goal}'",
+                )
+
+        # ── 7. Check Task Interruption ("Waise Bluetooth on hai?", "Aaj weather kaisa hai?") ──
+        if current_goal and _INTERRUPTION_QUERIES.match(raw):
+            if active_ctx:
+                active_ctx.pause_task(current_goal)
+            logger.info("[CONVERSATION_ENGINE] Task interruption detected: '%s' (paused active task '%s')", raw, current_goal)
+            return ResolvedUtterance(
+                original_text=raw,
+                resolved_text=raw,
+                is_interruption=True,
+                active_goal=current_goal,
+                accumulated_requirements=requirements,
+                negative_constraints=negative_constraints,
+                confidence="HIGH",
+                intent_type="interruption",
+                explanation="Topic interruption: active task paused for system check / question",
+            )
+
+        # ── 8. Pronoun & Reference Resolution ("Usko VS Code me kholo", "Usme calculator code likho") ──
+        resolved_pronouns = self._resolve_references(raw, session)
+        if resolved_pronouns != raw:
+            logger.info("[CONVERSATION_ENGINE] Pronoun resolved: '%s' -> '%s'", raw, resolved_pronouns)
+            return ResolvedUtterance(
+                original_text=raw,
+                resolved_text=resolved_pronouns,
+                reference_resolved=True,
+                active_goal=current_goal,
+                target_entity=current_project or current_folder or current_file or current_target,
+                accumulated_requirements=requirements,
+                negative_constraints=negative_constraints,
+                confidence="HIGH",
+                intent_type="general",
+                explanation=f"Resolved pronouns/references to active context: {current_target or current_project}",
+            )
+
+        # ── 9. Fallback: Standalone Utterance ──
+        return ResolvedUtterance(
+            original_text=raw,
+            resolved_text=raw,
+            active_goal=current_goal,
+            target_entity=current_target,
+            accumulated_requirements=requirements,
+            negative_constraints=negative_constraints,
+            confidence="MEDIUM",
+            intent_type="new_task" if len(raw.split()) > 3 else "general",
+            explanation="Unmodified utterance",
+        )
+
     def understand(
         self,
         user_message: str,
@@ -186,13 +590,16 @@ class NovaConversationEngine:
     ) -> ConversationGoalObject:
         """
         Main entry: converts raw user_message -> ConversationGoalObject.
-        Uses session_ctx for pronoun resolution.
+        Uses session_ctx and ActiveContext for conversational and pronoun resolution.
         """
         session = self._get_or_create_session(session_id, session_ctx)
 
-        # Step 1: Resolve pronouns / follow-up references
-        resolved_msg = self._resolve_references(user_message, session)
-        is_followup = resolved_msg != user_message
+        # Step 0: Conversational Utterance Resolution (handles 'banao', requirements, corrections)
+        resolved_utt = self.resolve_conversational_utterance(user_message, session_id=session_id)
+
+        # Step 1: Use resolved text
+        resolved_msg = resolved_utt.resolved_text
+        is_followup = resolved_utt.is_continuation or resolved_utt.reference_resolved or (resolved_msg != user_message)
 
         # Step 2: Domain classification
         domains = self.classify_domain(resolved_msg)
@@ -202,10 +609,32 @@ class NovaConversationEngine:
         goal_obj.is_followup = is_followup
         goal_obj.resolved_from_context = is_followup
 
+        # Attach accumulated requirements & negative constraints
+        if resolved_utt.accumulated_requirements:
+            for req in resolved_utt.accumulated_requirements:
+                if req not in goal_obj.constraints:
+                    goal_obj.constraints.append(req)
+        if resolved_utt.negative_constraints:
+            for neg in resolved_utt.negative_constraints:
+                if neg not in goal_obj.constraints:
+                    goal_obj.constraints.append(f"DO NOT: {neg}")
+
         # Step 4: Update session
         session.current_goal = goal_obj.goal
         session.last_domain = domains
         session.add_turn(user_message, goal_obj.to_dict())
+
+        # Also writeback to TargetMemory ActiveContext
+        try:
+            from modules.nova_context_engine import get_target_memory
+            tm = get_target_memory()
+            tm.update_context(
+                session_id=session_id,
+                current_goal=goal_obj.goal,
+                current_target=goal_obj.target_application or session.current_target,
+            )
+        except Exception as te:
+            logger.debug("[CONVERSATION_ENGINE] TargetMemory writeback note: %s", te)
 
         return goal_obj
 
@@ -250,7 +679,7 @@ class NovaConversationEngine:
                 setattr(session, k, v)
         return self._resolve_references(goal_text, session)
 
-    def check_ambiguity(self, goal: str, session_ctx: Dict[str, Any] = None) -> Optional[str]:
+    def check_ambiguity(self, goal: str, session_ctx: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """
         Returns a clarification question ONLY when the request is genuinely ambiguous.
         Rule: do NOT ask if session context provides enough info.
@@ -273,6 +702,13 @@ class NovaConversationEngine:
             session = self._sessions.get(session_id)
             if session:
                 session.update_from_result(result)
+        # Also sync to TargetMemory ActiveContext
+        try:
+            from modules.nova_context_engine import get_target_memory
+            tm = get_target_memory()
+            tm.update_context(session_id=session_id, **result)
+        except Exception:
+            pass
 
     def get_session_context(self, session_id: str) -> Dict[str, Any]:
         """Returns serializable session context for a given session."""
@@ -284,78 +720,121 @@ class NovaConversationEngine:
 
     def _resolve_references(self, text: str, session: ConversationContext) -> str:
         """
-        Replaces pronouns/references with concrete values from session context.
-        Covers: isko, usko, is file ko, us folder ko, that, this, it, yeh, woh
+        Replaces pronouns/references with concrete values from session context & TargetMemory.
+        Covers: isko, usko, isme, usme, yeh, woh, wahi, same, same wala, upar wala, pehle wala,
+        jo abhi banaya, jo kal kiya tha, that project, this file, this folder.
         """
         resolved = text
-        # ── Step 0: Live TargetMemory Resolution (tabs, windows, loop searches, spatial) ──
+
+        # ── Step 0: Pull latest state from TargetMemory ActiveContext ──
+        active_target = session.current_target
+        active_folder = session.current_folder
+        active_file = session.current_file
+        active_project = getattr(session, "current_project", "")
+        active_app = session.current_application
+        act = None
+
         try:
             from modules.nova_context_engine import get_target_memory
             tm = get_target_memory()
-            tm_resolved, tgt = tm.resolve_reference(text, session.session_id)
+            act = tm.get_active_context(session.session_id)
+            if act:
+                active_target = act.current_target or active_target
+                active_folder = act.current_folder or active_folder
+                active_file = act.current_file or active_file
+                active_project = act.current_project or active_project
+                active_app = act.current_application or active_app
+            tm_resolved, _ = tm.resolve_reference(text, session.session_id)
             if tm_resolved != text:
                 resolved = tm_resolved
         except Exception as te:
             logger.debug("[CONVERSATION_ENGINE] TargetMemory resolution note: %s", te)
 
-        # Hinglish pronoun -> target resolution
-        HINGLISH_PATTERNS = [
-            (r'\b(isko|is ko|is file ko|is cheez ko)\b', session.current_file or session.current_target),
-            (r'\b(usko|us ko|us file ko|us cheez ko)\b', session.current_file or session.current_target),
-            (r'\b(is folder ko|us folder ko)\b', session.current_folder or session.current_target),
-            (r'\b(yeh|ye|woh)\s+(file|folder)\b', lambda m: f"{session.current_file or session.current_folder} {m.group(2)}"),
-        ]
-        for pattern, replacement in HINGLISH_PATTERNS:
-            if callable(replacement):
-                resolved = re.sub(pattern, replacement, resolved, flags=re.IGNORECASE)
-            elif replacement:
-                resolved = re.sub(pattern, replacement, resolved, flags=re.IGNORECASE)
+        primary_target = active_file or active_folder or active_project or active_target
 
-        # English pronoun -> target
-        if session.current_file:
-            resolved = re.sub(r'\b(this file|that file|the file)\b', session.current_file, resolved, flags=re.IGNORECASE)
-        if session.current_folder:
-            resolved = re.sub(r'\b(this folder|that folder|the folder)\b', session.current_folder, resolved, flags=re.IGNORECASE)
-        if session.current_application:
-            resolved = re.sub(r'\b(this app|that app|the app|this application)\b', session.current_application, resolved, flags=re.IGNORECASE)
+        # ── Step 1: Pronoun substitution (usko, isko, ye, woh) ──
+        # "usko VS Code me kholo" -> "CD folder ko VS Code me kholo"
+        if active_folder:
+            resolved = re.sub(r'\b(us\s+folder\s+ko|is\s+folder\s+ko)\b', lambda m: f"{active_folder} ko", resolved, flags=re.IGNORECASE)
+            resolved = re.sub(r'\b(usko|us\s+ko)\b', lambda m: f"{active_folder} ko", resolved, flags=re.IGNORECASE)
+        elif primary_target:
+            resolved = re.sub(r'\b(usko|us\s+ko|isko|is\s+ko)\b', lambda m: f"{primary_target} ko", resolved, flags=re.IGNORECASE)
 
-        # ── PROJECT-LEVEL RESOLUTION ─────────────────────────────
-        # Handles: "isme", "usi mein", "same project", "us project mein",
-        #          "wahi project", "same code", "usmein"
-        # These resolve to the current project/folder being worked on.
-        _PROJECT_REFS = re.compile(
-            r'\b(isme|is\s+mein|isme\s+bhi|usi\s+mein|us\s+mein|usme|usmein|'
-            r'same\s+project|same\s+code|wahi\s+project|wahi\s+wala|'
-            r'usi\s+project|usi\s+file|is\s+project|is\s+app)\b',
+        if active_file:
+            resolved = re.sub(r'\b(is\s+file\s+ko|us\s+file\s+ko)\b', lambda m: f"{active_file} ko", resolved, flags=re.IGNORECASE)
+            resolved = re.sub(r'\b(isko|is\s+ko)\b', lambda m: f"{active_file} ko", resolved, flags=re.IGNORECASE)
+
+        # ── Step 2: In-container / Project resolution (isme, usme, usi mein, usmein) ──
+        # "usme calculator ka code likho" -> "CD mein calculator ka code likho"
+        container_target = active_project or active_folder or active_file or active_target
+        if container_target:
+            _IN_CONTAINER_REFS = re.compile(
+                r'\b(isme|is\s+mein|isme\s+bhi|usi\s+mein|us\s+mein|usme|usmein|'
+                r'is\s+project\s+me(?:in)?|us\s+project\s+me(?:in)?|is\s+folder\s+me(?:in)?|us\s+folder\s+me(?:in)?)\b',
+                re.IGNORECASE,
+            )
+            resolved = _IN_CONTAINER_REFS.sub(lambda m: f"{container_target} mein", resolved)
+
+        # ── Step 3: English pronouns ──
+        if active_file:
+            resolved = re.sub(r'\b(this\s+file|that\s+file|the\s+file)\b', lambda m: active_file, resolved, flags=re.IGNORECASE)
+        if active_folder:
+            resolved = re.sub(r'\b(this\s+folder|that\s+folder|the\s+folder)\b', lambda m: active_folder, resolved, flags=re.IGNORECASE)
+        if active_app:
+            resolved = re.sub(r'\b(this\s+app|that\s+app|the\s+app|this\s+application)\b', lambda m: active_app, resolved, flags=re.IGNORECASE)
+
+        # ── Step 4: Identity references (wahi, wahi wala, same, same wala, pehle wala, jo abhi banaya) ──
+        _SAME_REFS = re.compile(
+            r'\b(wahi\s+wala|same\s+wala|wahi\s+project|same\s+project|same\s+code|'
+            r'pehle\s+wala|previous\s+one|that\s+project|jo\s+abhi\s+banaya)\b',
             re.IGNORECASE,
         )
-        current_project = (
-            getattr(session, "current_project", "")
-            or session.current_folder
-            or session.current_file
-            or session.current_target
-        )
-        if current_project and _PROJECT_REFS.search(resolved):
-            # Append context annotation rather than replacing (agent can still use natural language)
-            if "[PROJECT_CONTEXT:" not in resolved:
-                resolved = resolved + f" [PROJECT_CONTEXT: {current_project}]"
-                logger.debug(
-                    "[CONVERSATION_ENGINE] Project reference resolved: '%s'",
-                    current_project,
-                )
+        if primary_target and _SAME_REFS.search(resolved):
+            resolved = _SAME_REFS.sub(lambda m: primary_target, resolved)
 
-        # ── TASK RESUME REFERENCE RESOLUTION ─────────────────────
-        # Handles: "woh wala kaam", "kal wala project", "purana wala"
-        # These inject the last known task context.
-        _TASK_REFS = re.compile(
-            r'\b(woh\s+wala\s+kaam|kal\s+wala|purana\s+wala|pehle\s+wala\s+project|'
-            r'last\s+task|previous\s+task|wo\s+project)\b',
+        # ── Step 5: Temporal & Episodic references (Spec Section 18: kal wala, kal jo website, yesterday, parson) ──
+        _TEMPORAL_REFS = re.compile(
+            r'\b(woh\s+wala\s+kaam|kal\s+wala(?:\s+project|\s+task)?|purana\s+wala|pehle\s+wala\s+project|'
+            r'last\s+task|previous\s+task|wo\s+project|yesterday(?:\'s)?\s+(?:task|project|website)?|'
+            r'kal\s+(?:jo\s+)?(?:website|project|kaam|code|app)?\s*(?:banay[ia]|banayi|banaya)\s*(?:th[ia]|thi|tha)?)\b',
             re.IGNORECASE,
         )
-        if _TASK_REFS.search(resolved):
-            last_goal = getattr(session, "last_goal", "") or ""
-            if last_goal and "[TASK_CONTEXT:" not in resolved:
-                resolved = resolved + f" [TASK_CONTEXT: {last_goal[:80]}]"
+        if _TEMPORAL_REFS.search(resolved):
+            try:
+                from modules.nova_task_resume_engine import get_resume_engine
+                now = time.time()
+                # Determine temporal range
+                text_lower = text.lower()
+                time_range = None
+                if "kal" in text_lower or "yesterday" in text_lower:
+                    time_range = (now - 172800, now)
+                elif "parson" in text_lower:
+                    time_range = (now - 259200, now - 86400)
+                elif "aaj" in text_lower or "today" in text_lower:
+                    time_range = (now - 43200, now + 3600)
+
+                ep = get_resume_engine().find_episode(text, session.to_dict())
+                if ep:
+                    ep_target = ep.project_path or ep.task_name or ep.goal
+                    resolved = _TEMPORAL_REFS.sub(lambda m: ep_target, resolved)
+                    logger.info("[CONVERSATION_ENGINE] Historical reference resolved to episode: '%s'", ep_target)
+            except Exception as ep_err:
+                logger.debug("[CONVERSATION_ENGINE] Historical episode lookup note: %s", ep_err)
+
+        # ── Step 6: Candidate Scoring Fallback via ReferentResolutionEngine (Spec Section 6) ──
+        vague_patterns = [r'\b(isko|usko|isme|usme|this|that|it|same|wahi)\b']
+        if any(re.search(pat, resolved, flags=re.IGNORECASE) for pat in vague_patterns):
+            try:
+                from modules.nova_referent_resolver import get_referent_resolver
+                resolver = get_referent_resolver()
+                ctx_to_use = act if 'act' in locals() and act else session
+                res_result = resolver.resolve(text, ctx_to_use)
+                if not res_result.clarification_needed and res_result.resolved_target:
+                    resolved = re.sub(r'\b(isko|usko|isse|usse|it|that|this)\b', lambda m: f"{res_result.resolved_target} ko", resolved, flags=re.IGNORECASE)
+                    resolved = re.sub(r'\b(isme|usme|in this|in that)\b', lambda m: f"{res_result.resolved_target} mein", resolved, flags=re.IGNORECASE)
+                    logger.info("[CONVERSATION_ENGINE] ReferentResolutionEngine resolved '%s' -> '%s'", text, res_result.resolved_target)
+            except Exception as _res_e:
+                logger.debug("[CONVERSATION_ENGINE] Referent resolver fallback note: %s", _res_e)
 
         return resolved
 

@@ -359,6 +359,9 @@ def get_world_state() -> WorldStateModel:
     return _world_state_model
 
 
+get_world_state_model = get_world_state
+
+
 def world_snapshot() -> WorldState:
     """Convenience: get current world state snapshot."""
     return get_world_state().snapshot()

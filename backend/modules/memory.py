@@ -80,12 +80,24 @@ def redact_sensitive_data(text: str) -> str:
 # ═══════════════════════════════════════════════════════════════════
 
 class MemoryType:
-    WORKING      = "WORKING"
-    CONVERSATION = "CONVERSATION"
-    TASK         = "TASK"
-    EPISODIC     = "EPISODIC"
-    LONG_TERM    = "LONG_TERM"
-    SYSTEM       = "SYSTEM"
+    WORKING           = "WORKING"
+    CONVERSATION      = "CONVERSATION"
+    SESSION           = "SESSION"
+    GOAL              = "GOAL"
+    TASK              = "TASK"
+    PROJECT           = "PROJECT"
+    EPISODIC          = "EPISODIC"
+    SEMANTIC          = "SEMANTIC"
+    ENTITY            = "ENTITY"
+    PREFERENCE        = "PREFERENCE"
+    FAILURE           = "FAILURE"
+    DECISION          = "DECISION"
+    CORRECTION        = "CORRECTION"
+    AGENT_PERFORMANCE = "AGENT_PERFORMANCE"
+    WORLD_STATE       = "WORLD_STATE"
+    PROCEDURAL        = "PROCEDURAL"
+    LONG_TERM         = "LONG_TERM"
+    SYSTEM            = "SYSTEM"
 
 
 class MemoryImportance:
@@ -829,6 +841,102 @@ class EpisodicMemoryStore:
 
 
 # ═══════════════════════════════════════════════════════════════════
+# 5b. AGENT STRATEGY & FAILURE LEARNING MEMORY (Spec Section 21-22)
+# ═══════════════════════════════════════════════════════════════════
+
+class AgentStrategyMemoryStore:
+    """
+    Tracks agent execution strategy performance and known-good methods.
+    Allows specialist agents to prefer verified successful strategies (e.g. AppX vs Win32,
+    DOM query vs Accessibility tree) without model fine-tuning.
+    """
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self._lock = threading.RLock()
+        self._init_db()
+
+    def _get_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def _init_db(self):
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS agent_strategies (
+                        agent_id      TEXT NOT NULL,
+                        domain        TEXT NOT NULL,
+                        tool          TEXT NOT NULL,
+                        strategy      TEXT NOT NULL,
+                        success_count INTEGER DEFAULT 0,
+                        failure_count INTEGER DEFAULT 0,
+                        last_error    TEXT,
+                        last_used     REAL NOT NULL,
+                        PRIMARY KEY (agent_id, domain, tool, strategy)
+                    )
+                """)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def record_outcome(
+        self,
+        agent_id: str,
+        domain: str,
+        tool: str,
+        strategy: str,
+        success: bool,
+        error: str = "",
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                if success:
+                    conn.execute("""
+                        INSERT INTO agent_strategies (agent_id, domain, tool, strategy, success_count, failure_count, last_error, last_used)
+                        VALUES (?, ?, ?, ?, 1, 0, '', ?)
+                        ON CONFLICT(agent_id, domain, tool, strategy) DO UPDATE SET
+                            success_count = success_count + 1,
+                            last_used = ?
+                    """, (agent_id, domain, tool, strategy, now, now))
+                else:
+                    err_clean = redact_sensitive_data(error[:200])
+                    conn.execute("""
+                        INSERT INTO agent_strategies (agent_id, domain, tool, strategy, success_count, failure_count, last_error, last_used)
+                        VALUES (?, ?, ?, ?, 0, 1, ?, ?)
+                        ON CONFLICT(agent_id, domain, tool, strategy) DO UPDATE SET
+                            failure_count = failure_count + 1,
+                            last_error = ?,
+                            last_used = ?
+                    """, (agent_id, domain, tool, strategy, err_clean, now, err_clean, now))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_preferred_strategy(self, agent_id: str, domain: str, tool: str) -> Optional[str]:
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                cur = conn.execute("""
+                    SELECT strategy, (success_count - failure_count) as net_score
+                    FROM agent_strategies
+                    WHERE agent_id = ? AND domain = ? AND tool = ?
+                    ORDER BY net_score DESC, last_used DESC
+                    LIMIT 1
+                """, (agent_id, domain, tool))
+                row = cur.fetchone()
+                if row and row["net_score"] >= 0:
+                    return row["strategy"]
+                return None
+            finally:
+                conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════════
 # 6. UNIFIED MEMORY MANAGER (SINGLETON COORDINATOR)
 # ═══════════════════════════════════════════════════════════════════
 
@@ -847,6 +955,7 @@ class MemoryManager:
         self.working_memory = WorkingMemory()
         self.conversation_store: MemoryProvider = SQLiteStore(self.db_path)
         self.episodic_store = EpisodicMemoryStore(self.db_path)
+        self.strategy_store = AgentStrategyMemoryStore(self.db_path)
         self._local_preferences: Dict[str, str] = {}
 
         from modules.nova_resume import TaskStore
@@ -986,6 +1095,51 @@ class MemoryManager:
 
         candidates.sort(key=lambda x: x.get("_rank_score", 0.0), reverse=True)
         return candidates
+
+    def record_agent_strategy(self, agent_id: str, domain: str, tool: str, strategy: str, success: bool, error: str = "") -> None:
+        """Records agent strategy success or failure for operational learning."""
+        self.strategy_store.record_outcome(agent_id, domain, tool, strategy, success, error)
+
+    def get_preferred_agent_strategy(self, agent_id: str, domain: str, tool: str) -> Optional[str]:
+        """Retrieves known-good strategy for given agent, domain, and tool."""
+        return self.strategy_store.get_preferred_strategy(agent_id, domain, tool)
+
+    def resolve_memory_conflict(self, candidates: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Arbitrates conflicting memories based on Spec Section 17 hierarchy:
+          1. Current verified world state (1.0)
+          2. Latest explicit user correction (0.9)
+          3. Latest verified task result (0.8)
+          4. Recent conversation (0.7)
+          5. Older semantic memory (0.5)
+          6. Weak inference (0.3)
+        """
+        if not candidates:
+            return None
+
+        priority_order = {
+            "world_state": 1.0,
+            "user_correction": 0.9,
+            "correction": 0.9,
+            "verified_result": 0.8,
+            "verified": 0.8,
+            "conversation": 0.7,
+            "recent_turn": 0.7,
+            "semantic": 0.5,
+            "preference": 0.5,
+            "inference": 0.3,
+        }
+
+        def score_candidate(cand: Dict[str, Any]) -> float:
+            source = str(cand.get("source", "inference")).lower()
+            base = priority_order.get(source, 0.3)
+            ts = cand.get("timestamp", 0)
+            if ts and (time.time() - ts) < 3600:
+                base += 0.05
+            return base
+
+        sorted_cands = sorted(candidates, key=score_candidate, reverse=True)
+        return sorted_cands[0]
 
     def summarize(self, task_id: Optional[str] = None, session_id: Optional[str] = None) -> str:
         """

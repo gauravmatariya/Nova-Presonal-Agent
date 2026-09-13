@@ -1625,7 +1625,7 @@ def resolve_application_intent(query: str, context: Optional[Dict[str, Any]] = N
     for record in apps.values():
         scores = [_similarity(q, record.normalized_name)] + [_similarity(q, a) for a in record.aliases]
         top = max(scores)
-        if top >= 0.50:
+        if top >= 0.65:
             fuzzy.append((top, record))
     if fuzzy:
         fuzzy.sort(key=lambda x: x[0], reverse=True)
@@ -1747,6 +1747,14 @@ def smart_open_app(
     # 1. Resolve application from Application Intelligence
     res_record = resolve_application_intent(clean_q, context=context)
     record = res_record.record
+
+    # Guard against low-confidence fuzzy matches (e.g. instagram -> calculator)
+    if record and res_record.confidence < 0.60:
+        logger.warning(
+            f"[APP_INTELLIGENCE] Rejecting low-confidence match: '{clean_q}' matched '{record.display_name}' "
+            f"via {res_record.resolution_type} with confidence {res_record.confidence:.2f} (< 0.60 floor)"
+        )
+        record = None
 
     if not record:
         # Check if direct executable in PATH
