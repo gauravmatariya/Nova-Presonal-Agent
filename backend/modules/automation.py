@@ -993,7 +993,7 @@ class ReliableTyper:
 # ═══════════════════════════════════════════════════════════════════
 
 class MouseController:
-    """Safe, calibrated mouse control using pyautogui."""
+    """Safe, calibrated mouse control using pyautogui with native Win32 API fallback."""
 
     def __init__(self):
         self._pag = None
@@ -1004,27 +1004,57 @@ class MouseController:
         except ImportError:
             pass
 
-    def move(self, x: int, y: int, duration: float = 0.2) -> Dict:
-        if not self._pag:
-            return {"success": False, "message": "pyautogui not installed"}
+    def _win32_click(self, x: Optional[int] = None, y: Optional[int] = None, button: str = "left", clicks: int = 1) -> bool:
+        if platform.system() != "Windows":
+            return False
         try:
-            self._pag.moveTo(int(x), int(y), duration=float(duration))
-            return {"success": True, "position": (x, y), "message": f"Moved mouse to ({x}, {y})"}
+            user32 = ctypes.windll.user32
+            if x is not None and y is not None:
+                user32.SetCursorPos(int(x), int(y))
+            time.sleep(0.05)
+            down_flag = 0x0002 if button == "left" else 0x0008
+            up_flag = 0x0004 if button == "left" else 0x0010
+            for _ in range(clicks):
+                user32.mouse_event(down_flag, 0, 0, 0, 0)
+                time.sleep(0.03)
+                user32.mouse_event(up_flag, 0, 0, 0, 0)
+                if clicks > 1:
+                    time.sleep(0.08)
+            return True
         except Exception as e:
-            return {"success": False, "message": str(e)}
+            logger.warning(f"Win32 mouse_event error: {e}")
+            return False
+
+    def move(self, x: int, y: int, duration: float = 0.2) -> Dict:
+        if self._pag:
+            try:
+                self._pag.moveTo(int(x), int(y), duration=float(duration))
+                return {"success": True, "position": (x, y), "message": f"Moved mouse to ({x}, {y})"}
+            except Exception as e:
+                pass
+        if platform.system() == "Windows":
+            try:
+                ctypes.windll.user32.SetCursorPos(int(x), int(y))
+                return {"success": True, "position": (x, y), "message": f"Moved mouse to ({x}, {y}) via Win32", "method": "win32"}
+            except Exception as e:
+                return {"success": False, "message": str(e)}
+        return {"success": False, "message": "pyautogui not installed"}
 
     def click(self, x: Optional[int] = None, y: Optional[int] = None, button: str = "left", clicks: int = 1) -> Dict:
-        if not self._pag:
-            return {"success": False, "message": "pyautogui not installed"}
-        try:
-            if x is not None and y is not None:
-                self._pag.click(int(x), int(y), button=button, clicks=int(clicks))
-                return {"success": True, "message": f"Clicked {button} at ({x}, {y})"}
-            else:
-                self._pag.click(button=button, clicks=int(clicks))
-                return {"success": True, "message": f"Clicked {button} at current cursor"}
-        except Exception as e:
-            return {"success": False, "message": str(e)}
+        if self._pag:
+            try:
+                if x is not None and y is not None:
+                    self._pag.click(int(x), int(y), button=button, clicks=int(clicks))
+                    return {"success": True, "message": f"Clicked {button} at ({x}, {y})"}
+                else:
+                    self._pag.click(button=button, clicks=int(clicks))
+                    return {"success": True, "message": f"Clicked {button} at current cursor"}
+            except Exception as e:
+                pass
+        if platform.system() == "Windows":
+            if self._win32_click(x=x, y=y, button=button, clicks=clicks):
+                return {"success": True, "message": f"Clicked {button} at ({x}, {y}) via Win32", "method": "win32"}
+        return {"success": False, "message": "pyautogui not installed and win32 failed"}
 
     def double_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict:
         return self.click(x=x, y=y, button="left", clicks=2)
@@ -1033,23 +1063,44 @@ class MouseController:
         return self.click(x=x, y=y, button="right", clicks=1)
 
     def scroll(self, clicks: int = 3) -> Dict:
-        if not self._pag:
-            return {"success": False, "message": "pyautogui not installed"}
-        try:
-            self._pag.scroll(int(clicks))
-            return {"success": True, "message": f"Scrolled mouse {clicks} clicks"}
-        except Exception as e:
-            return {"success": False, "message": str(e)}
+        if self._pag:
+            try:
+                self._pag.scroll(int(clicks))
+                return {"success": True, "message": f"Scrolled mouse {clicks} clicks"}
+            except Exception as e:
+                pass
+        if platform.system() == "Windows":
+            try:
+                # MOUSEEVENTF_WHEEL = 0x0800, wheel delta is 120 per notch
+                wheel_delta = int(clicks) * 120
+                ctypes.windll.user32.mouse_event(0x0800, 0, 0, wheel_delta, 0)
+                return {"success": True, "message": f"Scrolled mouse {clicks} clicks via Win32", "method": "win32"}
+            except Exception as e:
+                return {"success": False, "message": str(e)}
+        return {"success": False, "message": "pyautogui not installed and win32 failed"}
 
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int, duration: float = 0.5) -> Dict:
-        if not self._pag:
-            return {"success": False, "message": "pyautogui not installed"}
-        try:
-            self._pag.moveTo(int(start_x), int(start_y))
-            self._pag.dragTo(int(end_x), int(end_y), duration=float(duration), button="left")
-            return {"success": True, "message": f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y})"}
-        except Exception as e:
-            return {"success": False, "message": str(e)}
+        if self._pag:
+            try:
+                self._pag.moveTo(int(start_x), int(start_y))
+                self._pag.dragTo(int(end_x), int(end_y), duration=float(duration), button="left")
+                return {"success": True, "message": f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y})"}
+            except Exception as e:
+                pass
+        if platform.system() == "Windows":
+            try:
+                user32 = ctypes.windll.user32
+                user32.SetCursorPos(int(start_x), int(start_y))
+                time.sleep(0.05)
+                user32.mouse_event(0x0002, 0, 0, 0, 0) # LEFTDOWN
+                time.sleep(duration / 2)
+                user32.SetCursorPos(int(end_x), int(end_y))
+                time.sleep(duration / 2)
+                user32.mouse_event(0x0004, 0, 0, 0, 0) # LEFTUP
+                return {"success": True, "message": f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y}) via Win32", "method": "win32"}
+            except Exception as e:
+                return {"success": False, "message": str(e)}
+        return {"success": False, "message": "pyautogui not installed and win32 failed"}
 
 
 # ═══════════════════════════════════════════════════════════════════

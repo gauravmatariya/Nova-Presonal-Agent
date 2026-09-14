@@ -50,7 +50,34 @@ class ReferentCandidate:
     def compute_total(self, weights: Optional[Dict[str, float]] = None) -> float:
         if weights:
             w = weights
+        elif "semantic_cursor" in self.scores:
+            # 7.0 Resolution Priority Hierarchy (Spec Section 8): SEMANTIC CURSOR > ALL
+            w = {
+                "semantic_cursor": 0.55,
+                "current_active_target": 0.15,
+                "latest_action": 0.12,
+                "current_task": 0.08,
+                "current_application": 0.05,
+                "recent_entity": 0.02,
+                "screen_world_state": 0.01,
+                "conversation_history": 0.01,
+                "semantic_memory": 0.01,
+            }
+        elif "current_scene" in self.scores:
+            # 7.0 Resolution Priority Hierarchy (Spec Section 8): CURRENT SCENE > LAST ACTION / APP
+            w = {
+                "current_scene": 0.45,
+                "current_active_target": 0.20,
+                "latest_action": 0.15,
+                "current_task": 0.08,
+                "current_application": 0.05,
+                "recent_entity": 0.03,
+                "screen_world_state": 0.02,
+                "conversation_history": 0.01,
+                "semantic_memory": 0.01,
+            }
         elif "current_active_target" in self.scores:
+            # Canonical 10-dimension candidate scoring (Spec 4.0 Section 6)
             w = {
                 "current_active_target": 0.20,
                 "latest_action": 0.12,
@@ -175,10 +202,22 @@ class ReferentResolutionEngine:
         "jo project abhi vs code me hai", "jo project abhi vscode me hai",
     }
     ORDINAL_PRONOUNS = {
-        "pehla", "pehla wala", "first", "first one", "first wala", "first result",
-        "dusra", "dusra wala", "second", "second one", "second wala", "second result",
-        "teesra", "third", "third wala", "jo pehle aaya", "jo first tha", "jo second tha",
-        "last wala", "last result", "upar wala", "neeche wala",
+        "pehla", "pehla wala", "pehli wali", "first", "first one", "first wala", "first wali", "first result", "first video",
+        "dusra", "dusra wala", "dusri wali", "second", "second one", "second wala", "second wali", "second result", "second video",
+        "teesra", "teesra wala", "teesri wali", "third", "third one", "third wala", "third wali", "third result", "third video",
+        "chautha", "fourth", "fourth wala", "fourth result", "fourth video",
+        "panchwa", "fifth", "fifth wala", "fifth result", "fifth video",
+        "jo pehle aaya", "jo first tha", "jo second tha", "jo third tha",
+        "last wala", "last wali", "last one", "last result", "last video", "upar wala", "neeche wala",
+        "1st", "2nd", "3rd", "4th", "5th",
+    }
+    MEDIA_PRONOUNS = {
+        "current video", "this video", "that video", "video", "ye video", "woh video",
+        "current media", "player", "gana", "song", "movie", "current song", "it", "this",
+    }
+    CONTACT_PRONOUNS = {
+        "current chat", "this chat", "chat", "conversation", "message", "usko", "isko",
+        "contact", "current contact", "thread",
     }
     FILE_PRONOUNS = {
         "this file", "that file", "the file", "same file", "us file", "is file", "wahi file"
@@ -406,6 +445,23 @@ class ReferentResolutionEngine:
                 recency_ts=ts or time.time(),
             ))
 
+        # 0. From SemanticCursor (Spec 7.0 Section 2, 3, 8)
+        cur_cursor = getattr(ctx, "semantic_cursor", None)
+        if cur_cursor and getattr(cur_cursor, "is_valid", lambda: False)():
+            add_c(name=cur_cursor.entity_id, etype=cur_cursor.entity_type.lower(), val=cur_cursor.entity_id, source="semantic_cursor", ts=cur_cursor.updated_at)
+
+        # 0b. From UIScene (Spec 7.0 Section 4, 5, 8)
+        cur_scene = getattr(ctx, "current_ui_scene", None)
+        if cur_scene and not getattr(cur_scene, "is_stale", False):
+            if cur_scene.results and getattr(cur_scene.results, "validity", True):
+                for it in cur_scene.results.items[:10]:
+                    idx = it.get("index", 1)
+                    ord_names = ["first_result", "second_result", "third_result", "fourth_result", "fifth_result", "sixth_result", "seventh_result", "eighth_result", "ninth_result", "tenth_result"]
+                    oname = ord_names[idx - 1] if 1 <= idx <= len(ord_names) else f"result_{idx}"
+                    add_c(name=oname, etype="search_result", val=it.get("url") or it.get("title") or oname, source="ui_scene", ts=cur_scene.timestamp)
+                    if it.get("title"):
+                        add_c(name=it["title"], etype="search_result", val=it.get("url") or it["title"], source="ui_scene", ts=cur_scene.timestamp)
+
         # 1. From ActiveContext
         if getattr(ctx, "current_file", ""):
             add_c(name=getattr(ctx, "current_file", ""), etype="file", val=getattr(ctx, "current_file", ""), source="active_context")
@@ -445,9 +501,38 @@ class ReferentResolutionEngine:
         # Ordinal search result candidates if recent search or browser active
         cur_tab = getattr(ctx, "current_tab", "").lower()
         cur_app = getattr(ctx, "current_application", "").lower()
-        if "youtube" in cur_tab or "youtube" in cur_app or "chrome" in cur_app or "search" in getattr(ctx, "last_user_intent", ""):
+        cur_sr = getattr(ctx, "current_search_results", None)
+
+        if cur_sr and hasattr(cur_sr, "items") and cur_sr.items and not getattr(cur_sr, "is_stale", False):
+            for it in cur_sr.items[:10]:
+                ord_names = ["first_result", "second_result", "third_result", "fourth_result", "fifth_result", "sixth_result", "seventh_result", "eighth_result", "ninth_result", "tenth_result"]
+                ord_name = ord_names[it.index - 1] if 1 <= it.index <= len(ord_names) else f"result_{it.index}"
+                add_c(name=ord_name, etype="search_result", val=it.url or it.title or ord_name, source="search_results", ts=getattr(cur_sr, "timestamp", time.time()))
+                if it.title:
+                    add_c(name=it.title, etype="search_result", val=it.url or it.title, source="search_results", ts=getattr(cur_sr, "timestamp", time.time()))
+        elif "youtube" in cur_tab or "youtube" in cur_app or "chrome" in cur_app or "search" in getattr(ctx, "last_user_intent", ""):
             add_c(name="first_result", etype="search_result", val="first_result", source="active_context", ts=time.time())
             add_c(name="second_result", etype="search_result", val="second_result", source="active_context", ts=time.time())
+            add_c(name="third_result", etype="search_result", val="third_result", source="active_context", ts=time.time())
+            add_c(name="fourth_result", etype="search_result", val="fourth_result", source="active_context", ts=time.time())
+            add_c(name="fifth_result", etype="search_result", val="fifth_result", source="active_context", ts=time.time())
+
+        # Media candidates
+        cur_med = getattr(ctx, "current_media", None)
+        if cur_med or "youtube" in cur_tab or "youtube" in cur_app:
+            m_val = getattr(cur_med, "url", "") or getattr(cur_med, "title", "") or "active_media"
+            add_c(name="current_video", etype="video", val=m_val, source="media_state", ts=getattr(cur_med, "updated_at", time.time()) if cur_med else time.time())
+            add_c(name="current_media", etype="video", val=m_val, source="media_state", ts=getattr(cur_med, "updated_at", time.time()) if cur_med else time.time())
+
+        # Contact candidates
+        cur_cont = getattr(ctx, "current_contact", "")
+        if cur_cont:
+            add_c(name=cur_cont, etype="contact", val=cur_cont, source="active_context", ts=time.time())
+
+        # Document candidates
+        cur_doc = getattr(ctx, "current_document", "") or getattr(ctx, "current_file", "")
+        if cur_doc:
+            add_c(name=cur_doc, etype="file", val=cur_doc, source="document_state", ts=time.time())
 
         # From Paused Tasks in ActiveContext
         paused = getattr(ctx, "paused_tasks", {})
@@ -491,6 +576,17 @@ class ReferentResolutionEngine:
         """
         scores = c.scores
 
+        # ── 7.0 Resolution Priority Dimensions ──
+        if c.source == "semantic_cursor":
+            scores["semantic_cursor"] = 1.0
+            scores["current_active_target"] = 1.0
+            scores["latest_action"] = 1.0
+            scores["current_task"] = 1.0
+        elif c.source == "ui_scene":
+            scores["current_scene"] = 1.0
+            scores["current_active_target"] = 0.95
+            scores["latest_action"] = 0.90
+
         # Dimension 1: Current active target (weight: 0.20)
         cur_target = getattr(ctx, "current_target", "").lower()
         cur_file = getattr(ctx, "current_file", "").lower()
@@ -502,13 +598,25 @@ class ReferentResolutionEngine:
             scores["current_active_target"] = 0.50
         elif cur_target and c.source == "active_context" and c.entity_type in ("application", "tab", "file", "project"):
             scores["current_active_target"] = 0.90
-        elif phrase in self.ORDINAL_PRONOUNS:
-            if ("pehla" in phrase or "first" in phrase or "1st" in phrase) and ("first" in c.name or "1" in c.name):
+        elif phrase in self.ORDINAL_PRONOUNS or any(k in phrase for k in ("first", "second", "third", "fourth", "fifth", "pehla", "dusra", "teesra")):
+            if any(k in phrase for k in ("pehla", "pehli", "first", "1st")) and ("first" in c.name or "1" in c.name):
                 scores["current_active_target"] = 1.0
-            elif ("dusra" in phrase or "second" in phrase or "2nd" in phrase) and ("second" in c.name or "2" in c.name):
+            elif any(k in phrase for k in ("dusra", "dusri", "second", "2nd")) and ("second" in c.name or "2" in c.name):
+                scores["current_active_target"] = 1.0
+            elif any(k in phrase for k in ("teesra", "teesri", "third", "3rd")) and ("third" in c.name or "3" in c.name):
+                scores["current_active_target"] = 1.0
+            elif any(k in phrase for k in ("chautha", "fourth", "4th")) and ("fourth" in c.name or "4" in c.name):
+                scores["current_active_target"] = 1.0
+            elif any(k in phrase for k in ("panchwa", "fifth", "5th")) and ("fifth" in c.name or "5" in c.name):
+                scores["current_active_target"] = 1.0
+            elif any(k in phrase for k in ("last", "aakhri")) and "last" in c.name:
                 scores["current_active_target"] = 1.0
             else:
                 scores["current_active_target"] = 0.10
+        elif any(k in phrase for k in ("video", "media", "player", "song", "movie", "current one", "it", "this", "ise", "isko", "usko")) and c.entity_type in ("video", "media"):
+            scores["current_active_target"] = 0.95
+        elif any(k in phrase for k in ("chat", "message", "conversation", "contact")) and c.entity_type in ("contact", "communication"):
+            scores["current_active_target"] = 0.95
         else:
             scores["current_active_target"] = 0.10
 

@@ -123,6 +123,543 @@ class GroundedTarget:
         }
 
 
+# ══════════════════════════════════════════════════════════════════
+# Media, Result-List, Document, Communication & Terminal Models (Spec 6.0 Sections 4, 5, 8, 21-28)
+# ══════════════════════════════════════════════════════════════════
+
+@dataclass
+class MediaState:
+    """Spec 6.0 Section 22: Media State Model for YouTube, Spotify, VLC, video players."""
+    title: str = ""
+    source: str = ""                    # e.g. "YouTube", "Spotify", "VLC"
+    player: str = ""
+    playing: bool = False
+    paused: bool = False
+    fullscreen: bool = False
+    volume: int = 100                   # 0 - 100
+    muted: bool = False
+    progress: str = ""
+    duration: str = ""
+    url: str = ""
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "title": self.title,
+            "source": self.source,
+            "player": self.player,
+            "playing": self.playing,
+            "paused": self.paused,
+            "fullscreen": self.fullscreen,
+            "volume": self.volume,
+            "muted": self.muted,
+            "progress": self.progress,
+            "duration": self.duration,
+            "url": self.url,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass
+class SearchResultItem:
+    """Spec 6.0 Section 8: Single structured search/list result item."""
+    index: int = 1
+    title: str = ""
+    url: str = ""
+    snippet: str = ""
+    target_id: str = field(default_factory=lambda: f"sri_{uuid.uuid4().hex[:8]}")
+    author_or_channel: str = ""
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "index": self.index,
+            "title": self.title,
+            "url": self.url,
+            "snippet": self.snippet,
+            "target_id": self.target_id,
+            "author_or_channel": self.author_or_channel,
+            "metadata": self.metadata,
+        }
+
+
+@dataclass
+class SearchResultList:
+    """Spec 6.0 Section 8 & 21: Search Result Versioning & Result-List Memory."""
+    query: str = ""
+    version: int = 1
+    source: str = "web"                 # "youtube", "google", "file_explorer", "whatsapp"
+    items: List[SearchResultItem] = field(default_factory=list)
+    active_item_index: Optional[int] = None
+    timestamp: float = field(default_factory=time.time)
+    is_stale: bool = False
+
+    def get_item(self, index: int) -> Optional[SearchResultItem]:
+        if self.is_stale:
+            return None
+        for it in self.items:
+            if it.index == index:
+                return it
+        if 1 <= index <= len(self.items):
+            return self.items[index - 1]
+        return None
+
+    def invalidate(self) -> None:
+        self.is_stale = True
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "query": self.query,
+            "version": self.version,
+            "source": self.source,
+            "items": [it.to_dict() for it in self.items],
+            "active_item_index": self.active_item_index,
+            "timestamp": self.timestamp,
+            "is_stale": self.is_stale,
+        }
+
+
+@dataclass
+class DocumentState:
+    """Spec 6.0 Section 25: Filesystem & Active Document State."""
+    app: str = "notepad"
+    file_path: str = ""
+    title: str = "Untitled"
+    content_preview: str = ""
+    is_dirty: bool = False
+    last_saved_ts: float = 0.0
+    editor: str = "notepad"
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "app": self.app,
+            "file_path": self.file_path,
+            "title": self.title,
+            "content_preview": self.content_preview,
+            "is_dirty": self.is_dirty,
+            "last_saved_ts": self.last_saved_ts,
+            "editor": self.editor,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass
+class CommunicationState:
+    """Spec 6.0 Section 28: Communication Context (WhatsApp/Email)."""
+    app: str = "whatsapp"
+    current_contact: str = ""
+    current_thread: str = ""
+    draft_text: str = ""
+    last_message: str = ""
+    recipient: str = ""
+    send_state: str = "idle"            # "idle", "drafting", "sent", "failed"
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "app": self.app,
+            "current_contact": self.current_contact,
+            "current_thread": self.current_thread,
+            "draft_text": self.draft_text,
+            "last_message": self.last_message,
+            "recipient": self.recipient,
+            "send_state": self.send_state,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass
+class TerminalState:
+    """Spec 6.0 Section 27: Terminal State Model."""
+    terminal: str = "powershell"
+    shell: str = "powershell"
+    cwd: str = ""
+    last_command: str = ""
+    last_output: str = ""
+    exit_code: int = 0
+    pid: int = 0
+    running_command: str = ""
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "terminal": self.terminal,
+            "shell": self.shell,
+            "cwd": self.cwd,
+            "last_command": self.last_command,
+            "last_output": self.last_output,
+            "exit_code": self.exit_code,
+            "pid": self.pid,
+            "running_command": self.running_command,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass
+class SemanticActionRecord:
+    """Spec 6.0 Section 11, 12, 13: Semantic Action History & State Transition."""
+    action_id: str = field(default_factory=lambda: f"act_{uuid.uuid4().hex[:8]}")
+    action_type: str = ""
+    target: str = ""
+    description: str = ""               # Semantic description e.g. "Opened third YouTube search result"
+    before_state: Dict[str, Any] = field(default_factory=dict)
+    after_state: Dict[str, Any] = field(default_factory=dict)
+    verification_evidence: List[str] = field(default_factory=list)
+    verified: bool = False
+    timestamp: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "action_id": self.action_id,
+            "action_type": self.action_type,
+            "target": self.target,
+            "description": self.description,
+            "before_state": self.before_state,
+            "after_state": self.after_state,
+            "verification_evidence": self.verification_evidence,
+            "verified": self.verified,
+            "timestamp": self.timestamp,
+        }
+
+
+# ══════════════════════════════════════════════════════════════════
+# Semantic Cursor, Result Collection, UI Scene & Action Ledger (Spec 7.0 Sections 2-7, 12, 13)
+# ══════════════════════════════════════════════════════════════════
+
+@dataclass
+class SemanticCursor:
+    """
+    Spec 7.0 Section 2 & 3: Generic Semantic Cursor Model.
+    Represents what live object the user is currently referring to across
+    web, desktop, files, documents, VS Code, media, WhatsApp, email, Windows UI.
+    """
+    cursor_id: str = field(default_factory=lambda: f"cur_{uuid.uuid4().hex[:8]}")
+    entity_type: str = "SEARCH_RESULT"  # APPLICATION, WINDOW, TAB, PAGE, BUTTON, INPUT, MENU, RESULT, SEARCH_RESULT, VIDEO, AUDIO, FILE, FOLDER, PROJECT, DOCUMENT, SHEET, CELL, CONTACT, CHAT, MESSAGE, PROCESS, SERVICE, DEVICE, SETTING, TERMINAL, DATABASE, RECORD
+    entity_id: str = ""
+    application: str = ""
+    window_id: Any = None
+    tab_id: Any = None
+    page: str = ""
+    parent_entity: Optional[str] = None
+    children: List[str] = field(default_factory=list)
+    relation: str = ""
+    last_action: str = ""
+    last_verified_state: Dict[str, Any] = field(default_factory=dict)
+    confidence: float = 1.0
+    source: str = "structured"
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    expires_at: float = field(default_factory=lambda: time.time() + 300.0)
+
+    def is_valid(self) -> bool:
+        return time.time() < self.expires_at and self.confidence >= 0.3
+
+    def touch(self, ttl: float = 300.0) -> None:
+        self.updated_at = time.time()
+        self.expires_at = self.updated_at + ttl
+
+    def update(
+        self,
+        entity_id: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        application: Optional[str] = None,
+        window_id: Any = None,
+        tab_id: Any = None,
+        page: Optional[str] = None,
+        last_action: Optional[str] = None,
+        last_verified_state: Optional[Dict[str, Any]] = None,
+        confidence: Optional[float] = None,
+        source: Optional[str] = None,
+        ttl: float = 300.0,
+    ) -> None:
+        if entity_id is not None:
+            self.entity_id = entity_id
+        if entity_type is not None:
+            self.entity_type = entity_type
+        if application is not None:
+            self.application = application
+        if window_id is not None:
+            self.window_id = window_id
+        if tab_id is not None:
+            self.tab_id = tab_id
+        if page is not None:
+            self.page = page
+        if last_action is not None:
+            self.last_action = last_action
+        if last_verified_state is not None:
+            self.last_verified_state = last_verified_state
+        if confidence is not None:
+            self.confidence = confidence
+        if source is not None:
+            self.source = source
+        self.touch(ttl)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "cursorId": self.cursor_id,
+            "entityType": self.entity_type,
+            "entityId": self.entity_id,
+            "application": self.application,
+            "windowId": self.window_id,
+            "tabId": self.tab_id,
+            "page": self.page,
+            "parentEntity": self.parent_entity,
+            "children": list(self.children),
+            "relation": self.relation,
+            "lastAction": self.last_action,
+            "lastVerifiedState": self.last_verified_state,
+            "confidence": self.confidence,
+            "source": self.source,
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+            "expiresAt": self.expires_at,
+        }
+
+
+@dataclass
+class ResultCollection:
+    """
+    Spec 7.0 Section 12 & 13: Generic Result Collection Model.
+    Exposes stable semantic indexing for lists (YouTube, Google, Explorer, WhatsApp, etc.)
+    """
+    collection_id: str = field(default_factory=lambda: f"rc_{uuid.uuid4().hex[:8]}")
+    type: str = "SEARCH_RESULT"
+    source: str = "web"
+    query: str = ""
+    items: List[Dict[str, Any]] = field(default_factory=list)
+    ordering: str = "rank"
+    page: int = 1
+    timestamp: float = field(default_factory=time.time)
+    validity: bool = True
+    current_selection: Optional[int] = None
+
+    def get_item(self, index: int) -> Optional[Dict[str, Any]]:
+        if not self.validity:
+            return None
+        for it in self.items:
+            if it.get("index") == index:
+                return it
+        if 1 <= index <= len(self.items):
+            return self.items[index - 1]
+        return None
+
+    def set_selection(self, index: int) -> None:
+        self.current_selection = index
+
+    def invalidate(self) -> None:
+        self.validity = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "collectionId": self.collection_id,
+            "type": self.type,
+            "source": self.source,
+            "query": self.query,
+            "items": list(self.items),
+            "ordering": self.ordering,
+            "page": self.page,
+            "timestamp": self.timestamp,
+            "validity": self.validity,
+            "currentSelection": self.current_selection,
+        }
+
+
+@dataclass
+class UIScene:
+    """
+    Spec 7.0 Section 4 & 5: Interaction Scene Model.
+    Represents the live scene context (application, window, tab, page, query, results, cursor, media, focus).
+    """
+    application: str = ""
+    window: str = ""
+    tab: str = ""
+    url: str = ""
+    page: str = ""
+    query: str = ""
+    results: Optional[ResultCollection] = None
+    semantic_cursor: Optional[SemanticCursor] = None
+    current_media: Optional[MediaState] = None
+    focus: str = ""
+    version: int = 1
+    timestamp: float = field(default_factory=time.time)
+    is_stale: bool = False
+
+    def mark_stale(self) -> None:
+        self.is_stale = True
+        if self.results:
+            self.results.invalidate()
+
+    def rebuild(
+        self,
+        application: Optional[str] = None,
+        window: Optional[str] = None,
+        tab: Optional[str] = None,
+        url: Optional[str] = None,
+        page: Optional[str] = None,
+        query: Optional[str] = None,
+        results: Optional[ResultCollection] = None,
+        semantic_cursor: Optional[SemanticCursor] = None,
+        current_media: Optional[MediaState] = None,
+        focus: Optional[str] = None,
+    ) -> None:
+        if application is not None:
+            self.application = application
+        if window is not None:
+            self.window = window
+        if tab is not None:
+            self.tab = tab
+        if url is not None:
+            self.url = url
+        if page is not None:
+            self.page = page
+        if query is not None:
+            self.query = query
+        if results is not None:
+            self.results = results
+        if semantic_cursor is not None:
+            self.semantic_cursor = semantic_cursor
+        if current_media is not None:
+            self.current_media = current_media
+        if focus is not None:
+            self.focus = focus
+        self.version += 1
+        self.timestamp = time.time()
+        self.is_stale = False
+
+    def diff(self, other: UIScene) -> Dict[str, Any]:
+        """Spec 7.0 Section 34: Detect changes between last known state vs current."""
+        changes = {}
+        if self.application != other.application:
+            changes["application"] = {"old": self.application, "new": other.application}
+        if self.window != other.window:
+            changes["window"] = {"old": self.window, "new": other.window}
+        if self.tab != other.tab:
+            changes["tab"] = {"old": self.tab, "new": other.tab}
+        if self.url != other.url:
+            changes["url"] = {"old": self.url, "new": other.url}
+        if self.page != other.page:
+            changes["page"] = {"old": self.page, "new": other.page}
+        if self.query != other.query:
+            changes["query"] = {"old": self.query, "new": other.query}
+        return changes
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "application": self.application,
+            "window": self.window,
+            "tab": self.tab,
+            "url": self.url,
+            "page": self.page,
+            "query": self.query,
+            "results": self.results.to_dict() if self.results else None,
+            "semanticCursor": self.semantic_cursor.to_dict() if self.semantic_cursor else None,
+            "currentMedia": self.current_media.to_dict() if self.current_media else None,
+            "focus": self.focus,
+            "version": self.version,
+            "timestamp": self.timestamp,
+            "isStale": self.is_stale,
+        }
+
+
+@dataclass
+class LedgerEntry:
+    entry_id: str = field(default_factory=lambda: f"led_{uuid.uuid4().hex[:8]}")
+    action: str = ""
+    target: str = ""
+    application: str = ""
+    description: str = ""
+    verified: bool = False
+    evidence: List[str] = field(default_factory=list)
+    timestamp: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "entryId": self.entry_id,
+            "action": self.action,
+            "target": self.target,
+            "application": self.application,
+            "description": self.description,
+            "verified": self.verified,
+            "evidence": list(self.evidence),
+            "timestamp": self.timestamp,
+        }
+
+
+class ActionLedger:
+    """
+    Spec 7.0 Section 6 & 7: Semantic Action Ledger & Action Chain Reasoning.
+    Records operational history and infers follow-up action bindings.
+    """
+    def __init__(self, max_entries: int = 100):
+        self.entries: List[LedgerEntry] = []
+        self._max_entries = max_entries
+        self._lock = threading.RLock()
+
+    def record(
+        self,
+        action: str,
+        target: str = "",
+        application: str = "",
+        description: str = "",
+        verified: bool = False,
+        evidence: Optional[List[str]] = None,
+    ) -> LedgerEntry:
+        with self._lock:
+            entry = LedgerEntry(
+                action=action,
+                target=target,
+                application=application,
+                description=description,
+                verified=verified,
+                evidence=evidence or [],
+            )
+            self.entries.append(entry)
+            if len(self.entries) > self._max_entries:
+                self.entries = self.entries[-self._max_entries:]
+            return entry
+
+    def get_last_action(self, action_filter: Optional[str] = None) -> Optional[LedgerEntry]:
+        with self._lock:
+            if not self.entries:
+                return None
+            if not action_filter:
+                return self.entries[-1]
+            for ent in reversed(self.entries):
+                if ent.action.lower() == action_filter.lower():
+                    return ent
+            return None
+
+    def infer_chained_action(self, follow_up: str, active_cursor: Optional[SemanticCursor] = None) -> Dict[str, Any]:
+        """
+        Spec 7.0 Section 7: Action Chain Reasoning.
+        Infers what object a short follow-up (e.g. 'fullscreen', 'volume up') acts on.
+        """
+        last_entry = self.get_last_action()
+        target = active_cursor.entity_id if (active_cursor and active_cursor.is_valid()) else (last_entry.target if last_entry else "")
+        app = active_cursor.application if (active_cursor and active_cursor.application) else (last_entry.application if last_entry else "")
+
+        follow_up_clean = follow_up.lower().strip()
+        if any(k in follow_up_clean for k in ("fullscreen", "full screen", "badi screen")):
+            return {"action": "fullscreen", "target": target or "active_video", "application": app or "chrome"}
+        if any(k in follow_up_clean for k in ("volume up", "volume increase", "volume badhao", "make it louder", "sound increase")):
+            return {"action": "volume_up", "target": target or "active_media", "application": app or "chrome"}
+        if any(k in follow_up_clean for k in ("volume down", "volume decrease", "volume kam", "sound kam")):
+            return {"action": "volume_down", "target": target or "active_media", "application": app or "chrome"}
+        if any(k in follow_up_clean for k in ("pause", "rok do", "stop")):
+            return {"action": "pause", "target": target or "active_media", "application": app or "chrome"}
+        if any(k in follow_up_clean for k in ("play", "resume", "chalao")):
+            return {"action": "play", "target": target or "active_media", "application": app or "chrome"}
+        if any(k in follow_up_clean for k in ("close", "close tab", "band karo")):
+            return {"action": "close_tab", "target": target or "active_tab", "application": app or "chrome"}
+        return {"action": "follow_up", "target": target, "application": app}
+
+    def to_list(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [e.to_dict() for e in self.entries]
+
+
+
 class ApplicationContextManager:
     """
     Spec Section 8: Manages ApplicationContext objects across application switches.
@@ -636,6 +1173,33 @@ class ActiveContext:
     recent_errors: List[str] = field(default_factory=list)
     reference_candidates: List[Dict[str, Any]] = field(default_factory=list)
 
+    # ── Contextual Computer Model 6.0 (Spec Section 4, 5, 8, 21-28) ──
+    current_process: str = ""
+    current_window_id: Any = None
+    current_website: str = ""
+    current_document: str = ""
+    current_media: MediaState = field(default_factory=MediaState)
+    current_search_results: SearchResultList = field(default_factory=SearchResultList)
+    current_dialog: str = ""
+    current_focused_control: str = ""
+    current_contact: str = ""
+    current_message: str = ""
+    current_terminal: str = ""
+    current_document_state: DocumentState = field(default_factory=DocumentState)
+    current_communication: CommunicationState = field(default_factory=CommunicationState)
+    current_terminal_state: TerminalState = field(default_factory=TerminalState)
+    semantic_action_history: List[SemanticActionRecord] = field(default_factory=list)
+
+    # ── Contextual Computer Model 7.0 (Spec Section 2-7, 12, 13, 105) ──
+    semantic_cursor: Optional[SemanticCursor] = None
+    current_ui_scene: Optional[UIScene] = None
+    action_ledger: ActionLedger = field(default_factory=ActionLedger)
+    result_collections: Dict[str, ResultCollection] = field(default_factory=dict)
+    world_confidence: float = 1.0
+    expected_state: Dict[str, Any] = field(default_factory=dict)
+    actual_state: Dict[str, Any] = field(default_factory=dict)
+    next_action: str = ""
+
     confidence: float = 1.0
     uncertainty: float = 0.0
     history: List[Dict[str, Any]] = field(default_factory=list)
@@ -645,7 +1209,307 @@ class ActiveContext:
     _MAX_RECENT_MESSAGES = 15
     _MAX_TRACES = 50
 
-    # ── Live Task Context 4.0 Operational Properties (Spec Section 3) ────────
+    # ── Live Task Context 4.0, 6.0 & 7.0 Operational Properties ────────
+    @property
+    def semanticCursor(self) -> Optional[SemanticCursor]:
+        return self.semantic_cursor
+
+    @semanticCursor.setter
+    def semanticCursor(self, val: Optional[SemanticCursor]) -> None:
+        self.semantic_cursor = val
+
+    @property
+    def currentScene(self) -> Optional[UIScene]:
+        return self.current_ui_scene
+
+    @currentScene.setter
+    def currentScene(self, val: Optional[UIScene]) -> None:
+        self.current_ui_scene = val
+
+    @property
+    def actionLedger(self) -> ActionLedger:
+        return self.action_ledger
+
+    @property
+    def currentMedia(self) -> MediaState:
+        return self.current_media
+
+    @property
+    def currentSearchResults(self) -> SearchResultList:
+        return self.current_search_results
+
+    @property
+    def currentProcess(self) -> str:
+        return self.current_process
+
+    @currentProcess.setter
+    def currentProcess(self, val: str) -> None:
+        self.current_process = val
+
+    @property
+    def currentWindowId(self) -> Any:
+        return self.current_window_id
+
+    @currentWindowId.setter
+    def currentWindowId(self, val: Any) -> None:
+        self.current_window_id = val
+
+    @property
+    def currentDocument(self) -> str:
+        return self.current_document or self.current_file
+
+    @currentDocument.setter
+    def currentDocument(self, val: str) -> None:
+        self.current_document = val
+        if val:
+            self.current_file = val
+
+    @property
+    def currentContact(self) -> str:
+        return self.current_contact
+
+    @currentContact.setter
+    def currentContact(self, val: str) -> None:
+        self.current_contact = val
+
+    @property
+    def currentMessage(self) -> str:
+        return self.current_message
+
+    @currentMessage.setter
+    def currentMessage(self, val: str) -> None:
+        self.current_message = val
+
+    def record_semantic_action(
+        self,
+        action_type: str,
+        target: str = "",
+        description: str = "",
+        before_state: Optional[Dict[str, Any]] = None,
+        after_state: Optional[Dict[str, Any]] = None,
+        verification_evidence: Optional[List[str]] = None,
+        verified: bool = True,
+        **kwargs,
+    ) -> SemanticActionRecord:
+        desc = description or f"Executed {action_type} on {target}"
+        record = SemanticActionRecord(
+            action_type=action_type,
+            target=target,
+            description=desc,
+            before_state=before_state or {},
+            after_state=after_state or {},
+            verification_evidence=verification_evidence or [],
+            verified=verified,
+        )
+        self.semantic_action_history.append(record)
+        if len(self.semantic_action_history) > 50:
+            self.semantic_action_history = self.semantic_action_history[-50:]
+        self.action_ledger.record(
+            action=action_type,
+            target=target,
+            application=self.current_application,
+            description=desc,
+            verified=verified,
+            evidence=verification_evidence or [],
+        )
+        self.last_action = desc
+        self.last_tool = action_type
+        self.updated_at = time.time()
+        return record
+
+    def update_search_results(
+        self,
+        results_or_query: Any,
+        query_or_results: Any = None,
+        source: str = "web",
+        **kwargs,
+    ) -> SearchResultList:
+        if isinstance(results_or_query, list):
+            results = results_or_query
+            query = str(query_or_results or kwargs.get("query", ""))
+        else:
+            query = str(results_or_query or "")
+            results = query_or_results if isinstance(query_or_results, list) else kwargs.get("results", [])
+
+        prev_version = self.current_search_results.version if self.current_search_results else 0
+        sri_items = []
+        for i, item in enumerate(results):
+            sri_items.append(SearchResultItem(
+                index=item.get("index", i + 1),
+                title=item.get("title", ""),
+                url=item.get("url", ""),
+                snippet=item.get("snippet", ""),
+                author_or_channel=item.get("channel", item.get("author", item.get("author_or_channel", ""))),
+                metadata=item.get("metadata", {}),
+            ))
+        self.current_search_query = query
+        self.current_search_results = SearchResultList(
+            query=query,
+            version=prev_version + 1,
+            source=source,
+            items=sri_items,
+            timestamp=time.time(),
+        )
+
+        # 7.0 ResultCollection synchronization
+        rc_items = [it.to_dict() for it in sri_items]
+        rc = ResultCollection(
+            type="SEARCH_RESULT",
+            source=source,
+            query=query,
+            items=rc_items,
+            timestamp=time.time(),
+            validity=True,
+        )
+        self.result_collections[source] = rc
+        if self.current_ui_scene:
+            self.current_ui_scene.results = rc
+            self.current_ui_scene.query = query
+
+        self.updated_at = time.time()
+        return self.current_search_results
+
+    def invalidate_target_and_results(self, reason: str = "context_change") -> None:
+        if self.current_search_results:
+            self.current_search_results.invalidate()
+        for rc in self.result_collections.values():
+            rc.invalidate()
+        if self.current_ui_scene:
+            self.current_ui_scene.mark_stale()
+        if self.semantic_cursor:
+            self.semantic_cursor.confidence = 0.0
+        self.current_target = ""
+        self.current_target_id = None
+        self.updated_at = time.time()
+
+    def set_semantic_cursor(
+        self,
+        entity_id: str,
+        entity_type: str = "SEARCH_RESULT",
+        application: str = "",
+        window_id: Any = None,
+        tab_id: Any = None,
+        page: str = "",
+        last_action: str = "",
+        confidence: float = 1.0,
+        source: str = "structured",
+        ttl: float = 300.0,
+    ) -> SemanticCursor:
+        """
+        Spec 7.0 Section 2, 3 & 28: Establish or update the active semantic cursor.
+        """
+        app = application or self.current_application
+        if self.semantic_cursor is None:
+            self.semantic_cursor = SemanticCursor(
+                entity_type=entity_type,
+                entity_id=entity_id,
+                application=app,
+                window_id=window_id or self.current_window_id,
+                tab_id=tab_id,
+                page=page or self.current_page,
+                last_action=last_action,
+                confidence=confidence,
+                source=source,
+                expires_at=time.time() + ttl,
+            )
+        else:
+            self.semantic_cursor.update(
+                entity_id=entity_id,
+                entity_type=entity_type,
+                application=app,
+                window_id=window_id or self.current_window_id,
+                tab_id=tab_id,
+                page=page or self.current_page,
+                last_action=last_action,
+                confidence=confidence,
+                source=source,
+                ttl=ttl,
+            )
+        self.current_target = entity_id
+        if self.current_ui_scene:
+            self.current_ui_scene.semantic_cursor = self.semantic_cursor
+        self.updated_at = time.time()
+        return self.semantic_cursor
+
+    def rebuild_scene(
+        self,
+        application: Optional[str] = None,
+        window: Optional[str] = None,
+        tab: Optional[str] = None,
+        url: Optional[str] = None,
+        page: Optional[str] = None,
+        query: Optional[str] = None,
+        focus: Optional[str] = None,
+    ) -> UIScene:
+        """
+        Spec 7.0 Section 4 & 5: Rebuild or refresh the current UI Scene.
+        """
+        app = application or self.current_application
+        win = window or self.current_window
+        t = tab or self.current_tab
+        u = url or self.current_page
+        p = page or self.current_page
+        q = query or self.current_search_query
+        f = focus or self.current_focused_control
+
+        active_rc = self.result_collections.get("web") or (list(self.result_collections.values())[0] if self.result_collections else None)
+        if self.current_ui_scene is None:
+            self.current_ui_scene = UIScene(
+                application=app,
+                window=win,
+                tab=t,
+                url=u,
+                page=p,
+                query=q,
+                results=active_rc,
+                semantic_cursor=self.semantic_cursor,
+                current_media=self.current_media,
+                focus=f,
+            )
+        else:
+            self.current_ui_scene.rebuild(
+                application=app,
+                window=win,
+                tab=t,
+                url=u,
+                page=p,
+                query=q,
+                results=active_rc,
+                semantic_cursor=self.semantic_cursor,
+                current_media=self.current_media,
+                focus=f,
+            )
+        self.updated_at = time.time()
+        return self.current_ui_scene
+
+    @property
+    def current_task(self) -> str:
+        return self.current_task_id or (self.current_tasks[0].get("name", "") if self.current_tasks else "")
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        """Spec 7.0 Section 105: Exposes all 16 required developer diagnostic fields."""
+        last_action_rec = self.semantic_action_history[-1].to_dict() if self.semantic_action_history else None
+        last_ledger_ent = self.action_ledger.get_last_action()
+        return {
+            "CURRENT_APP": self.current_application or (self.current_ui_scene.application if self.current_ui_scene else ""),
+            "CURRENT_WINDOW": self.current_window or (self.current_ui_scene.window if self.current_ui_scene else ""),
+            "CURRENT_TAB": self.current_tab or (self.current_ui_scene.tab if self.current_ui_scene else ""),
+            "CURRENT_PAGE": self.current_page or (self.current_ui_scene.page if self.current_ui_scene else ""),
+            "CURRENT_TARGET": self.current_target or (self.semantic_cursor.entity_id if self.semantic_cursor else ""),
+            "SEMANTIC_CURSOR": self.semantic_cursor.to_dict() if self.semantic_cursor else None,
+            "CURRENT_TASK": self.current_task,
+            "LAST_ACTION": last_ledger_ent.to_dict() if last_ledger_ent else last_action_rec,
+            "LAST_OBSERVATION": self.last_observed_state,
+            "TARGET_CONFIDENCE": self.semantic_cursor.confidence if self.semantic_cursor else self.confidence,
+            "WORLD_CONFIDENCE": self.world_confidence,
+            "AGENT": self.active_agent,
+            "TOOL": getattr(self, "last_tool", ""),
+            "EXPECTED_STATE": self.expected_state,
+            "ACTUAL_STATE": self.actual_state,
+            "VERIFICATION": self.last_verified_state,
+            "NEXT_ACTION": self.next_action,
+        }
+
     @property
     def conversationId(self) -> str:
         return self.conversation_id
@@ -827,6 +1691,18 @@ class ActiveContext:
             "referenceCandidates": list(self.reference_candidates),
             "confidence": self.confidence,
             "timestamp": self.updated_at,
+            "currentProcess": self.current_process,
+            "currentWindowId": self.current_window_id,
+            "currentDocument": self.currentDocument,
+            "currentMedia": self.current_media.to_dict(),
+            "currentSearchResults": self.current_search_results.to_dict(),
+            "currentDialog": self.current_dialog,
+            "currentFocusedControl": self.current_focused_control,
+            "currentContact": self.current_contact,
+            "currentMessage": self.current_message,
+            "currentTerminal": self.current_terminal,
+            "currentWorkspace": self.active_workspace,
+            "semanticActionHistory": [s.to_dict() for s in self.semantic_action_history[-10:]],
         }
 
     # ── State Machine & Tracing ───────────────────────────────────
@@ -1144,6 +2020,20 @@ class ActiveContext:
             "last_user_message": self.last_user_message,
             "last_assistant_reply": self.last_assistant_reply,
             "cognitive_traces": [t.to_dict() for t in self.cognitive_traces[-10:]],
+            "current_process": self.current_process,
+            "current_window_id": self.current_window_id,
+            "current_document": self.currentDocument,
+            "current_media": self.current_media.to_dict(),
+            "current_search_results": self.current_search_results.to_dict(),
+            "current_dialog": self.current_dialog,
+            "current_focused_control": self.current_focused_control,
+            "current_contact": self.current_contact,
+            "current_message": self.current_message,
+            "current_terminal": self.current_terminal,
+            "current_document_state": self.current_document_state.to_dict(),
+            "current_communication": self.current_communication.to_dict(),
+            "current_terminal_state": self.current_terminal_state.to_dict(),
+            "semantic_action_history": [s.to_dict() for s in self.semantic_action_history[-10:]],
             "updated_at": self.updated_at,
         }
 
@@ -1186,35 +2076,59 @@ class TargetMemory:
         resource_path: str = "",
         ownership: str = "default",
         metadata: Optional[Dict[str, Any]] = None,
+        identity: str = "",
+        confidence: float = 1.0,
+        source: str = "structured",
+        **kwargs,
     ) -> ActiveTarget:
         """Registers a new active target or updates existing target."""
+        merged_meta = dict(metadata or {})
+        if identity:
+            merged_meta["identity"] = identity
+        if kwargs:
+            merged_meta.update(kwargs)
+        effective_title = window_title or (identity if target_type != "window" else "")
+
         with self._lock:
-            existing = self._find_matching_target(target_type, application, window_title, tab_title, resource_path)
+            existing = self._find_matching_target(target_type, application, effective_title, tab_title, resource_path)
             if existing:
-                existing.window_title = window_title or existing.window_title
+                existing.window_title = effective_title or existing.window_title
                 existing.tab_title = tab_title or existing.tab_title
                 existing.page_url = page_url or existing.page_url
                 existing.resource_path = resource_path or existing.resource_path
                 existing.state = "ACTIVE"
+                existing.confidence = confidence
                 existing.updated_at = time.time()
-                if metadata:
-                    existing.metadata.update(metadata)
+                existing.metadata.update(merged_meta)
                 target = existing
             else:
                 target = ActiveTarget(
                     target_type=target_type,
                     application=application.lower(),
-                    window_title=window_title,
+                    window_title=effective_title,
                     tab_title=tab_title,
                     page_url=page_url,
                     resource_path=resource_path,
+                    confidence=confidence,
                     ownership=ownership,
-                    metadata=metadata or {},
+                    metadata=merged_meta,
                 )
                 self._targets[target.target_id] = target
 
             self._active_target_by_type[target_type] = target.target_id
             self._last_active_target_id = target.target_id
+
+            # Register GroundedTarget
+            gt = GroundedTarget(
+                target_id=f"gt_{target.target_id}",
+                target_type=target_type,
+                identity=identity or effective_title or tab_title or target_type,
+                confidence=confidence,
+                source=source,
+                application=application.lower(),
+                window=effective_title,
+            )
+            self._grounded_targets[gt.target_id] = gt
 
             # Sync ApplicationContextManager (Spec Section 8)
             if application:
@@ -1246,6 +2160,20 @@ class TargetMemory:
                         ctx.current_target = os.path.basename(resource_path) or resource_path
             elif not ctx.current_target and application:
                 ctx.current_target = application
+
+            if metadata:
+                if "media" in metadata and isinstance(metadata["media"], dict):
+                    for k, v in metadata["media"].items():
+                        if hasattr(ctx.current_media, k):
+                            setattr(ctx.current_media, k, v)
+                if "search_results" in metadata and isinstance(metadata["search_results"], dict):
+                    sr = metadata["search_results"]
+                    if "items" in sr:
+                        ctx.update_search_results(sr.get("query", ""), sr["items"], source=sr.get("source", "web"))
+                if "contact" in metadata:
+                    ctx.current_contact = str(metadata["contact"])
+                if "document" in metadata:
+                    ctx.current_document = str(metadata["document"])
 
             # Register in EntityGraph (Spec Section 5)
             try:

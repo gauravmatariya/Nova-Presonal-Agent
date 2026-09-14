@@ -575,11 +575,91 @@ class BrowserAgent:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def extract_search_results(self, page=None, query: str = "") -> List[Dict[str, Any]]:
+        """Extract top 5 results from active YouTube/Google search page and sync to ActiveContext."""
+        ctx = self._get_active_context()
+        page = page or (ctx.pages[-1] if (ctx and ctx.pages) else None)
+        results = []
+        if not page:
+            return results
+        try:
+            url = page.url.lower()
+            if "youtube.com" in url:
+                raw_items = page.evaluate("""() => {
+                    const items = [];
+                    const nodes = document.querySelectorAll('ytd-video-renderer, ytd-rich-item-renderer');
+                    for (let i = 0; i < Math.min(nodes.length, 10); i++) {
+                        const node = nodes[i];
+                        const titleEl = node.querySelector('#video-title');
+                        const channelEl = node.querySelector('#channel-name, .ytd-channel-name');
+                        if (titleEl && titleEl.innerText.trim()) {
+                            items.push({
+                                title: titleEl.innerText.trim(),
+                                url: titleEl.href || (titleEl.getAttribute('href') ? 'https://www.youtube.com' + titleEl.getAttribute('href') : ''),
+                                author_or_channel: channelEl ? channelEl.innerText.trim() : '',
+                                snippet: ''
+                            });
+                        }
+                    }
+                    return items;
+                }""")
+            else:
+                raw_items = page.evaluate("""() => {
+                    const items = [];
+                    const nodes = document.querySelectorAll('#search .g, div[data-hveid]');
+                    for (let i = 0; i < Math.min(nodes.length, 10); i++) {
+                        const node = nodes[i];
+                        const titleEl = node.querySelector('h3');
+                        const linkEl = node.querySelector('a[href^="http"]');
+                        if (titleEl && linkEl) {
+                            items.push({
+                                title: titleEl.innerText.trim(),
+                                url: linkEl.href,
+                                author_or_channel: '',
+                                snippet: ''
+                            });
+                        }
+                    }
+                    return items;
+                }""")
+            for idx, item in enumerate(raw_items[:5], start=1):
+                results.append({
+                    "index": idx,
+                    "title": item.get("title", ""),
+                    "url": item.get("url", ""),
+                    "author_or_channel": item.get("author_or_channel", ""),
+                    "snippet": item.get("snippet", ""),
+                })
+        except Exception as e:
+            logger.debug(f"extract_search_results evaluation error: {e}")
+
+        # Update ActiveContext
+        try:
+            from modules.nova_context_engine import get_active_context, get_target_memory
+            act_ctx = get_active_context()
+            if results:
+                act_ctx.update_search_results(results, query=query)
+                tm = get_target_memory()
+                for r in results:
+                    tm.register_target(
+                        target_type="search_result",
+                        identity=r["title"],
+                        application="chrome",
+                        confidence=0.9,
+                        source="dom",
+                        metadata=r
+                    )
+        except Exception as e:
+            logger.debug(f"Failed to sync search results to ActiveContext: {e}")
+
+        return results
+
     def execute_browser_action(self, action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Executes high-level browser actions for conversational continuity:
-        'search', 'scroll', 'pause_media', 'next_video', 'close_current_tab'.
-        Automatically updates active TaskSession context.
+        'search', 'scroll', 'pause_media', 'next_video', 'close_current_tab',
+        'fullscreen', 'volume_up', 'volume_down', 'mute', 'switch_tab', 'dismiss_overlay'.
+        Automatically updates active TaskSession and ActiveContext.
         """
         params = params or {}
         action_low = action.lower().strip()
@@ -606,6 +686,8 @@ class BrowserAgent:
                 try:
                     page.goto(search_url, timeout=20000, wait_until="domcontentloaded")
                     result = {"success": True, "action": "search", "query": query, "url": search_url, "verified": True}
+                    # Extract search results and update ActiveContext
+                    self.extract_search_results(page, query=query)
                 except Exception:
                     result = self.open_tab(search_url)
             else:
@@ -636,7 +718,7 @@ class BrowserAgent:
             if session:
                 session.update_context(action="scroll")
 
-        elif action_low in ("pause", "pause_media", "play", "play_pause"):
+        elif action_low in ("pause", "pause_media", "play", "play_pause", "media_play", "media_pause", "media_toggle"):
             if page:
                 try:
                     page.keyboard.press("k")
@@ -650,6 +732,21 @@ class BrowserAgent:
                     result = {"success": True, "action": "pause_media", "method": "sendkeys", "verified": True}
                 except Exception as e:
                     result = {"success": False, "error": str(e)}
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                if "play" in action_low:
+                    act_ctx.current_media.playing = True
+                    act_ctx.current_media.paused = False
+                elif "pause" in action_low:
+                    act_ctx.current_media.playing = False
+                    act_ctx.current_media.paused = True
+                else:
+                    act_ctx.current_media.playing = not act_ctx.current_media.playing
+                    act_ctx.current_media.paused = not act_ctx.current_media.playing
+                act_ctx.record_semantic_action(action_low, target="current_media", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
 
         elif action_low in ("next_video", "next"):
             if page:
@@ -659,12 +756,110 @@ class BrowserAgent:
                 except Exception:
                     pass
 
+        elif action_low in ("fullscreen", "toggle_fullscreen", "full_screen"):
+            if page:
+                try:
+                    page.keyboard.press("f")
+                    result = {"success": True, "action": "fullscreen", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.press_key("f")
+                    result = {"success": True, "action": "fullscreen", "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                act_ctx.current_media.fullscreen = not act_ctx.current_media.fullscreen
+                act_ctx.record_semantic_action("fullscreen", target="current_media", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
+            if session:
+                session.update_context(action="fullscreen")
+
+        elif action_low in ("volume_up", "volume_increase", "increase_volume"):
+            if page:
+                try:
+                    page.keyboard.press("ArrowUp")
+                    result = {"success": True, "action": "volume_up", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.press_key("up")
+                    result = {"success": True, "action": "volume_up", "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                act_ctx.current_media.volume = min(100, act_ctx.current_media.volume + 10)
+                act_ctx.record_semantic_action("volume_up", target="current_media", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
+            if session:
+                session.update_context(action="volume_up")
+
+        elif action_low in ("volume_down", "volume_decrease", "decrease_volume"):
+            if page:
+                try:
+                    page.keyboard.press("ArrowDown")
+                    result = {"success": True, "action": "volume_down", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.press_key("down")
+                    result = {"success": True, "action": "volume_down", "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                act_ctx.current_media.volume = max(0, act_ctx.current_media.volume - 10)
+                act_ctx.record_semantic_action("volume_down", target="current_media", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
+            if session:
+                session.update_context(action="volume_down")
+
+        elif action_low in ("mute", "unmute", "toggle_mute"):
+            if page:
+                try:
+                    page.keyboard.press("m")
+                    result = {"success": True, "action": "mute", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.press_key("m")
+                    result = {"success": True, "action": "mute", "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                act_ctx.current_media.muted = not act_ctx.current_media.muted
+                act_ctx.record_semantic_action("mute", target="current_media", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
+            if session:
+                session.update_context(action="mute")
+
         elif action_low in ("click_result", "open_result", "first_result", "second_result"):
             index = int(params.get("index", 1))
+            clicked_title = ""
             if page:
                 try:
                     links = page.query_selector_all("ytd-video-renderer a#video-title, #search a, .g a, a[href*='watch']")
                     if links and len(links) >= index:
+                        clicked_title = links[index - 1].inner_text() or ""
                         links[index - 1].click()
                         result = {"success": True, "action": "click_result", "index": index, "verified": True}
                 except Exception:
@@ -680,8 +875,66 @@ class BrowserAgent:
                 except Exception as e:
                     result = {"success": False, "error": str(e)}
 
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                if act_ctx.current_search_results:
+                    act_ctx.current_search_results.active_item_index = index
+                    item = act_ctx.current_search_results.get_item(index)
+                    if item:
+                        act_ctx.current_media.title = item.title
+                        act_ctx.current_media.url = item.url
+                        act_ctx.current_media.playing = True
+                        act_ctx.current_media.paused = False
+                        act_ctx.current_media.player = "youtube"
+                elif clicked_title:
+                    act_ctx.current_media.title = clicked_title
+                    act_ctx.current_media.playing = True
+                    act_ctx.current_media.player = "youtube"
+                act_ctx.record_semantic_action("click_result", target=f"result_{index}", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
+
             if session:
                 session.update_context(action=f"click_result_{index}")
+
+        elif action_low in ("switch_tab", "next_tab", "switch_to_tab"):
+            index = params.get("index")
+            if ctx and ctx.pages:
+                try:
+                    if index is not None and 0 <= int(index) < len(ctx.pages):
+                        ctx.pages[int(index)].bring_to_front()
+                    else:
+                        ctx.pages[0].bring_to_front()
+                    result = {"success": True, "action": "switch_tab", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.hotkey(["ctrl", "tab"])
+                    result = {"success": True, "action": "switch_tab", "method": "hotkey", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            if session:
+                session.update_context(action="switch_tab")
+
+        elif action_low in ("dismiss_overlay", "close_overlay", "escape"):
+            if page:
+                try:
+                    page.keyboard.press("Escape")
+                    result = {"success": True, "action": "dismiss_overlay", "verified": True}
+                except Exception:
+                    pass
+            if not result.get("success"):
+                try:
+                    from modules.automation import get_automation_engine
+                    get_automation_engine().typer.press_key("escape")
+                    result = {"success": True, "action": "dismiss_overlay", "method": "sendkeys", "verified": True}
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            if session:
+                session.update_context(action="dismiss_overlay")
 
         elif action_low in ("close_tab", "close_current_tab", "tab_close"):
             if page:
@@ -697,6 +950,14 @@ class BrowserAgent:
                     result = {"success": True, "action": "close_tab", "method": "hotkey", "verified": True}
                 except Exception as e:
                     result = {"success": False, "error": str(e)}
+
+            try:
+                from modules.nova_context_engine import get_active_context
+                act_ctx = get_active_context()
+                act_ctx.invalidate_target_and_results(reason="tab_closed")
+                act_ctx.record_semantic_action("close_tab", target="current_tab", app="chrome", status="success" if result.get("success") else "failed")
+            except Exception:
+                pass
 
             if session:
                 session.update_context(action="close_tab")

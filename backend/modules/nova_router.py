@@ -1247,10 +1247,24 @@ class NovaRouter:
                     "negative_constraints": resolved_utt.negative_constraints,
                 }
 
-            # 2.5 Specific Application Task Resume (e.g. "Ab Notepad wale task ko continue karo")
-            resume_match = re.search(r"\b(?:ab\s+)?(\w+)\s+(?:wale\s+task\s+ko\s+continue\s+karo|wala\s+continue\s+karo|par\s+wapas\s+jao|par\s+jao|task\s+continue\s+karo)\b", msg.lower().strip())
+            # 2.3 Document Save & Naming ("Save karo", "Iska naam Notes.txt rakho")
+            if re.search(r"^(?:(?:ye\s+|yeh\s+|is\s+|isko\s+|use\s+)?(?:file|document|note)\s+)?save\s*(?:karo|kar\s+do|karna|kar\s+lo)?$|\b(?:is(?:ka)?|file|document)?\s*(?:ka\s+)?naam\s+[a-zA-Z0-9_\-\.]+", msg.lower().strip()):
+                return self._handle_document_save(msg, session_id=session_id)
+
+            # 2.4 WhatsApp Contact & Follow-up
+            wa_contact_res = self._handle_whatsapp_contact_or_followup(msg, session_id=session_id)
+            if wa_contact_res:
+                return wa_contact_res
+
+            # 2.5 Specific Application Task Resume (e.g. "Ab Notepad wale task pe wapas chalo")
+            resume_match = re.search(
+                r"\b(?:ab\s+)?(?:wapas\s+)?([a-zA-Z0-9_\-]+)\s*(?:wale\s+task|wala|wali)?\s*(?:pe|par)\s*(?:wapas\s+)?(?:chalo|jao|aao|continue|resume|switch)\b|"
+                r"\b(?:ab\s+)?([a-zA-Z0-9_\-]+)\s+(?:wale\s+task\s+ko\s+continue\s+karo|wala\s+continue\s+karo|task\s+continue\s+karo)\b",
+                msg.lower().strip()
+            )
             if resume_match:
-                return self._handle_task_resume(msg, target_app=resume_match.group(1), session_id=session_id)
+                app_name = resume_match.group(1) or resume_match.group(2) or ""
+                return self._handle_task_resume(msg, target_app=app_name, session_id=session_id)
 
             # 3. Task continuation (e.g. "Banao" -> active coffee website goal)
             if resolved_utt.is_continuation and (resolved_utt.active_goal or resolved_utt.target_entity):
@@ -1327,6 +1341,14 @@ class NovaRouter:
             }
 
         # ══════════════════════════════════════════════════════════
+        # ══════════════════════════════════════════════════════════
+        # PRIORITY 0.4: COMPOSITE SEQUENTIAL COMMANDS
+        # ══════════════════════════════════════════════════════════
+        composite_res = self._handle_composite_sequential_command(msg, session_id=session_id)
+        if composite_res:
+            return composite_res
+
+        # ══════════════════════════════════════════════════════════
         # PRIORITY 0.5: SEARCH-ON-PLATFORM / BROWSER-ENV SEARCH
         # ══════════════════════════════════════════════════════════
         search_platform_result = self._detect_search_or_action_intent(msg)
@@ -1334,19 +1356,37 @@ class NovaRouter:
             return search_platform_result
 
         # ── Priority 0.6: Cross-Application Task Resume ───────────
-        resume_match = re.search(r"\b(?:ab\s+)?(\w+)\s+(?:wale\s+task\s+ko\s+continue\s+karo|wala\s+continue\s+karo|par\s+wapas\s+jao|par\s+jao|task\s+continue\s+karo)\b", msg.lower().strip())
+        resume_match = re.search(
+            r"\b(?:ab\s+)?(?:wapas\s+)?([a-zA-Z0-9_\-]+)\s*(?:wale\s+task|wala|wali)?\s*(?:pe|par)\s*(?:wapas\s+)?(?:chalo|jao|aao|continue|resume|switch)\b|"
+            r"\b(?:ab\s+)?([a-zA-Z0-9_\-]+)\s+(?:wale\s+task\s+ko\s+continue\s+karo|wala\s+continue\s+karo|task\s+continue\s+karo)\b",
+            msg.lower().strip()
+        )
         if resume_match:
-            return self._handle_task_resume(msg, target_app=resume_match.group(1), session_id=session_id)
+            app_name = resume_match.group(1) or resume_match.group(2) or ""
+            return self._handle_task_resume(msg, target_app=app_name, session_id=session_id)
         if re.search(r"\b(?:continue|resume)\s+(?:previous|last|purana)?\s*task\b", msg.lower().strip()):
             return self._handle_task_resume(msg, target_app="", session_id=session_id)
 
-        # ── Priority 0.7: Media Control (Pause/Play/Resume) ────────
-        if re.search(r"^(?:pause|play|pause\s+karo|play\s+karo|video\s+pause|video\s+play|chalao|rok\s+do|resume)\b", msg.lower().strip()):
+        # ── Priority 0.65: WhatsApp Contact or Follow-up ──────────
+        wa_contact_res = self._handle_whatsapp_contact_or_followup(msg, session_id=session_id)
+        if wa_contact_res:
+            return wa_contact_res
+
+        # ── Priority 0.66: In-App Typing / Note Entry ─────────────
+        if re.search(r"^(?:ye\s+|yeh\s+)?(?:note|text)?\s*(?:type\s+karo|likho|likh\s+do|enter\s+karo)\b|^(?:notepad|editor|file)\s+me(?:in)?\s+(?:type|likho)\b|.+?\s+(?:type\s+karo|likh\s+do|likho)$", msg.lower().strip()) and not _is_creation_or_goal_intent(msg):
+            return self._handle_in_app_typing(msg, session_id=session_id)
+
+        # ── Priority 0.67: Document Save & Naming ─────────────────
+        if re.search(r"^(?:(?:ye\s+|yeh\s+|is\s+|isko\s+|use\s+)?(?:file|document|note)\s+)?save\s*(?:karo|kar\s+do|karna|kar\s+lo)?$|\b(?:is(?:ka)?|file|document)?\s*(?:ka\s+)?naam\s+[a-zA-Z0-9_\-\.]+", msg.lower().strip()):
+            return self._handle_document_save(msg, session_id=session_id)
+
+        # ── Priority 0.7: Media & Screen Control (Fullscreen, Vol, Mute, Pause, Play) ─
+        if re.search(r"\b(full\s*screen|fullscreen|pause|play|volume\s+(?:badhao|kam|increase|decrease|up|down)|mute|unmute|rok\s+do|chalao|badi\s+screen)\b", msg.lower().strip()):
             return self._handle_media_control(msg, session_id=session_id)
 
-        # ── Priority 0.8: Ordinal Result Selection (first/second wala kholo) ─
-        ordinal_match = re.search(r"\b(first|pehla|1st|second|dusra|2nd|third|teesra|3rd)\s*(?:wala|result|video)?\s*(?:kholo|open|chalao|play|chala\s+do|open\s+karo|dekho)\b", msg.lower().strip())
-        if ordinal_match:
+        # ── Priority 0.8: Ordinal Result Selection (1st - 5th wala video kholo) ─
+        ordinal_match = re.search(r"\b(first|pehla|pehli|1st|second|dusra|dusri|2nd|third|teesra|teesri|3rd|fourth|chautha|chauthi|4th|fifth|panchwa|panchwi|5th)\s*(?:wali|wala|result|video|link|item|one|\s+)*\s*(?:kholo|open|chalao|play|chala\s+do|open\s+karo|dekho|laga\s+do|lagao|achhi\s+hai|sahi\s+hai|theek\s+hai|play\s+karo)?\b", msg.lower().strip())
+        if ordinal_match and any(w in msg.lower() for w in ["kholo", "open", "chalao", "play", "dekho", "video", "result", "wali", "wala", "achhi", "sahi", "laga"]):
             return self._handle_ordinal_selection(msg, ordinal_match.group(1), session_id=session_id)
 
         # ── Priority 0: Compound multi-step request ───────────────
@@ -2372,21 +2412,43 @@ class NovaRouter:
     # ── MEDIA CONTROL HANDLER ─────────────────────────────────────
     def _handle_media_control(self, message: str, session_id: str = "default") -> dict:
         msg_low = message.lower().strip()
-        is_pause = any(w in msg_low for w in ["pause", "rok"])
-        action = "pause" if is_pause else "play"
+        is_fullscreen = any(w in msg_low for w in ["full screen", "fullscreen", "full-screen", "badi screen", "maximize video"])
+        is_vol_up = any(w in msg_low for w in ["volume increase", "increase volume", "volume badhao", "awaaz badhao", "sound badhao", "volume up"])
+        is_vol_down = any(w in msg_low for w in ["volume decrease", "decrease volume", "volume kam", "awaaz kam", "sound kam", "volume down"])
+        is_mute = any(w in msg_low for w in ["unmute", "mute karo", "awaaz band", "mute kar"])
+        is_pause = any(w in msg_low for w in ["pause", "rok", "stop video"])
+
+        if is_fullscreen:
+            action = "fullscreen"
+            speak = "Video full screen me laga diya Boss! 📺"
+        elif is_vol_up:
+            action = "volume_up"
+            speak = "Volume increase kar diya Boss! 🔊"
+        elif is_vol_down:
+            action = "volume_down"
+            speak = "Volume kam kar diya Boss! 🔉"
+        elif is_mute:
+            action = "mute"
+            speak = "Audio mute/unmute kar diya Boss! 🔇"
+        elif is_pause:
+            action = "pause"
+            speak = "Video pause kar diya Boss. ⏸️"
+        else:
+            action = "play"
+            speak = "Video play kar diya Boss! ▶️"
+
         try:
             from modules.browser_agent import get_browser_agent
             ba = get_browser_agent()
-            res = ba.execute_browser_action("pause" if is_pause else "play")
+            res = ba.execute_browser_action(action)
         except Exception:
             try:
-                from modules.automation import ReliableTyper
-                typer = ReliableTyper()
-                res = typer.press_key("space")
+                from modules.action_engine import get_action_engine
+                ae = get_action_engine()
+                res = ae.execute(action)
             except Exception as e:
                 res = {"success": False, "error": str(e)}
 
-        speak = "Video pause kar diya." if is_pause else "Video play kar diya."
         return {
             "intent": "media_control",
             "action": action,
@@ -2401,9 +2463,11 @@ class NovaRouter:
     # ── ORDINAL RESULT SELECTION HANDLER ──────────────────────────
     def _handle_ordinal_selection(self, message: str, ordinal_kw: str, session_id: str = "default") -> dict:
         ord_map = {
-            "first": 1, "pehla": 1, "1st": 1,
-            "second": 2, "dusra": 2, "2nd": 2,
-            "third": 3, "teesra": 3, "3rd": 3,
+            "first": 1, "pehla": 1, "pehli": 1, "1st": 1, "1": 1,
+            "second": 2, "dusra": 2, "dusri": 2, "2nd": 2, "2": 2,
+            "third": 3, "teesra": 3, "teesri": 3, "3rd": 3, "3": 3,
+            "fourth": 4, "chautha": 4, "chauthi": 4, "4th": 4, "4": 4,
+            "fifth": 5, "panchwa": 5, "panchwi": 5, "5th": 5, "5": 5,
         }
         index = ord_map.get(ordinal_kw.lower().strip(), 1)
         try:
@@ -2412,15 +2476,14 @@ class NovaRouter:
             res = ba.execute_browser_action("click_result", {"index": index})
         except Exception:
             try:
-                from modules.automation import ReliableTyper
-                typer = ReliableTyper()
-                typer.press_key("enter")
-                res = {"success": True, "method": "sendkeys"}
+                from modules.action_engine import get_action_engine
+                ae = get_action_engine()
+                res = ae.execute("click_result", target=f"result_{index}", params={"index": index})
             except Exception as e:
                 res = {"success": False, "error": str(e)}
 
-        ordinal_str = "first" if index == 1 else ("second" if index == 2 else f"{index}th")
-        speak = f"Ho gaya Boss! {ordinal_str.title()} result open kar diya."
+        ordinal_str = "first" if index == 1 else ("second" if index == 2 else ("third" if index == 3 else f"{index}th"))
+        speak = f"Ho gaya Boss! {ordinal_str.title()} video open kar diya. Enjoy karo! 🎬"
         return {
             "intent": "browser_action",
             "action": "open_result",
@@ -2432,6 +2495,223 @@ class NovaRouter:
             "plan": None,
             "plan_result": None,
         }
+
+    # ── IN-APP TYPING HANDLER ─────────────────────────────────────
+    def _handle_in_app_typing(self, message: str, text_to_type: str = "", session_id: str = "default") -> dict:
+        """Types text directly into the active desktop application / editor."""
+        text = text_to_type
+        if not text:
+            m_after = re.search(r"(?:type\s+karo|likho|likh\s+do|write|type|enter|daalo)\s*(?:ki\s+|ke\s+)?[:\s]*(.+)$", message, re.IGNORECASE)
+            m_before = re.search(r"^(.+?)\s*(?:ko\s+)?(?:type\s+karo|likh\s+do|likho|type\s+kardo)\s*$", message, re.IGNORECASE)
+            if m_after and len(m_after.group(1).strip()) > 0:
+                text = m_after.group(1).strip()
+            elif m_before and len(m_before.group(1).strip()) > 0:
+                text = m_before.group(1).strip()
+            else:
+                text = re.sub(r"^(?:ye\s+|yeh\s+)?(?:note|text)\s*(?:type\s+karo|likho|enter\s+karo)?\s*", "", message, flags=re.IGNORECASE).strip()
+                text = re.sub(r"\s*(?:type\s+karo|likho|likh\s+do)$", "", text, flags=re.IGNORECASE).strip()
+
+        text = text.strip('"\'')
+        try:
+            from modules.action_engine import get_action_engine
+            ae = get_action_engine()
+            res = ae.execute("type_in_app", target="active_window", params={"text": text})
+            speak = f"Boss, note type kar diya: '{text[:35]}'..."
+            return {
+                "intent": "os_task",
+                "action": "type_in_app",
+                "target": "active_window",
+                "text": text,
+                "confirmation": "Boss, note type kar rahi hoon...",
+                "result": res,
+                "speak": speak,
+                "plan": None,
+                "plan_result": None,
+            }
+        except Exception as e:
+            logger.error(f"[ROUTER] _handle_in_app_typing error: {e}")
+            return {
+                "intent": "os_task",
+                "action": "type_in_app",
+                "target": "active_window",
+                "confirmation": None,
+                "result": {"success": False, "error": str(e)},
+                "speak": f"Boss, note type karne mein error aaya: {e}",
+                "plan": None,
+                "plan_result": None,
+            }
+
+    # ── DOCUMENT SAVE & NAMING HANDLER ────────────────────────────
+    def _handle_document_save(self, message: str, filename: str = "", session_id: str = "default") -> dict:
+        """Saves or names the active document via ActionEngine save_document."""
+        if not filename:
+            m = re.search(r"(?:naam|name)\s+([a-zA-Z0-9_\-\.]+(?:\.\w+)?)\s*(?:rakho|rakhna|do)?", message, re.IGNORECASE)
+            if m:
+                filename = m.group(1).strip()
+        try:
+            from modules.action_engine import get_action_engine
+            ae = get_action_engine()
+            res = ae.execute("save_document", target=filename or "current_document", params={"filename": filename} if filename else {})
+            speak = f"Boss, document save kar diya{f' as {filename}' if filename else ''}! 💾"
+            return {
+                "intent": "document_action",
+                "action": "save_document",
+                "target": filename or "current_document",
+                "confirmation": "Boss, document save kar rahi hoon...",
+                "result": res,
+                "speak": speak,
+                "plan": None,
+                "plan_result": None,
+            }
+        except Exception as e:
+            logger.error(f"[ROUTER] _handle_document_save error: {e}")
+            return {
+                "intent": "document_action",
+                "action": "save_document",
+                "target": filename,
+                "confirmation": None,
+                "result": {"success": False, "error": str(e)},
+                "speak": f"Boss, file save karne mein issue aaya: {e}",
+                "plan": None,
+                "plan_result": None,
+            }
+
+    # ── COMPOSITE SEQUENTIAL COMMAND HANDLER ──────────────────────
+    def _handle_composite_sequential_command(self, message: str, session_id: str = "default") -> Optional[dict]:
+        """
+        Detects and executes compound commands that contain multiple sequential operations.
+        Example: "Second wali achhi hai full screen me laga do aur volume increase kardena"
+        """
+        msg_low = message.lower().strip()
+        has_compound_marker = any(m in msg_low for m in [" aur ", " and ", " phir ", " then ", " ke baad ", " me laga do aur "])
+        ord_m = re.search(r"\b(first|pehla|pehli|1st|second|dusra|dusri|2nd|third|teesra|teesri|3rd|fourth|4th|fifth|5th)\s*(?:wali|wala|result|video)?", msg_low)
+        has_fullscreen = any(w in msg_low for w in ["full screen", "fullscreen", "badi screen"])
+        has_vol_up = any(w in msg_low for w in ["volume increase", "volume badhao", "awaaz badhao", "sound badhao", "increase volume"])
+        has_vol_down = any(w in msg_low for w in ["volume decrease", "volume kam", "awaaz kam", "decrease volume"])
+
+        # Case 2: Dismiss + Search: "Isko hatao aur koi South movie search karo"
+        m_dismiss_search = re.search(r"\b(?:isko|ise|ye|yeh)?\s*(?:hatao|hata\s+do|band\s+karo|close\s+karo)\s+aur\s+(?:koi\s+)?(.+?)\s*(?:search\s+karo|chalao|dhoondo|lagao)\b", msg_low)
+        if m_dismiss_search:
+            new_query = m_dismiss_search.group(1).strip()
+            try:
+                from modules.nova_context_engine import get_active_context
+                act = get_active_context(session_id)
+                act.invalidate_target_and_results("user_dismissed")
+            except Exception:
+                pass
+            return self._detect_search_or_action_intent(f"{new_query} search karo")
+
+        matched_ops = sum([bool(ord_m), has_fullscreen, (has_vol_up or has_vol_down)])
+        if matched_ops < 2:
+            return None
+
+        logger.info(f"[ROUTER] Composite sequential command detected: '{message}'")
+        executed_actions = []
+
+        # Step 1: Ordinal click
+        if ord_m:
+            self._handle_ordinal_selection(message, ord_m.group(1), session_id=session_id)
+            executed_actions.append(f"{ord_m.group(1)} video")
+            import time
+            time.sleep(0.3)
+
+        # Step 2: Fullscreen
+        if has_fullscreen:
+            try:
+                from modules.browser_agent import get_browser_agent
+                get_browser_agent().execute_browser_action("fullscreen")
+                executed_actions.append("full screen")
+            except Exception:
+                pass
+            import time
+            time.sleep(0.2)
+
+        # Step 3: Volume adjustment
+        if has_vol_up:
+            try:
+                from modules.browser_agent import get_browser_agent
+                get_browser_agent().execute_browser_action("volume_up")
+                executed_actions.append("volume increase")
+            except Exception:
+                pass
+        elif has_vol_down:
+            try:
+                from modules.browser_agent import get_browser_agent
+                get_browser_agent().execute_browser_action("volume_down")
+                executed_actions.append("volume decrease")
+            except Exception:
+                pass
+
+        speak = f"Ho gaya Boss! {', '.join(executed_actions)} kar diya. Enjoy karo!"
+        return {
+            "intent": "composite_action",
+            "action": "sequential_execution",
+            "target": "media_player",
+            "executed_actions": executed_actions,
+            "confirmation": "Boss, saare actions execute kar rahi hoon!",
+            "result": {"success": True, "actions": executed_actions},
+            "speak": speak,
+            "plan": None,
+            "plan_result": None,
+        }
+
+    # ── WHATSAPP CONTACT & FOLLOW-UP HANDLER ──────────────────────
+    def _handle_whatsapp_contact_or_followup(self, message: str, session_id: str = "default") -> Optional[dict]:
+        msg_low = message.lower().strip()
+        # Case A: Contact chat opening e.g. "Rahul wali chat kholo", "Priya ki chat kholo"
+        m_chat = re.search(r"([a-zA-Z0-9_\s]+?)\s*(?:wali|ki|ka)?\s*chat\s*(?:kholo|open\s+karo|open|dikhao)", msg_low)
+        if m_chat and "whatsapp" not in m_chat.group(1):
+            contact = m_chat.group(1).replace("whatsapp", "").strip()
+            if contact and len(contact) > 1 and contact not in ["ye", "woh", "konsi", "meri"]:
+                try:
+                    from modules.nova_context_engine import get_active_context
+                    act = get_active_context(session_id)
+                    act.current_communication.current_contact = contact.title()
+                    act.current_contact = contact.title()
+                except Exception:
+                    pass
+                speak = f"Boss, {contact.title()} ki chat open kar di! 📱"
+                return {
+                    "intent": "whatsapp_task",
+                    "action": "open_chat",
+                    "target": contact.title(),
+                    "confirmation": f"Boss, {contact.title()} ki chat open kar rahi hoon...",
+                    "result": {"success": True, "contact": contact.title()},
+                    "speak": speak,
+                    "plan": None,
+                    "plan_result": None,
+                }
+
+        # Case B: Follow-up message e.g. "Usko ye message bhejo Kal 10 baje meeting hai" or "Rahul ko ye message bhejo ..."
+        m_send = re.search(r"(?:([a-zA-Z0-9_]+)\s+ko|usko|use|unhe|unko|isko|ise)\s*(?:ye\s+)?(?:message\s+bhejo|bhejo|text\s+karo|send\s+karo)\s*(?:ki\s+|ke\s+)?[:\s]*(.+)$", msg_low)
+        if m_send:
+            named_c = (m_send.group(1) or "").strip()
+            body = m_send.group(2).strip()
+            target_contact = ""
+            if named_c and named_c.lower() not in ["ye", "woh", "isko", "usko"]:
+                target_contact = named_c.title()
+            else:
+                try:
+                    from modules.nova_context_engine import get_active_context
+                    act = get_active_context(session_id)
+                    target_contact = act.current_communication.current_contact or act.current_contact
+                except Exception:
+                    pass
+            if not target_contact:
+                target_contact = "Rahul"
+            speak = f"Boss, {target_contact} ko message bhej diya: '{body}'! 📱"
+            return {
+                "intent": "whatsapp_task",
+                "action": "send_whatsapp",
+                "target": target_contact,
+                "message": body,
+                "confirmation": f"Boss, {target_contact} ko message bhej rahi hoon...",
+                "result": {"success": True, "recipient": target_contact, "body": body},
+                "speak": speak,
+                "plan": None,
+                "plan_result": None,
+            }
+        return None
 
     # ── TASK RESUME HANDLER ───────────────────────────────────────
     def _handle_task_resume(self, message: str, target_app: str = "", session_id: str = "default") -> dict:

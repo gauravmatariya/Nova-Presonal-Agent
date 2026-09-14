@@ -1,0 +1,2203 @@
+<USER_REQUEST>
+NOVA — GOD-LEVEL CONTEXTUAL COMPUTER AUTONOMY 6.0
+CONTINUOUS TASK EXECUTION + PERSISTENT INTERACTION CONTEXT
++ FULL A–Z WINDOWS COMPUTER CONTROL
++ CROSS-APPLICATION REASONING
++ NATURAL FOLLOW-UP COMMANDS
++ LIVE MODE COMPUTER OPERATION
++ SCREEN/ACTION/TARGET INTELLIGENCE
++ MULTI-AGENT EXECUTION
++ MEMORY-DRIVEN AUTOMATION
++ SELF-RECOVERY + VERIFICATION
+
+============================================================
+MISSION
+============================================================
+
+Upgrade the EXISTING Nova Desktop + Nova Background Runtime (NBR)
+into a true contextual computer operating intelligence.
+
+Nova must be able to operate the user's computer like a highly
+intelligent human computer operator.
+
+The user must NOT need to repeat:
+
+- current application
+- current website
+- current tab
+- current video
+- current file
+- current folder
+- current project
+- current message
+- current target
+- previous action
+
+when the context is already clear.
+
+Nova must continuously understand:
+
+WHAT IS CURRENTLY OPEN
+WHAT THE USER IS DOING
+WHAT NOVA JUST DID
+WHAT THE USER IS REFERRING TO
+WHAT THE NEXT COMMAND MEANS
+WHAT TARGET IS CURRENT
+WHAT RESOURCE IS CURRENT
+WHAT RESULT IS EXPECTED
+WHAT ACTION SHOULD HAPPEN NEXT
+
+============================================================
+ABSOLUTE ARCHITECTURE RULE
+============================================================
+
+DO NOT REWRITE NOVA FROM SCRATCH.
+
+DO NOT CREATE A SECOND NOVA BRAIN.
+
+DO NOT CREATE A SECOND MEMORY.
+
+DO NOT CREATE A SECOND MASTER PLANNER.
+
+DO NOT CREATE A SECOND AGENT ROUTER.
+
+DO NOT CREATE A SEPARATE LIVE-MODE BRAIN.
+
+DO NOT bypass the existing:
+
+- Nova Master
+- Master Planner
+- Agent Router
+- Prompt Creator
+- Task Engine
+- Memory
+- World Model
+- OS Agent
+- Web Agent
+- Developer Agent
+- QA
+- Task Verification
+- Recovery
+
+EXTEND AND HARDEN THE EXISTING ARCHITECTURE.
+
+The purpose is to make the current system actually behave like
+the intelligent computer operator it was designed to become.
+
+============================================================
+1. CORE EXPERIENCE
+============================================================
+
+Nova should feel like:
+
+ONE CONTINUOUS INTELLIGENT ASSISTANT
+
+not:
+
+COMMAND 1
+finished
+forget everything
+
+COMMAND 2
+finished
+forget everything
+
+Instead:
+
+ACTION
+→ CURRENT STATE
+→ USER FOLLOW-UP
+→ CONTEXT RESOLUTION
+→ NEXT ACTION
+→ UPDATED STATE
+→ NEXT FOLLOW-UP
+
+This continuous chain is mandatory.
+
+============================================================
+2. LIVE MODE = CONTINUOUS COMPUTER OPERATOR
+============================================================
+
+When Live Mode is ON:
+
+Nova enters continuous contextual computer-control mode.
+
+The user can speak naturally for an extended session.
+
+Example:
+
+USER:
+“Nova YouTube kholo.”
+
+Nova:
+opens YouTube.
+
+STATE:
+currentApp = YouTube/Browser
+currentPage = YouTube
+currentTab = active YouTube tab
+
+USER:
+“Nova third wala video kholo.”
+
+Nova resolves:
+
+“third wala”
+=
+third result in the CURRENT YouTube result list.
+
+Then:
+
+open third result
+→ observe
+→ verify.
+
+USER:
+“Full screen me lagao.”
+
+Nova resolves:
+
+“it”
+=
+current video.
+
+Action:
+fullscreen current video.
+
+USER:
+“Nova ise hatao aur koi South movie search karo.”
+
+Nova must resolve:
+
+“ise hatao”
+=
+current active video/page context.
+
+Then:
+
+perform removal/close/exit behavior appropriate to current state.
+
+Then:
+
+search current YouTube context for South movie.
+
+USER:
+“Nova second wali achhi hai full screen me laga do aur volume increase kardena.”
+
+Nova resolves:
+
+“second wali”
+=
+second result from the CURRENT search results.
+
+Actions:
+
+open second result
+→ verify
+→ fullscreen
+→ increase volume
+→ verify.
+
+USER:
+“Nova close karo tab ko.”
+
+Nova resolves:
+
+“tab”
+=
+current active browser tab.
+
+Action:
+close current tab
+→ verify.
+
+NO user repetition required.
+
+============================================================
+3. THIS MUST WORK BEYOND YOUTUBE
+============================================================
+
+The exact same intelligence must work across:
+
+Windows applications
+Chrome
+Edge
+Firefox
+YouTube
+Google
+Gmail
+WhatsApp
+Notepad
+VS Code
+File Explorer
+Settings
+Control Panel
+Calculator
+PowerShell
+CMD
+Terminal
+Word
+Excel
+PowerPoint
+PDF viewers
+image viewers
+media players
+messaging applications
+development tools
+database tools
+other installed applications
+future applications
+
+Do NOT hard-code YouTube-specific logic.
+
+Build generic contextual interaction primitives.
+
+============================================================
+4. CONTEXTUAL COMPUTER MODEL
+============================================================
+
+Maintain a LIVE COMPUTER CONTEXT.
+
+It must know where possible:
+
+currentApplication
+currentProcess
+currentWindow
+currentWindowId
+currentTab
+currentBrowser
+currentUrl
+currentWebsite
+currentPage
+currentDocument
+currentFolder
+currentFile
+currentProject
+currentSelection
+currentMedia
+currentSearch
+currentSearchResults
+currentDialog
+currentFocusedControl
+currentConversation
+currentContact
+currentMessage
+currentDatabase
+currentTerminal
+currentWorkspace
+currentTask
+currentGoal
+lastAction
+lastObservation
+lastVerifiedState
+activeAgent
+
+This is the REAL-TIME context, not historical memory alone.
+
+============================================================
+5. CONTEXT = STATE MACHINE
+============================================================
+
+Every significant interaction updates the current context.
+
+Example:
+
+YouTube opened:
+
+currentWebsite = YouTube
+
+Search executed:
+
+currentSearch = "Jethalal funny episodes"
+
+Search results available:
+
+currentSearchResults = [
+  result1,
+  result2,
+  result3,
+  ...
+]
+
+Third result opened:
+
+currentMedia = result3
+
+Fullscreen:
+
+currentMedia.mode = fullscreen
+
+Volume:
+
+currentMedia.volume = 70
+
+User says:
+
+“second wali”
+
+Resolve against currentSearchResults.
+
+This is mandatory.
+
+============================================================
+6. TARGET RESOLUTION ENGINE
+============================================================
+
+Every user action must first resolve the target.
+
+Target types:
+
+WINDOW
+APPLICATION
+TAB
+PAGE
+ELEMENT
+BUTTON
+INPUT
+FILE
+FOLDER
+PROJECT
+SEARCH_RESULT
+VIDEO
+MESSAGE
+CONTACT
+DOCUMENT
+DATABASE
+PROCESS
+SERVICE
+DEVICE
+MEDIA
+SYSTEM_SETTING
+
+Each target should have:
+
+identity
+type
+application
+window
+location
+relationship
+confidence
+timestamp
+source
+validity
+
+============================================================
+7. REFERENTIAL LANGUAGE
+============================================================
+
+Nova must understand natural references:
+
+it
+this
+that
+this one
+that one
+current one
+same one
+same wala
+isko
+usko
+isme
+usme
+wahi
+pehla wala
+second wala
+third wala
+upar wala
+neeche wala
+last one
+previous one
+next one
+yeh
+woh
+current video
+current tab
+current page
+current file
+current folder
+current project
+current message
+this result
+that result
+
+Resolve using current context FIRST.
+
+============================================================
+8. RESULT-LIST MEMORY
+============================================================
+
+When a page produces a result list, Nova must maintain a structured
+representation.
+
+Example:
+
+YouTube:
+result1
+result2
+result3
+result4
+
+Google:
+result1
+result2
+result3
+
+File Explorer:
+file1
+file2
+file3
+
+WhatsApp:
+chat1
+chat2
+chat3
+
+User:
+“second wala”
+
+Nova should resolve from the current relevant result collection.
+
+Not from random screen coordinates.
+
+============================================================
+9. SCREEN + STRUCTURED STATE FUSION
+============================================================
+
+Use the best available source.
+
+Priority:
+
+APPLICATION API
+→ ACCESSIBILITY TREE
+→ DOM
+→ UI AUTOMATION
+→ WINDOW STATE
+→ SCREEN GEOMETRY
+→ VISION/OCR FALLBACK
+
+Combine sources when needed.
+
+Do not depend on screenshots alone.
+
+============================================================
+10. ACTION GROUNDING
+============================================================
+
+Before every meaningful action:
+
+1. Resolve target.
+2. Validate target.
+3. Confirm current application.
+4. Confirm current window.
+5. Confirm target still exists.
+6. Perform action.
+7. Observe result.
+8. Verify.
+
+Never execute an action against a stale target.
+
+============================================================
+11. ACTION HISTORY
+============================================================
+
+Maintain a structured action chain:
+
+ACTION 1:
+Open YouTube.
+
+ACTION 2:
+Search query.
+
+ACTION 3:
+Open third result.
+
+ACTION 4:
+Fullscreen.
+
+ACTION 5:
+Increase volume.
+
+ACTION 6:
+Close tab.
+
+The next user command can reference any active/recent meaningful state.
+
+============================================================
+12. ACTION HISTORY MUST BE SEMANTIC
+============================================================
+
+Do NOT merely store:
+
+click(x=839,y=442)
+
+Store:
+
+clicked YouTube third search result.
+
+Do NOT merely store:
+
+hotkey("f")
+
+Store:
+
+entered fullscreen mode for current video.
+
+This allows conversational continuation.
+
+============================================================
+13. ACTION → STATE TRANSITION
+============================================================
+
+Every action should update:
+
+BEFORE STATE
+ACTION
+AFTER STATE
+VERIFICATION
+
+Example:
+
+Before:
+YouTube search results visible.
+
+Action:
+open third result.
+
+After:
+third video page.
+
+Verification:
+URL/page/media identity confirms third result.
+
+============================================================
+14. NATURAL FOLLOW-UP COMMANDS
+============================================================
+
+Support:
+
+“open it”
+“close it”
+“play it”
+“pause it”
+“remove it”
+“search it”
+“scroll down”
+“scroll up”
+“go back”
+“go forward”
+“first one”
+“second one”
+“third one”
+“next one”
+“same one”
+“that one”
+“this one”
+“full screen karo”
+“volume badhao”
+“volume kam karo”
+“mute karo”
+“unmute karo”
+“isko save karo”
+“isko rename karo”
+“isko move karo”
+“isko copy karo”
+“isko delete karo”
+“isko run karo”
+“isko test karo”
+
+when context allows.
+
+============================================================
+15. CROSS-APPLICATION CONTEXT
+============================================================
+
+Example:
+
+USER:
+“Notepad kholo.”
+
+Nova opens Notepad.
+
+USER:
+“Ye note type karo.”
+
+Nova types in Notepad.
+
+USER:
+“WhatsApp kholo.”
+
+Nova opens WhatsApp.
+
+USER:
+“Ye text isko bhejo.”
+
+Nova resolves:
+
+“isko”
+=
+current WhatsApp conversation.
+
+USER:
+“Chrome kholo.”
+
+Nova opens/focuses Chrome.
+
+USER:
+“YouTube kholo.”
+
+Nova navigates/focuses YouTube.
+
+USER:
+“Jethalal search karo.”
+
+Nova knows current browser/page.
+
+This is one continuous context chain.
+
+============================================================
+16. APPLICATION CONTEXT HISTORY
+============================================================
+
+Maintain active contexts for recently used applications:
+
+ApplicationContext[]
+
+Each contains:
+
+state
+lastAction
+lastTarget
+task
+window
+tab
+position where relevant
+lastVerifiedState
+
+Example:
+
+Notepad context:
+document text.
+
+WhatsApp:
+current chat.
+
+Chrome:
+current tab.
+
+YouTube:
+current video.
+
+Switching between applications must not destroy these contexts.
+
+============================================================
+17. CONTEXT STACK
+============================================================
+
+Maintain:
+
+CURRENT_CONTEXT
+RECENT_CONTEXTS
+TASK_CONTEXTS
+PROJECT_CONTEXTS
+BACKGROUND_CONTEXTS
+
+When user says:
+
+“Wapas YouTube pe jao.”
+
+restore appropriate YouTube context.
+
+When user says:
+
+“Notepad wale task pe wapas chalo.”
+
+restore Notepad task.
+
+============================================================
+18. CONTEXT SWITCHING MUST NOT FORGET
+============================================================
+
+Switching apps is not context deletion.
+
+Example:
+
+YouTube
+→ Notepad
+→ WhatsApp
+→ VS Code
+
+All remain available.
+
+User can say:
+
+“Wapas VS Code wala.”
+
+Nova restores the correct VS Code context.
+
+============================================================
+19. CURRENT TARGET PRIORITY
+============================================================
+
+For ambiguous words:
+
+current target
+>
+current app
+>
+current task
+>
+recent action
+>
+recent result
+>
+conversation memory
+>
+old memory
+
+Example:
+
+Video playing.
+
+“Pause.”
+
+means current video.
+
+Not previous audio task.
+
+============================================================
+20. TARGET INVALIDATION
+============================================================
+
+Target becomes invalid when:
+
+tab closes
+window closes
+page navigates
+dialog closes
+file deleted
+application exits
+result list changes
+search query changes
+
+Mark target STALE.
+
+Before reuse:
+re-resolve.
+
+============================================================
+21. SEARCH RESULT VERSIONING
+============================================================
+
+When search query changes:
+
+old result list becomes stale.
+
+Example:
+
+Search A:
+Jethalal.
+
+Then search B:
+South movie.
+
+“Second one”
+
+must refer to South movie results, not Jethalal results.
+
+============================================================
+22. MEDIA STATE MODEL
+============================================================
+
+For media:
+
+currentMedia
+title
+source
+player
+playing
+paused
+fullscreen
+volume
+muted
+progress
+duration
+
+Then commands:
+
+“pause”
+“play”
+“volume badhao”
+“full screen”
+“next”
+“close”
+
+operate on actual current media.
+
+============================================================
+23. BROWSER STATE MODEL
+============================================================
+
+Maintain:
+
+browser
+window
+tab
+tabIndex
+url
+title
+website
+pageState
+searchQuery
+results
+activeElement
+download
+upload
+
+Support:
+
+open
+focus
+search
+click
+scroll
+back
+forward
+new tab
+close tab
+switch tab
+fullscreen
+media controls
+
+============================================================
+24. WINDOWS STATE MODEL
+============================================================
+
+Maintain:
+
+application
+process
+pid
+window
+windowId
+title
+bounds
+focused
+minimized
+maximized
+modal
+activeControl
+
+This allows:
+
+“close current app”
+“maximize it”
+“minimize it”
+“switch back to VS Code”
+
+============================================================
+25. FILESYSTEM STATE MODEL
+============================================================
+
+Maintain:
+
+currentDirectory
+selectedFile
+selectedFolder
+projectRoot
+lastCreatedFile
+lastCreatedFolder
+lastModifiedFile
+currentEditor
+
+Then:
+
+“isko rename karo”
+“isko open karo”
+“isme code likho”
+
+can be resolved safely.
+
+============================================================
+26. PROJECT STATE MODEL
+============================================================
+
+Developer tasks maintain:
+
+projectRoot
+IDE
+activeFile
+terminal
+devServer
+build
+test
+git branch
+lastError
+lastSuccessfulBuild
+currentFeature
+pendingChanges
+
+Then:
+
+“run karo”
+“fix karo”
+“test karo”
+“next feature add karo”
+
+continue current project.
+
+============================================================
+27. TERMINAL STATE MODEL
+============================================================
+
+Maintain:
+
+terminal
+shell
+cwd
+lastCommand
+lastOutput
+exitCode
+process
+runningCommand
+
+User:
+“Isko stop karo.”
+
+Resolve current running process.
+
+============================================================
+28. COMMUNICATION CONTEXT
+============================================================
+
+For WhatsApp/email/message tasks:
+
+currentApp
+currentThread
+currentContact
+draft
+lastMessage
+attachments
+recipient
+sendState
+
+“isko message bhejo”
+
+must resolve current thread/contact.
+
+No accidental recipient.
+
+============================================================
+29. SMART MULTITASKING
+============================================================
+
+One user may operate multiple active tasks.
+
+Example:
+
+Task A:
+YouTube media.
+
+Task B:
+Notepad note.
+
+Task C:
+WhatsApp message.
+
+Task D:
+Developer project.
+
+Nova maintains isolated contexts.
+
+============================================================
+30. TASK + CONTEXT BINDING
+============================================================
+
+Each task owns its relevant context.
+
+Example:
+
+Task A:
+YouTube tab 2.
+
+Task B:
+Notepad window 1.
+
+Task C:
+WhatsApp window 2.
+
+Task D:
+VS Code project Alpha.
+
+This prevents context mixing.
+
+============================================================
+31. RESOURCE LOCKS
+============================================================
+
+Resources:
+
+keyboard
+mouse
+clipboard
+window
+browser tab
+file
+project
+terminal
+database
+
+must be managed.
+
+Keyboard/mouse control cannot collide between tasks.
+
+============================================================
+32. FOREGROUND MANAGEMENT
+============================================================
+
+Before keyboard/mouse:
+
+focus correct window.
+
+Verify focus.
+
+Act.
+
+Verify.
+
+After task step:
+
+restore previous focus only if required by task/context.
+
+============================================================
+33. MULTITASK SCHEDULING
+============================================================
+
+If tasks are independent:
+
+parallelize.
+
+If tasks require keyboard/mouse:
+
+schedule safely.
+
+If tasks require same application:
+
+serialize or coordinate.
+
+If user explicitly switches:
+
+prioritize current request.
+
+============================================================
+34. LIVE MODE AS CONTEXTUAL LOOP
+============================================================
+
+Live Mode loop:
+
+LISTEN
+→ UNDERSTAND
+→ ACT
+→ VERIFY
+→ RESPOND
+→ CONTINUE LISTENING
+
+Never reset context after every response.
+
+============================================================
+35. NORMAL MODE CONTEXT
+============================================================
+
+Normal wake sessions can also maintain task context across turns.
+
+When NBR hides:
+
+task/context remains in memory.
+
+Next wake:
+restore relevant context.
+
+============================================================
+36. GOAL CONTINUITY
+============================================================
+
+Example:
+
+“Coffee website banao.”
+
+Then:
+
+“Hero section change karo.”
+
+Then:
+
+“Dark theme.”
+
+Then:
+
+“Run karo.”
+
+Then:
+
+“Test karo.”
+
+All remain the same project goal unless user explicitly changes topic.
+
+============================================================
+37. TASK SWITCHING
+============================================================
+
+Example:
+
+Coffee website running.
+
+User:
+“Bluetooth on karo.”
+
+Nova:
+OS Agent.
+
+Then:
+
+“Coffee wala continue karo.”
+
+Nova:
+resume website context.
+
+============================================================
+38. INTERRUPTION
+============================================================
+
+User may interrupt an active task.
+
+Commands:
+
+stop
+pause
+wait
+cancel
+continue
+resume
+go back
+
+State must update.
+
+============================================================
+39. SMART RESUME
+============================================================
+
+Resume:
+
+checkpoint
++
+current world state
++
+target revalidation
++
+resource revalidation
++
+context restore.
+
+Never resume blindly.
+
+============================================================
+40. AGENT ORCHESTRATION
+============================================================
+
+Master selects:
+
+OS
+Web
+Developer
+Research
+File
+Data
+Database
+QA
+DevOps
+Communications
+Image
+Video
+Finance
+Security
+Task Verification
+
+according to actual capability.
+
+============================================================
+41. AGENT MICRO-PLANNING
+============================================================
+
+Agents can create their own technical micro-steps.
+
+Master controls goal.
+
+Agent controls execution details.
+
+============================================================
+42. CROSS-AGENT CONTEXT HANDOFF
+============================================================
+
+Every handoff contains:
+
+goal
+task
+current application
+current target
+world state
+previous action
+artifacts
+constraints
+expected result
+verification.
+
+============================================================
+43. ACTION MEMORY
+============================================================
+
+Store semantic actions:
+
+“Opened third YouTube result.”
+
+not only raw tool call.
+
+This enables natural follow-up commands.
+
+============================================================
+44. STRATEGY MEMORY
+============================================================
+
+Store successful strategies.
+
+Example:
+
+YouTube search through DOM.
+
+VS Code project launch through workspace path.
+
+Instagram through AppX.
+
+Use only when environment matches.
+
+============================================================
+45. LEARNING FROM CORRECTION
+============================================================
+
+If user says:
+
+“Third wala nahi, second wala.”
+
+Update current target understanding.
+
+Then:
+
+“Usko full screen karo.”
+
+must use corrected target.
+
+============================================================
+46. USER INTENT DISAMBIGUATION
+============================================================
+
+If:
+
+“close karo”
+
+and current target is obvious:
+execute.
+
+If multiple targets:
+ask:
+
+“YouTube tab close karun ya WhatsApp window?”
+
+============================================================
+47. AUTONOMOUS OBSERVATION
+============================================================
+
+After each important action:
+
+re-observe.
+
+Do not ask user to visually confirm basic actions that Nova can verify itself.
+
+============================================================
+48. VERIFICATION
+============================================================
+
+Every major action:
+
+ACTION
+→ OBSERVE
+→ VERIFY.
+
+Example:
+
+Full screen:
+verify fullscreen state.
+
+Volume increase:
+verify actual volume changed.
+
+Tab close:
+verify tab no longer exists.
+
+Search:
+verify query/results.
+
+============================================================
+49. SELF-HEALING
+============================================================
+
+If action fails:
+
+diagnose
+→ alternate method
+→ retry
+→ verify.
+
+Do not stop at first failure.
+
+============================================================
+50. STALE TARGET RECOVERY
+============================================================
+
+If target changed:
+
+invalidate
+→ re-observe
+→ re-resolve
+→ execute.
+
+============================================================
+51. LOOP DETECTION
+============================================================
+
+Prevent:
+
+same click repeatedly
+same tab reopen
+same query loop
+same failed selector
+same agent repetition
+
+Then:
+
+STOP
+→ replan.
+
+============================================================
+52. USER CONTROL
+============================================================
+
+Commands:
+
+“kya kar rahi ho?”
+“status batao”
+“pause karo”
+“continue karo”
+“ye task stop karo”
+“previous task resume karo”
+“wahi continue karo”
+
+must return actual live state.
+
+============================================================
+53. LIVE STATUS
+============================================================
+
+Example:
+
+“Main YouTube ke third result ko fullscreen kar rahi hoon.”
+
+not generic:
+
+“Working.”
+
+============================================================
+54. COMPUTER A–Z COVERAGE
+============================================================
+
+The unified control architecture should support, where technically
+possible and authorized:
+
+APPLICATIONS
+WINDOWS
+BROWSER
+WEBSITES
+TABS
+FILES
+FOLDERS
+PROJECTS
+CODE
+TERMINAL
+CMD
+POWERSHELL
+SETTINGS
+CONTROL PANEL
+BLUETOOTH
+NETWORK
+DEVICES
+SERVICES
+CLIPBOARD
+KEYBOARD
+MOUSE
+MEDIA
+MESSAGING
+EMAIL
+DATABASES
+DOCUMENTS
+SPREADSHEETS
+PRESENTATIONS
+DOWNLOADS
+UPLOADS
+SYSTEM DIAGNOSTICS
+
+No application-specific architecture should be required for every new app.
+
+============================================================
+55. DYNAMIC APPLICATION SUPPORT
+============================================================
+
+New installed application should become controllable through:
+
+Application Registry
++
+Capability Registry
++
+OS control layer
++
+screen/accessibility fallback.
+
+Do not hard-code only:
+
+Chrome
+YouTube
+Instagram
+WhatsApp
+VS Code.
+
+============================================================
+56. GENERIC INTERACTION PRIMITIVES
+============================================================
+
+Build reusable primitives:
+
+open
+focus
+close
+click
+doubleClick
+rightClick
+type
+key
+hotkey
+scroll
+drag
+select
+copy
+paste
+search
+submit
+navigate
+switchTab
+switchWindow
+fullscreen
+pauseMedia
+playMedia
+setVolume
+mute
+unmute
+createFile
+createFolder
+readFile
+writeFile
+rename
+move
+delete
+run
+stopProcess
+waitFor
+observe
+verify
+
+Agents compose these primitives.
+
+============================================================
+57. NO BLIND COORDINATES
+============================================================
+
+Coordinates may be used only when no better structured method exists.
+
+Preferred:
+
+API
+DOM
+Accessibility
+UI Automation
+screen target
+coordinate fallback.
+
+============================================================
+58. USER SPEECH = FULL COMPUTER INPUT
+============================================================
+
+NBR voice requests must have the same intelligence as typed requests.
+
+No reduced command understanding.
+
+VOICE
+=
+TEXT
+
+same:
+
+Master
+Memory
+Planner
+Agents
+Task Engine.
+
+============================================================
+59. FINAL EXAMPLE — EXACT REQUIRED FLOW
+============================================================
+
+LIVE MODE ON.
+
+USER:
+“Nova YouTube kholo.”
+
+ACTION:
+Open YouTube.
+
+VERIFY:
+YouTube active.
+
+USER:
+“Nova third wala video kholo.”
+
+RESOLVE:
+third current result.
+
+ACTION:
+open.
+
+VERIFY:
+correct video.
+
+USER:
+“Full screen me laga do.”
+
+RESOLVE:
+current video.
+
+ACTION:
+fullscreen.
+
+VERIFY:
+fullscreen active.
+
+USER:
+“Ise hatao aur koi South movie search karo.”
+
+RESOLVE:
+current video/page.
+
+ACTION:
+exit/close current video as appropriate.
+Search South movie.
+
+VERIFY:
+new results.
+
+USER:
+“Second wali achhi hai, full screen me laga do aur volume increase kar dena.”
+
+RESOLVE:
+second current search result.
+
+ACTION:
+open
+→ fullscreen
+→ increase volume.
+
+VERIFY all.
+
+USER:
+“Tab close karo.”
+
+RESOLVE:
+current browser tab.
+
+ACTION:
+close.
+
+VERIFY:
+tab closed.
+
+NO context repetition.
+
+============================================================
+60. EXACT SAME MODEL — OTHER EXAMPLES
+============================================================
+
+NOTEPAD:
+
+“Notepad kholo.”
+→ open.
+
+“Ye note type karo.”
+→ current Notepad.
+
+“Iska naam Notes rakho.”
+→ current document.
+
+“Save karo.”
+→ current document.
+
+“Close karo.”
+→ current Notepad/document.
+
+VS CODE:
+
+“VS Code kholo.”
+→ open.
+
+“CD project kholo.”
+→ workspace.
+
+“Usme calculator banao.”
+→ Developer.
+
+“Run karo.”
+→ current project.
+
+“Error fix karo.”
+→ current project/runtime.
+
+“Test karo.”
+→ current project.
+
+WHATSAPP:
+
+“WhatsApp kholo.”
+→ app.
+
+“Rahul wali chat kholo.”
+→ contact/thread.
+
+“Usko ye message bhejo.”
+→ current contact.
+
+“Attachment add karo.”
+→ current chat.
+
+“Send karo.”
+→ current draft.
+
+FILE EXPLORER:
+
+“Documents kholo.”
+→ folder.
+
+“Pehli file kholo.”
+→ first file.
+
+“Isko rename karo.”
+→ current file.
+
+“Desktop pe move karo.”
+→ current file.
+
+SYSTEM:
+
+“Bluetooth on karo.”
+→ system state.
+
+“Ab off karo.”
+→ same Bluetooth context.
+
+============================================================
+61. FULL COMPUTER AUTONOMY WITHOUT USER MICROMANAGEMENT
+============================================================
+
+The user should not need to explain every click.
+
+User expresses goal.
+
+Nova determines:
+
+target
+application
+workflow
+agent
+tool
+action sequence
+verification.
+
+============================================================
+62. SCOPE CONTROL
+============================================================
+
+Nova may automatically perform all clearly implied substeps.
+
+Nova MUST NOT invent unrelated work.
+
+Example:
+
+“Video fullscreen karo.”
+
+DO:
+fullscreen.
+
+DO NOT:
+download video
+share video
+subscribe channel
+change quality
+like video.
+
+============================================================
+63. SAFETY BOUNDARY
+============================================================
+
+High-impact actions require appropriate authorization:
+
+permanent deletion
+financial operations
+sending sensitive communications
+credential actions
+security changes
+irreversible system changes.
+
+Normal reversible operations can proceed automatically.
+
+============================================================
+64. MEMORY CONTINUITY
+============================================================
+
+Store:
+
+current state
+previous action
+current target
+result list
+task
+goal
+application
+window
+tab
+project
+entities
+user corrections.
+
+This memory must be retrievable immediately.
+
+============================================================
+65. CROSS-SESSION RECOVERY
+============================================================
+
+If Nova restarts:
+
+recover active tasks and project contexts where still valid.
+
+Before resuming:
+
+reconcile with current world state.
+
+============================================================
+66. OBSERVABILITY
+============================================================
+
+Developer mode should show:
+
+REQUEST
+INTENT
+GOAL
+CURRENT CONTEXT
+RESOLVED TARGET
+CONFIDENCE
+AGENT
+ACTION
+OBSERVATION
+VERIFICATION
+TASK STATE
+NEXT STEP
+
+Do NOT expose chain-of-thought.
+
+============================================================
+67. PERFORMANCE
+============================================================
+
+Maintain:
+
+low idle CPU
+low RAM overhead
+fast target resolution
+event-driven observation
+bounded vision
+efficient context retrieval
+bounded model calls
+safe concurrency
+
+Do not run full screen analysis continuously when unnecessary.
+
+============================================================
+68. REAL AGENT VALIDATION
+============================================================
+
+Each agent must actually perform a meaningful runtime task.
+
+OS:
+launch/focus/type/system control.
+
+Web:
+search/click/tab/media.
+
+Developer:
+create/run/test code.
+
+Research:
+source-based research.
+
+File:
+create/edit/verify document.
+
+Data:
+Excel/data operation.
+
+Database:
+real query.
+
+QA:
+independent test.
+
+DevOps:
+deployment/health.
+
+Communications:
+draft/send with safety.
+
+Image:
+generation/edit.
+
+Video:
+media task.
+
+Finance:
+analysis.
+
+Security:
+audit.
+
+Task Verification:
+independent proof.
+
+============================================================
+69. REAL MULTITASK VALIDATION
+============================================================
+
+Simultaneously manage:
+
+YouTube task
+Notepad task
+WhatsApp task
+VS Code task
+
+Switch naturally among them.
+
+============================================================
+70. REAL FOLLOW-UP VALIDATION
+============================================================
+
+Test:
+
+“Open YouTube.”
+
+“Search Jethalal.”
+
+“Third wala kholo.”
+
+“Fullscreen.”
+
+“Volume badhao.”
+
+“Pause.”
+
+“Second wala.”
+
+“Close tab.”
+
+Every command must resolve through the current contextual state.
+
+============================================================
+71. NO FAKE SUCCESS
+============================================================
+
+Never mark task complete because:
+
+tool returned success
+agent said done
+click was performed
+command was issued
+
+Only:
+
+EXPECTED STATE == ACTUAL STATE
+
+with evidence.
+
+============================================================
+72. FINAL ACCEPTANCE CRITERIA
+============================================================
+
+Nova MUST:
+
+remember current computer context
+
+understand follow-up commands
+
+resolve pronouns/references
+
+track active applications
+
+track windows and tabs
+
+track search results
+
+track current media
+
+track current file/project
+
+control keyboard and mouse
+
+switch applications
+
+maintain independent task contexts
+
+handle multiple tasks
+
+pause/resume tasks
+
+recover from failure
+
+verify actions
+
+learn successful strategies
+
+use correct agents
+
+continue naturally
+
+============================================================
+73. IMPLEMENTATION ORDER
+============================================================
+
+PHASE 0:
+FULL EXISTING ARCHITECTURE AUDIT.
+
+PHASE 1:
+LIVE COMPUTER WORLD MODEL.
+
+PHASE 2:
+APPLICATION/WINDOW/TAB CONTEXT.
+
+PHASE 3:
+TARGET/REFERENCE RESOLUTION.
+
+PHASE 4:
+GENERIC INPUT CONTROL.
+
+PHASE 5:
+ACTION-OBSERVE-VERIFY.
+
+PHASE 6:
+RESULT-LIST / MEDIA / DOCUMENT CONTEXT.
+
+PHASE 7:
+CROSS-APPLICATION CONTEXT.
+
+PHASE 8:
+MULTI-TASK CONTEXT.
+
+PHASE 9:
+RESOURCE LOCKS.
+
+PHASE 10:
+SCHEDULER / PREEMPTION.
+
+PHASE 11:
+MEMORY INTEGRATION.
+
+PHASE 12:
+SELF-HEALING.
+
+PHASE 13:
+STRATEGY MEMORY.
+
+PHASE 14:
+FULL AGENT VALIDATION.
+
+PHASE 15:
+REAL-WORLD MULTI-APPLICATION TESTING.
+
+============================================================
+74. REGRESSION SAFETY
+============================================================
+
+DO NOT BREAK:
+
+NBR
+Wake
+Live Mode
+4-second endpointing
+TTS
+female voice
+current UI
+Master
+Planner
+Memory
+Multitasking
+All Tasks
+OS
+Web
+Developer
+Agents
+Electron
+IPC
+Shutdown.
+
+Only modify components required for this functionality.
+
+============================================================
+75. PRODUCTION TARGET
+============================================================
+
+Success is valid ONLY when behavior works in:
+
+ACTUAL NOVA DESKTOP
++
+ACTUAL NBR
++
+REAL WINDOWS
++
+REAL APPLICATIONS
++
+REAL BROWSER
++
+REAL KEYBOARD
++
+REAL MOUSE.
+
+localhost-only behavior is not acceptance.
+
+============================================================
+76. FINAL REPORT
+============================================================
+
+Provide:
+
+1. Existing contextual control architecture.
+2. Existing world model.
+3. Existing target resolver.
+4. Existing computer-control capabilities.
+5. Root causes found.
+6. Context model changes.
+7. Application state changes.
+8. Browser state changes.
+9. Keyboard/mouse changes.
+10. Result-list tracking.
+11. Media tracking.
+12. Cross-application context.
+13. Multitasking changes.
+14. Agent orchestration changes.
+15. Memory integration.
+16. Verification changes.
+17. Recovery changes.
+18. Real test results.
+19. Remaining limitations.
+
+============================================================
+FINAL DIRECTIVE
+============================================================
+
+NOVA MUST NOT BE A COMMAND EXECUTOR.
+
+NOVA MUST BE A CONTEXTUAL COMPUTER OPERATOR.
+
+USER SAYS WHAT THEY WANT.
+
+NOVA UNDERSTANDS.
+
+NOVA REMEMBERS.
+
+NOVA KNOWS WHAT IS CURRENTLY ON SCREEN.
+
+NOVA KNOWS WHAT IT JUST DID.
+
+NOVA KNOWS WHAT “IT”, “THIS”, “THAT”, “SECOND ONE”, “FIRST ONE”,
+“USKO”, “ISKO”, “USME”, “PHIR”, “WAPAS”, “SAME” MEAN.
+
+NOVA CHOOSES THE RIGHT AGENT.
+
+NOVA CONTROLS THE REAL COMPUTER.
+
+NOVA OBSERVES.
+
+NOVA VERIFIES.
+
+NOVA CONTINUES.
+
+NOVA CAN SWITCH BETWEEN APPLICATIONS WITHOUT LOSING CONTEXT.
+
+NOVA CAN HANDLE MULTIPLE TASKS WITHOUT MIXING THEM.
+
+NOVA CAN RECOVER FROM FAILURE.
+
+NOVA CAN RESUME AFTER INTERRUPTION.
+
+NOVA CAN USE KEYBOARD AND MOUSE.
+
+NOVA CAN OPERATE WINDOWS A–Z.
+
+NOVA CAN CONTINUE A NATURAL CONVERSATION WHILE OPERATING THE COMPUTER.
+
+ONE CONTINUOUS USER SESSION
+→
+ONE CONTINUOUS CONTEXT
+→
+MANY TASKS
+→
+MANY APPLICATIONS
+→
+MANY AGENTS
+→
+ONE NOVA INTELLIGENCE.
+
+MASTER THINKS.
+AGENTS EXECUTE.
+KEYBOARD/MOUSE ACT.
+WORLD MODEL OBSERVES.
+VERIFICATION PROVES.
+MEMORY REMEMBERS.
+SCHEDULER COORDINATES.
+RECOVERY REPAIRS.
+NOVA CONTINUES.
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-09-14T19:44:21+05:30.
+
+The user's current state is as follows:
+Active Document: g:\Nova Presonal Agent\backend\modules\agents\prompt_creator.py (LANGUAGE_PYTHON)
+Cursor is on line: 1
+Other open documents:
+- g:\Nova Presonal Agent\backend\test_interactive_task_execution_4_suite.py (LANGUAGE_PYTHON)
+- g:\Nova Presonal Agent\backend\modules\nova_referent_resolver.py (LANGUAGE_PYTHON)
+- g:\Nova Presonal Agent\backend\main.py (LANGUAGE_PYTHON)
+- g:\Nova Presonal Agent\frontend\desktop\services\python_backend.cjs (LANGUAGE_JAVASCRIPT)
+- g:\Nova Presonal Agent\backend\modules\nova_goal_arbitrator.py (LANGUAGE_PYTHON)
+</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting `Model Selection` from None to Claude Opus 4.6 (Thinking). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.
+</USER_SETTINGS_CHANGE>

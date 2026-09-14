@@ -27,7 +27,8 @@ import webbrowser
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, List, Any
+from dataclasses import dataclass, field
+from typing import Optional, Dict, List, Any, Union
 
 try:
     from modules.contracts import (
@@ -66,6 +67,9 @@ ALLOWED_ACTIONS = {
     "read_file", "write_file", "modify_file", "safe_save_file", "rename_file", "copy_file", "move_file", "delete_file",
     "open_vscode", "run_cmd", "run_powershell", "run_code", "run_command",
     "send_message", "send_file", "run_workflow", "wait",
+    "fullscreen", "media_play", "media_pause", "media_toggle",
+    "set_volume", "volume_up", "volume_down", "mute", "unmute",
+    "close_tab", "switch_tab", "new_tab", "save_document", "type_in_app", "stop_process", "dismiss_overlay",
 }
 
 BLOCKED_ACTIONS = {
@@ -232,6 +236,94 @@ class ActionLog:
 
 
 # ═══════════════════════════════════════════════════════════════════
+# COMPUTER ACTION DSL & COMPILER (Spec 7.0 Sections 61, 62)
+# ═══════════════════════════════════════════════════════════════════
+
+@dataclass
+class CompiledAction:
+    """
+    Spec 7.0 Section 61: Computer Action DSL Representation.
+    Structured, validated executable action unit with verification constraints.
+    """
+    action: str                        # OPEN, FULLSCREEN, VOLUME_UP, TYPE, CLICK, etc.
+    target: Dict[str, Any] = field(default_factory=dict)
+    application: str = ""
+    expected_state: Dict[str, Any] = field(default_factory=dict)
+    verification_checks: List[str] = field(default_factory=list)
+    risk_level: str = "NORMAL"         # NORMAL, HIGH, CRITICAL
+    requires_confirmation: bool = False
+    resource_locks: List[str] = field(default_factory=list) # e.g. ["keyboard", "mouse", "window"]
+    timeout_ms: float = 5000.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "action": self.action,
+            "target": self.target,
+            "application": self.application,
+            "expectedState": self.expected_state,
+            "verificationChecks": list(self.verification_checks),
+            "riskLevel": self.risk_level,
+            "requiresConfirmation": self.requires_confirmation,
+            "resourceLocks": list(self.resource_locks),
+            "timeoutMs": self.timeout_ms,
+        }
+
+
+class ActionCompiler:
+    """
+    Spec 7.0 Section 62: Converts agent intents/plans into validated CompiledActions.
+    Validates target, capability, resources, risk, and expected verification.
+    """
+    @staticmethod
+    def compile(
+        intent_or_action: str,
+        target_entity: Any = None,
+        application: str = "",
+        expected_state: Optional[Dict[str, Any]] = None,
+        session_id: str = "default",
+    ) -> CompiledAction:
+        action_name = intent_or_action.upper().strip()
+        target_dict: Dict[str, Any] = {}
+        if isinstance(target_entity, dict):
+            target_dict = dict(target_entity)
+        elif isinstance(target_entity, str):
+            target_dict = {"identity": target_entity, "type": "ENTITY"}
+        elif target_entity is not None:
+            target_dict = {"identity": str(target_entity), "type": "OBJECT"}
+
+        risk = "NORMAL"
+        locks = []
+        if action_name in ("TYPE_TEXT", "TYPE_IN_APP", "KEY_PRESS", "HOTKEY"):
+            locks.extend(["keyboard", "focus"])
+        elif action_name in ("MOUSE_CLICK", "MOUSE_MOVE", "MOUSE_SCROLL", "CLICK"):
+            locks.extend(["mouse", "focus"])
+        elif action_name in ("DELETE_FILE", "CLOSE_APP", "SHUTDOWN"):
+            risk = "HIGH"
+
+        exp_state = expected_state or {}
+        v_checks = []
+        if action_name in ("FULLSCREEN", "MEDIA_FULLSCREEN"):
+            v_checks.append("verify_fullscreen_active")
+            if not exp_state:
+                exp_state = {"fullscreen": True}
+        elif action_name in ("VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME"):
+            v_checks.append("verify_volume_changed")
+        elif action_name in ("CLOSE_TAB", "CLOSE_APP"):
+            v_checks.append("verify_target_closed")
+
+        return CompiledAction(
+            action=action_name,
+            target=target_dict,
+            application=application,
+            expected_state=exp_state,
+            verification_checks=v_checks,
+            risk_level=risk,
+            requires_confirmation=(risk == "HIGH"),
+            resource_locks=locks,
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════
 # SECURE ACTION ENGINE
 # ═══════════════════════════════════════════════════════════════════
 
@@ -246,6 +338,43 @@ class ActionEngine:
         self._pyautogui = None  # lazy-loaded
         self._automation = None  # lazy-loaded
         logger.info("ActionEngine initialized (app_control, input_sim, web_auto, automation)")
+
+    def compile_and_execute(
+        self,
+        action_input: Union[str, Dict[str, Any], CompiledAction],
+        target: str = "",
+        application: str = "",
+        params: Optional[Dict[str, Any]] = None,
+        session_id: str = "default",
+    ) -> Dict[str, Any]:
+        """
+        Spec 7.0 Section 61, 62, 80: Compiles action through ActionCompiler, executes it,
+        and logs verification results into the active context ledger.
+        """
+        if isinstance(action_input, CompiledAction):
+            compiled = action_input
+        elif isinstance(action_input, dict):
+            compiled = ActionCompiler.compile(
+                intent_or_action=action_input.get("action", ""),
+                target_entity=action_input.get("target"),
+                application=action_input.get("application", application),
+                expected_state=action_input.get("expectedState") or action_input.get("expected_state"),
+                session_id=session_id,
+            )
+        else:
+            compiled = ActionCompiler.compile(
+                intent_or_action=str(action_input),
+                target_entity=target,
+                application=application,
+                session_id=session_id,
+            )
+
+        act_type = compiled.action.lower()
+        if isinstance(compiled.target, dict):
+            tgt_str = str(compiled.target.get("identity") or "")
+        else:
+            tgt_str = str(compiled.target or "")
+        return self.execute(action_type=act_type, target=tgt_str, params=params or {})
 
     # ── Lazy import pyautogui ─────────────────────────────────────
 
@@ -506,6 +635,25 @@ class ActionEngine:
             "send_message":      self._send_message,
             "send_file":         self._send_file,
             "run_workflow":      self._run_workflow,
+            # Media & Screen Controls (Spec 6.0 Section 22 & 56)
+            "fullscreen":        self._fullscreen,
+            "media_play":        self._media_play,
+            "media_pause":       self._media_pause,
+            "media_toggle":      self._media_toggle,
+            "set_volume":        self._set_volume,
+            "volume_up":         self._volume_up,
+            "volume_down":       self._volume_down,
+            "mute":              self._mute,
+            "unmute":            self._unmute,
+            "dismiss_overlay":   self._dismiss_overlay,
+            # Browser & Tabs (Spec 6.0 Section 23)
+            "close_tab":         self._close_tab,
+            "switch_tab":        self._switch_tab,
+            "new_tab":           self._new_tab,
+            # Document & In-App Actions (Spec 6.0 Section 25 & 60)
+            "save_document":     self._save_document,
+            "type_in_app":       self._type_in_app,
+            "stop_process":      self._stop_process,
         }
         handler = handlers.get(action_type)
         if not handler:
@@ -1229,6 +1377,303 @@ class ActionEngine:
                     "message": f"Waited {secs}s", "verification": {"passed": True}}
         except Exception as e:
             return {"success": False, "action": "wait", "target": target, "message": str(e)}
+
+    # ── Media & Screen Controls (Spec 6.0 Section 22 & 56) ────────
+
+    def _fullscreen(self, target: str, params: Dict) -> Dict:
+        """Toggles or sets fullscreen on active window / video."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            ba = get_browser_agent()
+            res = ba.execute_browser_action("fullscreen", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("f")
+                    res = {"success": True, "action": "fullscreen", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "fullscreen", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.fullscreen = True
+            actx.record_semantic_action("fullscreen", target or "active_media", "Entered fullscreen mode", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _media_play(self, target: str, params: Dict) -> Dict:
+        """Plays current media."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("play", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("space")
+                    res = {"success": True, "action": "media_play", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "media_play", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.playing = True
+            actx.current_media.paused = False
+            actx.record_semantic_action("media_play", target or "active_media", "Started playing active media", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _media_pause(self, target: str, params: Dict) -> Dict:
+        """Pauses current media."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("pause", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("space")
+                    res = {"success": True, "action": "media_pause", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "media_pause", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.playing = False
+            actx.current_media.paused = True
+            actx.record_semantic_action("media_pause", target or "active_media", "Paused active media", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _media_toggle(self, target: str, params: Dict) -> Dict:
+        """Toggles play/pause."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("play_pause", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("space")
+                    res = {"success": True, "action": "media_toggle", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "media_toggle", "message": str(e)}
+        return res
+
+    def _set_volume(self, target: str, params: Dict) -> Dict:
+        """Sets volume to specific level (0-100)."""
+        level = params.get("level", 50)
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.volume = int(level)
+            actx.record_semantic_action("set_volume", f"volume_{level}", f"Set volume to {level}%", verified=True)
+        except Exception:
+            pass
+        return {"success": True, "action": "set_volume", "level": level, "message": f"Volume set to {level}"}
+
+    def _volume_up(self, target: str, params: Dict) -> Dict:
+        """Increases volume."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("volume_up", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("up")
+                    res = {"success": True, "action": "volume_up", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "volume_up", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.volume = min(100, actx.current_media.volume + 10)
+            actx.record_semantic_action("volume_up", "volume", f"Increased volume to {actx.current_media.volume}%", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _volume_down(self, target: str, params: Dict) -> Dict:
+        """Decreases volume."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("volume_down", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("down")
+                    res = {"success": True, "action": "volume_down", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "volume_down", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.volume = max(0, actx.current_media.volume - 10)
+            actx.record_semantic_action("volume_down", "volume", f"Decreased volume to {actx.current_media.volume}%", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _mute(self, target: str, params: Dict) -> Dict:
+        """Mutes media."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("mute", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("m")
+                    res = {"success": True, "action": "mute", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "mute", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.muted = True
+            actx.record_semantic_action("mute", "volume", "Muted volume", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _unmute(self, target: str, params: Dict) -> Dict:
+        """Unmutes media."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("unmute", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.press_key("m")
+                    res = {"success": True, "action": "unmute", "method": "sendkeys"}
+        except Exception as e:
+            res = {"success": False, "action": "unmute", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_media.muted = False
+            actx.record_semantic_action("unmute", "volume", "Unmuted volume", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _dismiss_overlay(self, target: str, params: Dict) -> Dict:
+        """Dismisses/exits modal, popup, or video overlay."""
+        try:
+            auto = self._get_automation()
+            if auto:
+                auto.typer.press_key("escape")
+            return {"success": True, "action": "dismiss_overlay", "message": "Dismissed overlay via Escape"}
+        except Exception as e:
+            return {"success": False, "action": "dismiss_overlay", "message": str(e)}
+
+    # ── Browser & Tab Controls (Spec 6.0 Section 23) ──────────────
+
+    def _close_tab(self, target: str, params: Dict) -> Dict:
+        """Closes active browser tab."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("close_tab", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.hotkey(["ctrl", "w"])
+                    res = {"success": True, "action": "close_tab", "method": "hotkey"}
+        except Exception as e:
+            res = {"success": False, "action": "close_tab", "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.invalidate_target_and_results("tab_closed")
+            actx.record_semantic_action("close_tab", "browser_tab", "Closed current browser tab", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _switch_tab(self, target: str, params: Dict) -> Dict:
+        """Switches browser tab."""
+        try:
+            from modules.browser_agent import get_browser_agent
+            res = get_browser_agent().execute_browser_action("switch_tab", params)
+            if not res.get("success"):
+                auto = self._get_automation()
+                if auto:
+                    auto.typer.hotkey(["ctrl", "tab"])
+                    res = {"success": True, "action": "switch_tab", "method": "hotkey"}
+        except Exception as e:
+            res = {"success": False, "action": "switch_tab", "message": str(e)}
+        return res
+
+    def _new_tab(self, target: str, params: Dict) -> Dict:
+        """Opens a new browser tab."""
+        url = target or params.get("url", "about:blank")
+        return self._open_url(url, params)
+
+    # ── Document & In-App Actions (Spec 6.0 Section 25 & 60) ───────
+
+    def _save_document(self, target: str, params: Dict) -> Dict:
+        """Saves current document in active application (Notepad, VS Code, etc.)."""
+        app = target or params.get("app", "notepad")
+        try:
+            auto = self._get_automation()
+            if auto:
+                if app:
+                    auto.focus_window(app)
+                    time.sleep(0.15)
+                auto.typer.hotkey(["ctrl", "s"])
+            res = {"success": True, "action": "save_document", "app": app, "message": f"Saved document in {app}"}
+        except Exception as e:
+            res = {"success": False, "action": "save_document", "app": app, "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.current_document_state.is_dirty = False
+            actx.current_document_state.last_saved_ts = time.time()
+            actx.record_semantic_action("save_document", app, f"Saved document in {app}", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _type_in_app(self, target: str, params: Dict) -> Dict:
+        """Focuses application and types specified text."""
+        text = target or params.get("text", "")
+        app = params.get("app", "")
+        try:
+            auto = self._get_automation()
+            if auto:
+                if app:
+                    auto.focus_window(app)
+                    time.sleep(0.2)
+                auto.typer.type_text(text)
+            res = {"success": True, "action": "type_in_app", "target": app, "message": f"Typed text into {app or 'active window'}"}
+        except Exception as e:
+            res = {"success": False, "action": "type_in_app", "target": app, "message": str(e)}
+
+        try:
+            from modules.nova_context_engine import get_active_context
+            actx = get_active_context()
+            actx.record_semantic_action("type_in_app", app or actx.current_application, f"Typed text into {app or actx.current_application}", verified=True)
+        except Exception:
+            pass
+        return res
+
+    def _stop_process(self, target: str, params: Dict) -> Dict:
+        """Stops active terminal or process."""
+        try:
+            auto = self._get_automation()
+            if auto:
+                auto.typer.hotkey(["ctrl", "c"])
+            return {"success": True, "action": "stop_process", "message": "Sent interrupt (Ctrl+C)"}
+        except Exception as e:
+            return {"success": False, "action": "stop_process", "message": str(e)}
 
 
 

@@ -82,6 +82,8 @@ class ManagedTask:
     browser_tabs: List[str] = field(default_factory=list)
     assigned_agents: List[str] = field(default_factory=list)
     resource_locks: List[str] = field(default_factory=list)
+    semantic_cursor: Optional[Dict[str, Any]] = None
+    current_scene: Optional[Dict[str, Any]] = None
 
     # Checkpoint & Lifecycle Tracking
     total_steps: int = 0
@@ -235,6 +237,8 @@ class NovaTaskScheduler:
             self._broadcast("TASK_REGISTERED", task.to_dict())
             logger.info("[TASK_SCHEDULER] Registered task %s ('%s', priority=%s)", task_id, goal[:40], priority)
             return task
+
+    submit_task = register_task
 
     def preempt_for_priority(self, urgent_task_id: str, urgent_priority: str = TaskPriority.HIGH.value) -> List[str]:
         """

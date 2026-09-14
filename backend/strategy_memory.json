@@ -6,10 +6,10 @@
     "tool": "browser_control",
     "method": "dom_search_input",
     "environment": "windows_11",
-    "success_count": 7,
+    "success_count": 12,
     "failure_count": 0,
-    "confidence": 0.89,
-    "last_verified": 1789284133.4576735,
+    "confidence": 0.93,
+    "last_verified": 1789398528.7731922,
     "metadata": {
       "selector": "input#search",
       "fallback": "accessibility"
@@ -68,10 +68,10 @@
     "tool": "unknown",
     "method": "default",
     "environment": "windows_11",
-    "success_count": 11,
+    "success_count": 21,
     "failure_count": 0,
-    "confidence": 0.92,
-    "last_verified": 1789284133.4676116,
+    "confidence": 0.96,
+    "last_verified": 1789398528.788024,
     "metadata": {}
   }
 }

@@ -278,9 +278,9 @@ _INTERRUPTION_QUERIES = re.compile(
     re.IGNORECASE,
 )
 
-# Resume task specific queries ("coffee wala continue karo", "wapas coffee website pe aao")
+# Resume task specific queries ("coffee wala continue karo", "Notepad wale task pe wapas chalo", "wapas coffee website pe aao")
 _RESUME_SPECIFIC_TASK = re.compile(
-    r"^(?:ab\s+|wapas\s+)?(?P<hint>.+?)\s+(?:wala|wali|pe|par)?\s*(?:continue|resume|wapas\s+shuru|aage\s+badhao)(?:\s+karo)?$",
+    r"^(?:ab\s+|wapas\s+)?(?P<hint>.+?)\s+(?:wale|wala|wali)?\s*(?:task\s+)?(?:pe|par)?\s*(?:continue|resume|wapas\s+shuru|wapas\s+chalo|wapas\s+jao|wapas\s+aao|chalo|jao|aage\s+badhao)(?:\s+karo)?$",
     re.IGNORECASE,
 )
 
@@ -509,8 +509,9 @@ class NovaConversationEngine:
             m_struct = _REQUIREMENT_STRUCTURE.match(raw)
             m_hints = _REQUIREMENT_HINTS.search(raw)
             words = raw.split()
+            is_naming = bool(re.search(r"\b(?:naam|name)\b", raw, re.IGNORECASE))
             # If matches requirement hint or structure, and is a concise attribute (<= 7 words)
-            if (m_hints or m_struct) and len(words) <= 7:
+            if not is_naming and (m_hints or m_struct) and len(words) <= 7:
                 req_text = m_struct.group("req").strip() if m_struct else raw
                 if active_ctx:
                     active_ctx.add_requirement(req_text)
