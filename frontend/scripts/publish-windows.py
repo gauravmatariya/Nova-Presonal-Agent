@@ -1,7 +1,25 @@
 """Publish a signed Windows build to the public binary-only GitHub repository."""
-import os, subprocess, sys, json, hashlib, hmac
+import os, socket, subprocess, sys, json, hashlib, hmac, time
 from pathlib import Path
 import requests
+from requests.adapters import HTTPAdapter
+import urllib3
+
+
+class KeepAliveAdapter(HTTPAdapter):
+    """Enable TCP keepalives so multi-minute binary uploads survive NAT idle drops."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs.setdefault(
+            'socket_options',
+            list(urllib3.connection.HTTPConnection.default_socket_options)
+            + [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)],
+        )
+        return super().init_poolmanager(*args, **kwargs)
+
+
+session = requests.Session()
+session.mount('https://', KeepAliveAdapter())
 
 root = Path(__file__).resolve().parents[1]
 pkg = json.loads((root/'package.json').read_text())
@@ -70,28 +88,56 @@ if release['draft'] and not release['assets'] and ('SHA256: '+digests[installer]
                              timeout=30, allow_redirects=False)
     updated.raise_for_status()
 if any(a['name'] not in digests for a in release['assets']): sys.exit('Unexpected release assets')
+files.sort(key=lambda p: (1 if p.name == installer else 0, p.name == 'latest.yml'))
 for f in files:
-    existing = next((a for a in release['assets'] if a['name']==f.name),None)
+    release_assets = api(endpoint+'/releases/'+str(rid))['assets']
+    existing = next((a for a in release_assets if a['name']==f.name),None)
     if existing:
-        if existing.get('digest')!='sha256:'+digests[f.name]: sys.exit('Different draft asset: '+f.name)
-        continue
-    print('Uploading',f.name,f.stat().st_size,flush=True)
-    with f.open('rb') as src:
-        class Upload:
-            def __init__(self):
-                self.last_logged = 0
-            def __len__(self):
-                return f.stat().st_size
-            def read(self, count):
-                chunk = src.read(count)
-                if src.tell() - self.last_logged >= 20*1024*1024:
-                    self.last_logged = src.tell()
-                    print(f'{f.name} sent {self.last_logged}/{len(self)}',flush=True)
-                return chunk
-        response=requests.post(f'https://uploads.github.com{endpoint}/releases/{rid}/assets',params={'name':f.name},data=Upload(),
-            headers={**auth,'Content-Type':'application/octet-stream'},allow_redirects=False,timeout=1200)
-    if response.status_code!=201: sys.exit(f'Upload failed {response.status_code}')
-    if response.json()['size']!=f.stat().st_size: sys.exit('Incomplete upload')
+        if existing.get('state') == 'uploaded' and existing.get('digest')=='sha256:'+digests[f.name]:
+            continue
+        if existing.get('state') != 'uploaded':
+            del_res = session.delete(base+endpoint+'/releases/assets/'+str(existing['id']), headers=auth, timeout=30, allow_redirects=False)
+            if del_res.status_code not in (204, 404):
+                sys.exit(f'Failed removing incomplete asset {f.name}: {del_res.status_code}')
+        else:
+            sys.exit('Different draft asset: '+f.name)
+    for attempt in range(1, 4):
+        print('Uploading',f.name,f.stat().st_size,f'(attempt {attempt}/3)' if attempt > 1 else '',flush=True)
+        try:
+            with f.open('rb') as src:
+                total_size = f.stat().st_size
+                class Upload:
+                    def __init__(self):
+                        self.last_logged = 0
+                    def __len__(self):
+                        return total_size
+                    def read(self, count):
+                        chunk = src.read(count)
+                        if src.tell() - self.last_logged >= 20*1024*1024:
+                            self.last_logged = src.tell()
+                            print(f'{f.name} sent {self.last_logged}/{total_size}',flush=True)
+                        return chunk
+                response = session.post(
+                    f'https://uploads.github.com{endpoint}/releases/{rid}/assets',
+                    params={'name':f.name},
+                    data=Upload(),
+                    headers={**auth,'Content-Type':'application/octet-stream'},
+                    allow_redirects=False,
+                    timeout=1800,
+                )
+            if response.status_code!=201:
+                raise RuntimeError(f'Upload failed {response.status_code}')
+            if response.json()['size']!=total_size:
+                raise RuntimeError('Incomplete upload')
+            break
+        except (requests.exceptions.RequestException, RuntimeError) as exc:
+            print(f'Upload attempt {attempt} error for {f.name}: {exc}', flush=True)
+            stale = next((a for a in api(endpoint+'/releases/'+str(rid))['assets'] if a['name']==f.name), None)
+            if stale and stale.get('state') != 'uploaded':
+                session.delete(base+endpoint+'/releases/assets/'+str(stale['id']), headers=auth, timeout=30, allow_redirects=False)
+            if attempt == 3:
+                raise
+            time.sleep(5 * attempt)
 assets=api(endpoint+'/releases/'+str(rid))['assets']
 if len(assets)!=len(files) or {a['name'] for a in assets}!=set(digests) or any(not hmac.compare_digest(a.get('digest') or '', 'sha256:'+digests[a['name']]) for a in assets):
     sys.exit('Release checksum verification failed')
