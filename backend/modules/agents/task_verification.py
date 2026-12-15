@@ -445,6 +445,38 @@ class CodeVerifier:
     """Verifies code syntax, AST, tests, and regressions."""
 
     @staticmethod
+    def verify_project(workspace: str, test_command: str, build_command: str) -> Dict[str, Any]:
+        """Re-observe source and rerun checks; never promote worker self-reports."""
+        from modules.agents.coding import CommandExecutor, TestRunner, BuildRunner
+        import subprocess
+        root = Path(workspace).resolve()
+        if not root.is_dir() or not test_command or not build_command:
+            return {"syntax_valid": False, "build_succeeds": False, "behavior_verified": False,
+                    "no_regression": False, "error": "Project directory and executable build/test commands are required"}
+        executor = CommandExecutor()
+        syntax_results = []
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", ".venv", "venv", "dist", "build")]
+            for name in files:
+                path = Path(folder) / name
+                if not path.resolve().is_relative_to(root):
+                    continue
+                if path.suffix == ".py":
+                    ok = bool(CodeVerifier.verify_python_syntax(path).get("syntax_valid"))
+                elif path.suffix in (".js", ".cjs", ".mjs"):
+                    check = executor.run(subprocess.list2cmdline(["node", "--check", str(path)]), cwd=str(root), timeout=20)
+                    ok = check.get("returncode") == 0
+                else:
+                    continue
+                syntax_results.append({"file": str(path.relative_to(root)), "success": ok})
+        build = BuildRunner(executor).run_build(build_command, str(root), "verification", timeout=90)
+        tests = TestRunner(executor).run_tests(test_command, str(root), "verification")
+        return {"syntax_valid": bool(syntax_results) and all(r["success"] for r in syntax_results),
+                "build_succeeds": build["success"], "behavior_verified": tests["success"],
+                "no_regression": tests["success"], "syntax_checks": syntax_results,
+                "build": build, "tests": tests}
+
+    @staticmethod
     def verify_python_syntax(file_path: Union[str, Path]) -> SyntaxCheckResult:
         p = Path(file_path)
         if not p.exists():
@@ -854,7 +886,7 @@ class TaskVerificationAgent:
         self._lock = threading.RLock()
         logger.info("[TASK_VERIFICATION] Task Verification Agent initialized (Authoritative Reality Gate)")
 
-    def verify(self, task_packet: Union[Dict[str, Any], Any]) -> ProofObject:
+    def verify(self, task_packet: Union[Dict[str, Any], Any], *, project_checks=None) -> ProofObject:
         """
         Main autonomous verification workflow:
         1. Parse expected outcome & acceptance criteria
@@ -985,6 +1017,27 @@ class TaskVerificationAgent:
                     c.status = "passed" if c.actual else "failed"
 
         # Domain 4: Code Verification
+        params = context.get("params") or {}
+        project_root = params.get("workspace") or params.get("test_cwd")
+        if domain == "CODE" and project_root:
+            if agent_claim.get("success") is True:
+                key = (str(Path(project_root).resolve()), params.get("test_command", ""),
+                       params.get("build_command", ""))
+                if project_checks is not None and key in project_checks:
+                    observed = project_checks[key]
+                else:
+                    observed = CodeVerifier.verify_project(*key)
+                    if project_checks is not None:
+                        project_checks[key] = observed
+            else:
+                observed = {"error": "Task did not finish successfully; no verification commands executed"}
+            physical_obs["project_checks"] = observed
+            evidence_items.append(EvidenceItem(evidence_type=EvidenceType.DIRECT_SYSTEM.value,
+                source=f"project_checks:{project_root}", details="Independent syntax, build and test execution",
+                timestamp=time.time(), confidence=VerificationConfidence.HIGH.value, metadata=observed))
+            for c in checks:
+                c.actual = observed.get(c.name, False)
+                c.status = "passed" if c.actual is True else "failed"
         if domain == "CODE" and target_path and Path(target_path).suffix == ".py":
             syntax_ok, syntax_msg = CodeVerifier.verify_python_syntax(target_path)
             ev = EvidenceItem(
@@ -1069,9 +1122,38 @@ class TaskVerificationAgent:
         logger.info(f"[TASK_VERIFICATION] Completed verification for '{task_id}': status={status} confidence={confidence} in {duration_ms:.1f}ms")
         return proof
 
-    def verify_task_node(self, node: Any) -> ProofObject:
+    def verify_task_node(self, node: Any, *, project_checks=None) -> ProofObject:
         """Verifies an orchestrator TaskNode independently."""
         task_id = getattr(node, "task_id", str(uuid.uuid4()))
+        if getattr(node, "tool", "") in {"run_code", "run_python", "verify_output"}:
+            # Do not execute an arbitrary program a second time to verify it.
+            result = getattr(node, "result", {}) or {}
+            observed = result.get("output") if isinstance(result.get("output"), dict) else result
+            exit_code = observed.get("exit_code")
+            passed = (node.status == "SUCCESS" and result.get("success") is True
+                      and type(exit_code) is int and exit_code == 0
+                      and (result.get("verification") or {}).get("passed") is True)
+            if node.tool != "verify_output":
+                target = Path(result.get("target") or "")
+                passed = passed and target.is_file() and target.suffix.lower() == ".py"
+            return ProofObject(task_id=task_id, verification_id="verif_" + uuid.uuid4().hex[:10],
+                status=VerificationStatus.VERIFIED_SUCCESS.value if passed else VerificationStatus.VERIFIED_FAILURE.value,
+                confidence=VerificationConfidence.HIGH.value, expected={"exit_code": 0},
+                actual={"exit_code": exit_code},
+                checks=[{"name": "process_exit_and_output", "status": "passed" if passed else "failed"}],
+                evidence=[{"source": node.tool, "exit_code": exit_code}])
+        if getattr(node, "tool", "") == "preview_project":
+            from modules.browser_agent import get_browser_agent
+            params = getattr(node, "params", {})
+            root = Path(params.get("workspace", ""))
+            url = (root / "index.html").resolve().as_uri()
+            observation = get_browser_agent().verify_tab(url)
+            passed = getattr(node, "status", "") == "SUCCESS" and observation.get("verified") is True
+            return ProofObject(task_id=task_id, verification_id="verif_" + uuid.uuid4().hex[:10],
+                status=VerificationStatus.VERIFIED_SUCCESS.value if passed else VerificationStatus.VERIFIED_FAILURE.value,
+                confidence=VerificationConfidence.HIGH.value, expected={"url": url}, actual=observation,
+                checks=[{"name":"project_preview_open", "status":"passed" if passed else "failed"}],
+                evidence=[{"source":"chrome_cdp", "observation":observation}])
         domain = self._detect_domain_for_tool(getattr(node, "tool", ""))
         packet = {
             "task_id": task_id,
@@ -1089,7 +1171,7 @@ class TaskVerificationAgent:
                 "result": getattr(node, "result", {}),
             },
         }
-        return self.verify(packet)
+        return self.verify(packet, project_checks=project_checks)
 
     def verify_graph(self, graph: Any) -> Dict[str, Any]:
         """
@@ -1100,13 +1182,16 @@ class TaskVerificationAgent:
         nodes = getattr(graph, "nodes", {})
         node_list = list(nodes.values()) if isinstance(nodes, dict) else list(nodes)
         
-        all_passed = True
+        all_passed = bool(node_list)
+        # Developer and QA may share a workspace. Observe the final project
+        # once per command pair, and never reuse the observation on another run.
+        project_checks = {}
         node_proofs = []
         unverified_nodes = []
         failed_nodes = []
 
         for node in node_list:
-            proof = self.verify_task_node(node)
+            proof = self.verify_task_node(node, project_checks=project_checks)
             node_proofs.append(proof.to_dict())
             if proof.status != VerificationStatus.VERIFIED_SUCCESS.value:
                 all_passed = False
@@ -1180,7 +1265,7 @@ class TaskVerificationAgent:
         t = tool.lower()
         if "browser" in t or "web" in t:
             return "WEB"
-        if "code" in t or "developer" in t:
+        if "code" in t or "developer" in t or t in ("develop_project", "qa_project"):
             return "CODE"
         if "db" in t or "database" in t:
             return "DATABASE"

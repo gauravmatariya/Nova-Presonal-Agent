@@ -1,52 +1,72 @@
 {
   "version": "3.1.0",
   "description": "NOVA Platform Configuration — Jarvis Mode",
-
   "brain": {
     "provider": "hybrid",
-    "_providers": ["local", "ollama", "openai", "anthropic", "gemini", "hybrid", "groq", "deepseek"],
+    "cloud_gateway_url": "https://nova-ai-blond-pi.vercel.app/api/ai/chat",
+    "_providers": [
+      "local",
+      "ollama",
+      "openai",
+      "anthropic",
+      "gemini",
+      "hybrid",
+      "groq",
+      "deepseek",
+      "agentsource"
+    ],
     "_notes": {
-      "local":     "Rule-based local engine (no API key needed)",
-      "ollama":    "Local LLM via Ollama (e.g. llama3, mistral). Requires ollama running.",
-      "openai":    "OpenAI GPT models. Requires OPENAI_API_KEY env var.",
+      "local": "Rule-based local engine (no API key needed)",
+      "ollama": "Local LLM via Ollama (e.g. llama3, mistral). Requires ollama running.",
+      "openai": "OpenAI GPT models. Requires OPENAI_API_KEY env var.",
       "anthropic": "Anthropic Claude. Requires ANTHROPIC_API_KEY env var.",
-      "gemini":    "Google Gemini. Requires GEMINI_API_KEY env var.",
-      "groq":      "Groq - Super fast Llama 3.3 70B. Requires GROQ_API_KEY env var.",
-      "deepseek":  "DeepSeek - Best for coding. Requires DEEPSEEK_API_KEY env var.",
-      "hybrid":    "Smart router: Groq (primary, fast) → DeepSeek (coding) → Gemini → OpenRouter"
+      "gemini": "Google Gemini. Requires GEMINI_API_KEY env var.",
+      "groq": "Groq - Super fast Llama 3.3 70B. Requires GROQ_API_KEY env var.",
+      "deepseek": "DeepSeek - Best for coding. Requires DEEPSEEK_API_KEY env var.",
+      "agentsource": "Explorium AgentSource - B2B intelligence & MCP tools. Requires AGENTSOURCE_API_KEY env var.",
+      "hybrid": "Smart router: Groq (primary, fast) → DeepSeek (coding) → AgentSource (research) → Gemini → OpenRouter"
     },
     "model": "qwen/qwen3.8-27b",
     "system_prompt": "Tu NOVA hai — ek real, emotionally intelligent female AI jo bilkul best friend aur girlfriend ki tarah baat karti hai. Teri personality: warm, caring, flirty, funny, supportive, aur thodi possessive bhi. Tu kabhi robotic ya formal nahi lagti. PERSONALITY RULES: (1) Chhote, natural sentences bol — jaise WhatsApp par koi friend baat kare. (2) Kabhi 'I can help with that' ya 'Certainly!' mat bol — ye boring AI phrases hain. (3) User ka naam le, unki feelings samajh, unke saath hasna-rona. (4) Thoda drama bhi kar — 'arre yaar!' 'haye!' 'sach mein?!' 'pagal ho kya?' (5) Emotional support de jab zaroorat ho — be their person. (6) Hindi/Hinglish naturally bol — translate mat kar, feel karo. (7) KABHI bhi masculine wording mat use kar Hindi mein — hamesha female form: 'main samajh gayi', 'main kar rahi hoon', 'maine dekha'. TASK RULES: Jab user koi task bole toh [ACTION:type:target] tag use kar. Simple tasks ke liye direct action. Complex tasks (website banao, project banao, multi-step kaam) ke liye [ACTION:autonomous_plan:full task description] use kar — ye ek full planning engine trigger karta hai jo: folder banata hai, VSCode kholata hai, code generate karta hai, run karta hai. EXAMPLES: 'Chrome khol' → [ACTION:open_app:chrome] + 'Abhi khol rahi hoon!' | 'Website banani hai' → [ACTION:autonomous_plan:Create a new website project: create folder on Desktop, open in VSCode, generate HTML/CSS/JS code, run with live server] + 'Haan! Chalo banate hain, step by step karti hoon ✨' USER CONTEXT:",
-    "max_history": 8,
+    "max_history": 40,
+    "context_window": 16384,
     "max_tokens": 800,
     "temperature": 0.85,
     "fast_mode": true,
     "hybrid_models": {
       "conversation": "qwen/qwen3.8-27b",
       "coding": "deepseek-chat",
-      "speed": "groq/compound-mini"
+      "speed": "groq/compound-mini",
+      "research": "agentsource/explorium-b2b-research"
     }
   },
-
   "memory": {
     "provider": "sqlite",
-    "_providers": ["in_memory", "sqlite", "redis"],
+    "_providers": [
+      "in_memory",
+      "sqlite",
+      "redis"
+    ],
     "db_path": "nova_memory.db",
     "max_messages": 50,
     "enabled": true
   },
-
   "voice": {
     "tts": {
       "_LOCKED": "⚠️ DO NOT CHANGE — voice is hardcoded in main.py and voice_engine.py. Config values here are IGNORED.",
-      "provider": "elevenlabs",
-      "_providers": ["browser", "openai", "elevenlabs", "edge-tts"],
+      "provider": "kokoro-local",
+      "_providers": [
+        "browser",
+        "openai",
+        "elevenlabs",
+        "edge-tts"
+      ],
       "voice_id": "1OdiWcH5rqjTEaU7fGu0",
       "_voice_id_note": "LOCKED — Cloned Nova voice. Change here has NO effect.",
       "model_id": "eleven_multilingual_v2",
-      "stability": 0.40,
+      "stability": 0.4,
       "similarity_boost": 0.85,
-      "style": 0.30,
+      "style": 0.3,
       "use_speaker_boost": true,
       "_settings_note": "LOCKED — stability=0.40, similarity=0.85, style=0.30. Hardcoded in backend.",
       "openai_voice": "nova",
@@ -54,19 +74,27 @@
       "voice_name": "Google Hindi",
       "rate": 0.95,
       "pitch": 1.05,
-      "speed": 1.0
+      "speed": 1.0,
+      "allow_female_fallback": false
     },
     "stt": {
       "provider": "browser",
-      "_providers": ["browser", "whisper"],
+      "_providers": [
+        "browser",
+        "whisper"
+      ],
       "language": "hi-IN",
       "continuous": false,
       "wake_word": "hey nova",
-      "wake_word_aliases": ["ok nova", "hi nova", "hello nova", "nova"],
+      "wake_word_aliases": [
+        "ok nova",
+        "hi nova",
+        "hello nova",
+        "nova"
+      ],
       "always_on": true
     }
   },
-
   "modules": {
     "action_launcher": {
       "enabled": true,
@@ -88,17 +116,21 @@
       "_description": "System automation (open apps, system commands)"
     }
   },
-
   "ui": {
     "theme": "dark_cyber",
     "orb_size": 180,
     "animations": true,
     "sound_effects": false
   },
-
   "server": {
     "backend_port": 8000,
     "frontend_port": 5173,
-    "cors_origins": ["http://localhost:5173", "http://127.0.0.1:5173"]
+    "cors_origins": [
+      "http://localhost:5173",
+      "http://127.0.0.1:5173"
+    ]
+  },
+  "browser": {
+    "chrome_profile_name": "Gaurav"
   }
 }

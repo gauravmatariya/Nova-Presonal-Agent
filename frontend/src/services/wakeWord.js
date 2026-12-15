@@ -25,10 +25,20 @@
 
 // ── Wake word dictionary (phonetic aliases) ──────────────────────
 const WAKE_WORDS = [
+  // English variations
   'hey nova', 'ok nova', 'hi nova', 'hello nova', 'nova',
   'a nova', 'hey nava', 'ok nava', 'hey no va',
   'hey nova,', 'okay nova', 'oh nova',
-  'हे नोवा', 'नोवा'
+  'wake up nova', 'wack up nova', 'wakeup nova', 'wake up', 'wack up', 'wake-up nova',
+  'wake up, nova', 'wake up noah', 'wake up nowa', 'woke up nova',
+  // Phonetic Whisper STT aliases (all possible mishearings)
+  'noah', 'hey noah', 'ok noah', 'hi noah', 'hello noah', 'okay noah',
+  'noba', 'hey noba', 'nowa', 'hey nowa', 'noa', 'hey noa',
+  'noha', 'hey noha', 'lova', 'hey lova', 'no va',
+  'novah', 'hey novah', 'ok novah',
+  // Hindi variations
+  'हे नोवा', 'नोवा', 'वेक अप नोवा', 'वेक अप', 'वेकप नोवा',
+  'ओके नोवा', 'हाय नोवा', 'हेलो नोवा',
 ];
 
 // ── Config ──────────────────────────────────────────────────────
@@ -76,17 +86,31 @@ function kill(r) {
   try { r.abort(); } catch { /* ignore */ }
 }
 
+// ── Nova name pattern (all phonetic aliases) ─────────────────────
+const NOVA_NAME_PAT = '(?:nova|noah|novah|noba|nowa|noa|noha|nava|no\\s+va|lova)';
+const NOVA_PREFIX_RE = new RegExp(
+  '^(?:(?:hey|hay|hi|hello|oh|yo|ok|okay|okie|a|wake\\s*up|wack\\s*up|wakeup|woke\\s*up)\\s+)?' +
+  NOVA_NAME_PAT + '(?:$|[,.\\s])',
+  'i'
+);
+
 function hasWakeWord(text) {
   const t = text.toLowerCase().trim();
-  return WAKE_WORDS.some(w => t.includes(w));
+  // Fast check against WAKE_WORDS list
+  if (WAKE_WORDS.some(w => t.includes(w))) return true;
+  // Regex check for any phonetic alias
+  return NOVA_PREFIX_RE.test(t);
 }
 
 function stripWakeWord(text) {
+  const novaNames = '(?:nova|noah|novah|noba|nowa|noa|noha|nava|no\\s+va|lova|नोवा|नौवा|नोभा)';
   return text
     .trim()
-    .replace(/^(hey|ok|okay|hi|hello|oh|a)\s*(nova|nava|no\s+va)[,.\s]*/i, '')
-    .replace(/^nova[,.\s]*/i, '')
-    .replace(/^(हे|ओके|हाय|हेलो)?\s*(नोवा)[,.\s]*/i, '')
+    .replace(new RegExp(`^(hey|hay|ok|okay|hi|hello|oh|a|wake\\s*up|wack\\s*up|wakeup|woke\\s*up)\\s*${novaNames}[,.\\s]*`, 'i'), '')
+    .replace(/^(wake\s*up|wack\s*up|wakeup|woke\s*up)[,.\s]*/i, '')
+    .replace(new RegExp(`^${novaNames}[,.\\s]*`, 'i'), '')
+    .replace(/^(हे|ओके|हाय|हेलो|वेक\s*अप|वेकप)?\s*(नोवा)[,.\s]*/i, '')
+    .replace(/^(वेक\s*अप|वेकप)[,.\s]*/i, '')
     .trim();
 }
 

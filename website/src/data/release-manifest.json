@@ -1,0 +1,35 @@
+{
+  "productName": "Nova",
+  "version": "1.0.6",
+  "tag": "v1.0.6",
+  "channel": "Windows x64",
+  "platform": "Windows 10 / 11 (x64)",
+  "installerFilename": "Nova-Setup-1.0.6.exe",
+  "installerSizeBytes": 792557331,
+  "installedFootprint": "1.53 GB plus installer cache and local profiles",
+  "recommendedFreeSpace": "5 GB or more",
+  "releaseDate": "2026-12-15",
+  "sha256": "009238E843A1A0F2FC1DEDB7CBC70F718006F1D3193060D482A28161563175DA",
+  "codeSigned": false,
+  "githubRepo": "gauravmatariya/nova-releases",
+  "releasesPageUrl": "https://github.com/gauravmatariya/nova-releases/releases",
+  "expectedAssetUrl": "https://github.com/gauravmatariya/nova-releases/releases/download/v1.0.6/Nova-Setup-1.0.6.exe",
+  "summary": "Nova 1.0.6 moves AI keys server-side with zero personal API setup, adds DPAPI-protected Ed25519 device signing, opt-in cloud Whisper speech transcription, silent main-window chat, faster auto-updater recovery, and a lightweight Online Setup launcher.",
+  "releaseNotes": [
+    "Managed Cloud AI works automatically after sign-in with no personal API keys required.",
+    "Per-profile DPAPI Ed25519 device signing, replay/revocation defense, and opt-in Whisper cloud command transcription while offline Vosk wake stays on device.",
+    "Silent text-only main chat while keeping compact voice overlay TTS and fixing same-breath wake duplicate dispatch.",
+    "Immediate startup/resume update checks, reliable quit-to-install shutdown, and lightweight Nova-Online setup alongside full offline installer."
+  ],
+  "pendingPublicLaunch": [
+    "Windows Authenticode signing",
+    "Cross-machine GPU benchmarking"
+  ],
+  "previousBaseline": {
+    "version": "0.0.0",
+    "installerFilename": "Nova Setup 0.0.0.exe",
+    "installerSizeBytes": 240840689,
+    "releaseDate": "2026-09-12",
+    "sha256": "F67ACB3E3E9BD89A5BF9F1237F76915D395241C48B6F67E11A61A9488DD97865"
+  }
+}

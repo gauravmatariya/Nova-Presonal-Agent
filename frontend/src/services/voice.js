@@ -13,7 +13,7 @@
  *   - Debug logs at every stage
  */
 
-const BACKEND = 'http://127.0.0.1:8000';
+const BACKEND = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}`;
 
 // ── Text cleaner — strip markdown/emoji noise before speaking ─────
 function cleanForSpeech(text) {

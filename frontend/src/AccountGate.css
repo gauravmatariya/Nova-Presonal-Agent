@@ -1,0 +1,129 @@
+.na, .na-loading, .na-avatar {
+  font: 14px/1.45 "Segoe UI", sans-serif;
+  color: #f0f8ff;
+  --na-accent: #78eee2;
+  --na-line: #ffffff19;
+  --na-muted: #a7b9ce;
+  -webkit-app-region: no-drag;
+}
+.na-loading, .na-page { position: fixed; inset: 0; padding-top: 36px; box-sizing: border-box; background: #080f1b; overflow: auto; }
+.na-loading { display: grid; place-items: center; }
+.na-page header { display: flex; align-items: center; padding: 10px 15px 10px 30px; }
+.na-page header strong { margin-right: auto; font-size: 17px; letter-spacing: 3px; }
+.na button, .na-avatar { cursor: pointer; color: var(--na-accent); border: none; background: transparent; -webkit-app-region: no-drag; font: inherit; font-weight: 600; }
+.na button:hover { color: white; }
+.na button:disabled { cursor: progress; opacity: .7; }
+.na header button { color: var(--na-muted); font-size: 22px; width: 40px; }
+.na-split { display: grid; grid-template-columns: 1fr 1fr; min-height: calc(100dvh - 44px); max-width: 1360px; margin: auto; align-items: center; padding: 12px 32px 32px; gap: 30px; }
+.na-art {
+  background: radial-gradient(ellipse at 50% 43%, #264a8b66, transparent 54%), linear-gradient(145deg, #0c2e3a, #10182e 60%, #291f44);
+  border: 1px solid var(--na-line); border-radius: 26px; display: grid; justify-items: center; text-align: center;
+  align-content: center; align-self: stretch; padding: 36px 18px;
+}
+.na-art svg { width: min(100%, 50vh); filter: drop-shadow(0 0 10px #6da9ff88); }
+@media (prefers-reduced-motion: no-preference) {
+  .na-orbit { animation: na-spin 28s linear infinite; }
+}
+@keyframes na-spin { to { transform: rotate(360deg); } }
+.na h2 { font-size: clamp(22px, 2.3vw, 36px); font-weight: 550; letter-spacing: -.035em; }
+.na h1 { font-size: 32px; font-weight: 600; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.na p { color: var(--na-muted); margin: 5px 0 18px; line-height: 1.55; }
+.na small { display: block; color: var(--na-accent); letter-spacing: .17em; font-weight: 650; margin-bottom: 8px; }
+.na-content { width: min(100%, 400px); justify-self: center; padding: 18px 0; }
+.na fieldset { border: none; min-width: 0; }
+.na label { font-weight: 500; display: block; margin: 14px 0; }
+.na input:not([type=checkbox]), .na code {
+  display: block; width: 100%; margin-top: 7px; border-radius: 11px; padding: 12px 14px;
+  border: 1px solid #ffffff28; background: #111d2e; color: white; font-size: 15px;
+}
+.na code { user-select: text; overflow-wrap: anywhere; color: var(--na-accent); }
+.na input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; accent-color: var(--na-accent); margin-right: 5px; flex-shrink: 0; cursor: pointer; }
+.na :focus-visible, .na-avatar:focus-visible { outline: 2px solid var(--na-accent); outline-offset: 2px; }
+.na-secret { display: block; position: relative; }
+.na .na-secret input { padding-right: 72px; }
+.na-secret button { position: absolute; right: 14px; top: 0; height: 100%; font-size: 13px; }
+.na-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+.na-row label { margin: 4px 0; }
+.na button.na-primary { width: 100%; background: var(--na-accent); border-radius: 11px; margin-top: 18px; padding: 13px; font-size: 15px; color: #071825; }
+.na button.na-primary:hover { background: #a3fff4; }
+.na-switch { text-align: center; color: var(--na-muted); margin-top: 20px; }
+.na-switch button { margin-left: 3px; }
+.na p[role=alert] { color: #ffaaa9; margin: 12px 0; overflow-wrap: anywhere; }
+.na label.na-toggle { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0; padding: 8px 0; border-top: 1px solid var(--na-line); cursor: pointer; }
+.na-toggle span span { display: block; font-size: 12px; font-weight: 400; color: var(--na-muted); }
+.na button.na-out { display: block; color: #ffb9bd; margin: 16px auto 0; }
+button.na-avatar { position: fixed; top: 47px; right: 16px; z-index: 2147483600; width: 32px; height: 32px; border-radius: 50%; background: #243b54; color:#bddfff; border: 1px solid #ffffff17; font:600 14px "Segoe UI",sans-serif; }
+.na-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 16px 0 26px; }
+.na-stats div { border-radius: 12px; background: #292a31; padding: 12px; color: var(--na-muted); font-size: 13px; }
+.na-stats b { display: block; font-size: 26px; color: var(--na-accent); }
+.na-chart { display: flex; align-items: flex-end; height: 86px; margin: 12px 0; gap: 4px; }
+.na-chart div { flex: 1; min-height: 2px; background: linear-gradient(#aacbff, #6389bf); border-radius: 4px 4px 0 0; }
+.na-member { padding: 12px 0; border-bottom: 1px solid var(--na-line); }
+.na-badge-ok { color: #78eee2; font-weight: 600; }
+.na-badge-miss { color: var(--na-muted); }
+.na-clear-btn { font-size: 12px; color: #ffb9bd !important; align-self: end; padding: 8px 10px; }
+.na-inline-form { display: flex; gap: 8px; margin: 12px 0; align-items: center; }
+.na-inline-form input { margin-top: 0 !important; padding: 8px 10px !important; font-size: 13px !important; }
+.na-mini-btn { background: #30333c !important; border: 1px solid #ffffff24 !important; border-radius: 9px; padding: 8px 14px; white-space: nowrap; }
+.na-list-scroll { max-height: 190px; overflow: auto; margin: 8px 0 12px; padding-right: 4px; }
+.na-muted-sm { font-size: 12px; color: var(--na-muted); overflow-wrap: anywhere; }
+.na-mode-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 10px; }
+.na-mode-btn, .na-mode-active { border-radius: 9px !important; padding: 8px 10px; border: 1px solid var(--na-line) !important; background: #25262c !important; color: var(--na-muted) !important; }
+.na-mode-active { border-color: var(--na-accent) !important; background: #2c394d !important; color: var(--na-accent) !important; }
+
+@media (max-width: 760px) {
+  .na-split { grid-template-columns: 1fr; padding: 0 20px 20px; }
+  .na-art { display: none; }
+
+}
+
+.na-dialog {
+  --na-accent:#bad5ff; --na-muted:#a7aab5; --na-line:#ffffff14;
+  margin:auto; padding:0; width:min(752px,94vw); max-height:calc(100dvh - 56px);
+  background:#1c1d22; color:#eeeef3; color-scheme:dark; overflow:hidden;
+  border:1px solid #ffffff20; border-radius:18px; box-shadow:0 25px 90px #0008;
+  font:14px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif;
+}
+.na-dialog[open]{display:grid;grid-template-columns:clamp(160px,24vw,190px) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+.na-dialog::backdrop{background:#08090db3;backdrop-filter:blur(4px)}
+.na-dialog .na-settings-head{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:12px 16px 12px 22px;border-bottom:1px solid var(--na-line)}
+.na-settings-head strong{font-size:16px;font-weight:600}
+.na-dialog button{font:500 14px "Segoe UI",sans-serif;transition:background .14s,color .14s}
+.na-dialog svg{flex:none}
+.na-dialog .na-settings-head button{display:grid;place-items:center;border-radius:8px;width:32px;height:32px;color:#c6c7ce}
+.na-dialog nav{display:flex;flex-direction:column;gap:4px;padding:14px 10px;overflow:auto;background:#16171b;border-right:1px solid var(--na-line)}
+.na-dialog nav button,.na-dialog .na-setting-row{display:flex;align-items:center;text-align:left;gap:11px;color:#bfc1cb;padding:11px;border-radius:9px;flex:none}
+.na-dialog nav button[aria-pressed=true]{color:#c1d9ff;background:#283448}
+.na-dialog nav button.na-logout{display:flex;margin:auto 0 0;color:#ffaeb3}
+.na-dialog nav button:hover,.na-dialog .na-settings-head button:hover,.na-dialog .na-setting-row:hover{background:#ffffff0e;color:white}
+.na-pane,.na-recovery{padding:26px 30px;overflow:auto;min-width:0;overflow-wrap:anywhere;scrollbar-color:#51525c transparent}
+.na-pane{height:min(450px,calc(100dvh - 116px))}
+.na-recovery{grid-column:1/-1;grid-row:1/-1}
+.na-dialog h1{font-size:21px;letter-spacing:-.025em;font-weight:600}
+.na-dialog h2{font-size:13px;letter-spacing:0;font-weight:600;color:#b6b8c2;margin:24px 0 9px}
+.na-dialog p{font-size:13px;margin:9px 0 18px}
+.na-identity{display:flex;gap:15px;align-items:center;margin-top:19px;padding:18px;border-radius:13px;background:#25262c;border:1px solid var(--na-line)}
+.na-identity>span{display:grid;place-items:center;width:48px;height:48px;flex:none;border-radius:50%;background:#344966;color:#c6dcff;font-size:20px;font-weight:600}
+.na-identity strong{font-size:17px;font-weight:600}
+.na-role{color:var(--na-muted);font-size:13px}
+.na-dialog .na-setting-row{width:100%;border:1px solid var(--na-line);padding:15px;color:#e2e3ec;background:#24252a}
+.na-setting-row svg:last-child{margin-left:auto;color:var(--na-muted)}
+.na-dialog input:not([type=checkbox]),.na-dialog code{min-width:0;background:#15161a;font-size:14px}
+.na-dialog .na-primary:hover{background:#d3e5ff}
+.na-dialog .na-toggle input{appearance:none;width:34px;height:20px;background:#52545d;border-radius:15px;padding:3px}
+.na-dialog .na-toggle input:before{content:"";display:block;border-radius:50%;background:white;width:14px;height:14px;transition:transform .15s}
+.na-dialog .na-toggle input:checked{background:#729cda}
+.na-dialog .na-toggle input:checked:before{transform:translateX(14px)}
+@media(max-width:700px),(max-height:520px){
+ .na-pane{padding:16px 18px}
+ .na-dialog nav{padding:8px;gap:2px}
+ .na-dialog nav button{padding:8px;gap:7px;font-size:13px}
+ .na-identity{padding:12px;margin-top:10px}
+ .na-dialog h2{margin-top:16px}
+ .na-mode-row{grid-template-columns:1fr}
+}
+
+.na-updates{border-radius:12px;background:#25262c;border:1px solid var(--na-line);padding:14px;margin:16px 0 22px}
+.na-updates strong{font-size:15px}
+.na-updates span{font-size:12px;color:var(--na-muted)}
+.na-updates p[role=status]{margin:8px 0 4px;color:#c2c8d3}

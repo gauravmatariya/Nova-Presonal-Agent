@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { isDev } = require('../config/index.cjs');
 
-const CONFIG_PATH = path.join(__dirname, '..', '..', 'windowBounds.json');
+const CONFIG_PATH = path.join(require('electron').app.getPath('userData'), 'windowBounds.json');
 
 const loadConfig = () => {
   try {
@@ -67,6 +67,9 @@ const createMainWindow = () => {
     minWidth: 640,
     minHeight: 450,
     resizable: true,
+    minimizable: true,
+    maximizable: true,
+    closable: true,
     transparent: true,
     frame: false,
     hasShadow: true,
@@ -76,7 +79,7 @@ const createMainWindow = () => {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false // Keep Web Speech API & background runtime active when minimized
+      backgroundThrottling: true
     }
   });
 
@@ -91,6 +94,12 @@ const createMainWindow = () => {
   };
   mainWindow.on('resized', saveBounds);
   mainWindow.on('moved', saveBounds);
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('window:maximized', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('window:maximized', false);
+  });
 
   // Close Lifecycle:
   // Window Close [X] triggers authoritative full shutdown (Terminates all Nova processes)

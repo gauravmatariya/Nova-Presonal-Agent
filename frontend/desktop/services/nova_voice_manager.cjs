@@ -39,8 +39,11 @@ const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 
-// ── Load Environment Configuration from backend/.env if needed ─────
+// ── Optional Dev Env Load (never expose backend/.env in managed/packaged runs) ──
 function loadEnvConfig() {
+  if (process.env.NOVA_LOAD_DEV_ENV !== '1' || process.env.NOVA_SESSION_TOKEN || process.env.NOVA_MANAGED_AI === '1') {
+    return;
+  }
   const envPath = path.resolve(__dirname, '../../../backend/.env');
   if (fs.existsSync(envPath)) {
     try {
@@ -66,7 +69,7 @@ function loadEnvConfig() {
 }
 loadEnvConfig();
 
-const BACKEND_URL = 'http://127.0.0.1:8000';
+const backendOrigin = require('./local_endpoint.cjs').origin;
 
 // ── Canonical Voice Configuration ──────────────────────────────────
 const VOICE_CONFIG = {
@@ -135,6 +138,10 @@ function isFemaleVoiceName(name) {
 
 // ── Global Playback & Interruption State ────────────────────────────
 let _isSpeaking = false;
+let _visibilityTimer = null;
+let _speechGeneration = 0;
+let _cancelSpeechCallback = null;
+const _synthesisRequests = new Set();
 let _activePlayChild = null;
 const _pendingPuterRequests = new Map(); // id -> { resolve, timeoutId }
 const _pendingMp3Requests = new Map();   // id -> { resolve, timeoutId }
@@ -149,6 +156,7 @@ const PuterTTSAdapter = {
   name: 'puter',
 
   async speak(text, options = {}) {
+    if (options.isCurrent && !options.isCurrent()) return false;
     const { getWakeBackgroundWindow, sendPuterSpeak } = require('../window/wake_background.cjs');
     const win = getWakeBackgroundWindow();
     if (!win) {
@@ -207,6 +215,7 @@ const BackendTTSAdapter = {
 
   async speak(text, options = {}) {
     return new Promise((resolve) => {
+      if (options.isCurrent && !options.isCurrent()) { resolve(false); return; }
       const voice = options.voice || 'hi-IN-SwaraNeural';
       if (!isFemaleVoiceName(voice)) {
         console.error(`[BACKEND_TTS_ADAPTER] NOVA FEMALE VOICE UNAVAILABLE: voice '${voice}' rejected`);
@@ -223,25 +232,27 @@ const BackendTTSAdapter = {
       console.log(`[BACKEND_TTS_ADAPTER] Requesting /api/tts (len=${text.length}, voice=${voice})`);
 
       const req = http.request(
-        `${BACKEND_URL}/api/tts`,
+        `${backendOrigin()}/api/tts`,
         {
           method: 'POST',
-          headers: {
+          headers: {...(globalThis.process?.env?.NOVA_SESSION_TOKEN ? {'X-Nova-Session':globalThis.process.env.NOVA_SESSION_TOKEN} : {}),
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(postData),
           },
-          timeout: 15000,
+          timeout: 90000,
         },
         (res) => {
           if (res.statusCode !== 200) {
             console.warn(`[BACKEND_TTS_ADAPTER] /api/tts HTTP ${res.statusCode}`);
             resolve(false);
+            res.resume();
             return;
           }
 
           const chunks = [];
           res.on('data', (chunk) => chunks.push(chunk));
           res.on('end', () => {
+            if (options.isCurrent && !options.isCurrent()) { resolve(false); return; }
             const buffer = Buffer.concat(chunks);
             if (buffer.length < 100) {
               console.warn('[BACKEND_TTS_ADAPTER] Received empty audio buffer');
@@ -260,22 +271,28 @@ const BackendTTSAdapter = {
               const requestId = `mp3_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
               console.log(`[BACKEND_TTS_ADAPTER] Dispatching native audio playback to background window (id=${requestId}, bytes=${buffer.length})`);
 
-              // Safety timeout: 45s cap so promise never hangs indefinitely
+              // Local Kokoro emits mono 24 kHz PCM16. Allow long research
+              // replies to finish before treating an acknowledgement as lost.
+              const playbackTimeout = res.headers?.['content-type']?.startsWith('audio/wav')
+                ? Math.max(45000, Math.ceil(buffer.length / 48) + 10000) : 90000;
               const timeoutId = setTimeout(() => {
                 if (_pendingMp3Requests.has(requestId)) {
-                  console.warn(`[BACKEND_TTS_ADAPTER] Native playback safety timeout reached (45s cap) for ${requestId}`);
+                  console.warn(`[BACKEND_TTS_ADAPTER] Playback acknowledgement timed out for ${requestId}`);
                   _pendingMp3Requests.delete(requestId);
-                  resolve(true);
+                  require('../window/wake_background.cjs').sendTtsStop();
+                  resolve(false);
                 }
-              }, 45000);
+              }, playbackTimeout);
 
-              _pendingMp3Requests.set(requestId, { resolve, timeoutId });
+              _pendingMp3Requests.set(requestId, { resolve, timeoutId, onStart: options.onAudioStart });
 
               try {
                 const { sendPlayMp3 } = require('../window/wake_background.cjs');
                 sendPlayMp3({
                   id: requestId,
                   base64: buffer.toString('base64'),
+                  mimeType: res.headers?.['content-type']?.split(';')[0] === 'audio/wav' ? 'audio/wav' : 'audio/mpeg',
+                  sessionId: options.sessionId,
                 });
               } catch (sendErr) {
                 clearTimeout(timeoutId);
@@ -302,6 +319,9 @@ const BackendTTSAdapter = {
         resolve(false);
       });
 
+      _synthesisRequests.add(req);
+      req.on('close', () => _synthesisRequests.delete(req));
+
       req.write(postData);
       req.end();
     });
@@ -316,7 +336,7 @@ const BackendTTSAdapter = {
 const SapiFemaleFallbackAdapter = {
   name: 'sapi',
 
-  async speak(text) {
+  async speak(text, options = {}) {
     return new Promise((resolve) => {
       const psCommand = getSapiFemaleFallbackScript(text);
       const child = spawn('powershell.exe', ['-NoProfile', '-Command', psCommand], { windowsHide: true });
@@ -324,6 +344,7 @@ const SapiFemaleFallbackAdapter = {
 
       child.stdout.on('data', (d) => {
         console.log('[NOVA_VOICE_MANAGER SAPI]', d.toString().trim());
+        if (d.toString().includes('[VOICE AUDIT]')) options.onAudioStart?.();
       });
 
       child.stderr.on('data', (e) => {
@@ -458,7 +479,23 @@ function getSapiFemaleFallbackScript(text) {
  * @param {Function} [onDone] - Completion callback
  * @param {object} [options] - Options ({ provider, voice, model, overlayBridge })
  */
+function hasVisibleNovaWindow() {
+  try {
+    const { BrowserWindow } = require('electron');
+    return BrowserWindow.getAllWindows().some(win =>
+      !win.isDestroyed() && win.isVisible() && !win.isMinimized() &&
+      !win.webContents.getURL().includes('wake_background.html'));
+  } catch (_) { return false; }
+}
+
 async function speak(text, onDone, options = {}) {
+  if (!hasVisibleNovaWindow()) {
+    onDone?.({ success: false, cancelled: true, reason: 'nova_hidden' });
+    return;
+  }
+  if (options.isCurrent && !options.isCurrent()) return;
+  const { wakeLifecycle } = require('./wake_lifecycle.cjs');
+  if (options.sessionId && !wakeLifecycle.isSessionActive(options.sessionId)) return;
   if (!text || typeof text !== 'string' || !text.trim()) {
     if (onDone) onDone();
     return;
@@ -469,8 +506,17 @@ async function speak(text, onDone, options = {}) {
 
   // Halt any current speech to prevent overlapping audio
   stopCurrentSpeech();
+  const generation = _speechGeneration;
+  const callerIsCurrent = options.isCurrent;
+  const isCurrent = () => generation === _speechGeneration && (!callerIsCurrent || callerIsCurrent());
+  options = { ...options, isCurrent };
+  _cancelSpeechCallback = () => onDone?.({ success: false, cancelled: true });
 
   _isSpeaking = true;
+  _visibilityTimer = setInterval(() => {
+    if (!hasVisibleNovaWindow()) stopCurrentSpeech();
+  }, 100);
+  _visibilityTimer.unref?.();
 
   // Activate AEC guard: notify wake background window that Nova is speaking
   try {
@@ -478,22 +524,27 @@ async function speak(text, onDone, options = {}) {
     if (typeof notifySpeakingStart === 'function') notifySpeakingStart();
   } catch (_) {}
 
-  // Update visual overlay state if bridge provided
-  if (options.overlayBridge?.sendToOverlay) {
-    options.overlayBridge.sendToOverlay('overlay:setState', { state: 'SPEAKING', command: cleanText });
-  }
+  // Synthesis is preparation, not audible playback. Keep the echo guard active,
+  // but only show Speaking after the renderer reports its audio playing event.
+  let audioStarted = false;
+  options.onAudioStart = () => {
+    if (audioStarted || !isCurrent() || !hasVisibleNovaWindow()) return;
+    audioStarted = true;
+    options.overlayBridge?.sendToOverlay?.('overlay:setState', {
+      state: options.isLiveMode ? 'LIVE_SPEAKING' : 'SPEAKING', command: cleanText
+    });
+    if (options.sessionId && !options.progressOnly) wakeLifecycle.onSpeakingStart?.();
+  };
+  options.overlayBridge?.sendToOverlay?.('overlay:setState', {
+    state: options.isLiveMode ? 'LIVE_THINKING' : 'THINKING', command: cleanText
+  });
 
-  // Authoritatively notify wakeLifecycle that speaking has started
-  try {
-    const { wakeLifecycle } = require('./wake_lifecycle.cjs');
-    if (wakeLifecycle && typeof wakeLifecycle.onSpeakingStart === 'function') {
-      wakeLifecycle.onSpeakingStart();
-    }
-  } catch (_) {}
-
-  const handleFinish = () => {
-    if (!_isSpeaking) return;
+  const handleFinish = (success = true) => {
+    if (!isCurrent() || !_isSpeaking) return;
     _isSpeaking = false;
+    clearInterval(_visibilityTimer);
+    _visibilityTimer = null;
+    _cancelSpeechCallback = null;
 
     // Release AEC guard
     try {
@@ -508,59 +559,48 @@ async function speak(text, onDone, options = {}) {
         const isLive = options.overlayBridge?.isLiveMode !== undefined
           ? options.overlayBridge.isLiveMode
           : (options.isLiveMode !== undefined ? options.isLiveMode : wakeLifecycle.isLiveMode);
-        wakeLifecycle.onSpeakingDone({ isLive });
+        if (options.sessionId && !options.progressOnly) wakeLifecycle.onSpeakingDone({ isLive });
       }
     } catch (_) {}
 
-    if (onDone) onDone();
+    if (onDone) onDone({ success, status: success ? 'HEALTHY' : 'DEGRADED' });
   };
 
-  const requestedProvider = (options.provider || VOICE_CONFIG.provider || 'edge-tts').toLowerCase();
-
+  // The backend resolves the configured identity. A different provider/voice
+  // is not a valid recovery for unavailable canonical speech.
+  let remaining = cleanText;
   let success = false;
-
-  if (requestedProvider === 'puter') {
-    // 1. Try Puter TTS
-    console.log('[NOVA_VOICE_MANAGER] Attempting Puter TTS provider...');
-    success = await PuterTTSAdapter.speak(cleanText, options);
-    if (success) {
-      console.log('[NOVA_VOICE_MANAGER] Puter female TTS playback complete ✅');
-      handleFinish();
-      return;
+  do {
+    let length = remaining.length;
+    if (options.overlayBridge?.researchResult && length > 440) {
+      const prefix = remaining.slice(0, 440);
+      const boundary = Math.max(...Array.from(prefix.matchAll(/[.!?।](?:\s|$)/g), m => m.index + 1), 0);
+      length = boundary || (prefix.lastIndexOf(' ') > 0 ? prefix.lastIndexOf(' ') : 440);
     }
+    success = await BackendTTSAdapter.speak(remaining.slice(0, length), options);
+    remaining = remaining.slice(length).trimStart();
+  } while (success && remaining && isCurrent());
+  if (!isCurrent()) return;
+  if (success) { handleFinish(); return; }
 
-    // 2. Fallback strictly to Canonical Backend Edge-TTS SwaraNeural
-    console.warn('[NOVA_VOICE_MANAGER] Puter TTS unavailable or failed — falling back to Canonical Backend female TTS...');
-    success = await BackendTTSAdapter.speak(cleanText, options);
-    if (success) {
-      console.log('[NOVA_VOICE_MANAGER] Backend female TTS playback complete ✅');
-      handleFinish();
-      return;
-    }
-
-  } else {
-    // Primary: Canonical Backend Edge-TTS / ElevenLabs SwaraNeural
-    console.log('[NOVA_VOICE_MANAGER] Attempting Backend TTS provider...');
-    success = await BackendTTSAdapter.speak(cleanText, options);
-    if (success) {
-      console.log('[NOVA_VOICE_MANAGER] Backend female TTS playback complete ✅');
-      handleFinish();
-      return;
-    }
-
-    // Fallback: Puter TTS if available and configured
-    console.warn('[NOVA_VOICE_MANAGER] Backend TTS unavailable — attempting Puter female TTS...');
-    success = await PuterTTSAdapter.speak(cleanText, options);
-    if (success) {
-      console.log('[NOVA_VOICE_MANAGER] Puter female TTS playback complete ✅');
-      handleFinish();
-      return;
-    }
+  // Explicit user preference; the original provider remains first choice.
+  let allowFemaleFallback = false;
+  try {
+    const { getBackendPath } = require('../config/index.cjs');
+    const config = JSON.parse(fs.readFileSync(path.join(getBackendPath(), '..', 'nova.config.json'), 'utf8'));
+    allowFemaleFallback = config.voice?.tts?.allow_female_fallback === true;
+  } catch (_) {}
+  if (allowFemaleFallback && isCurrent() && hasVisibleNovaWindow()) {
+    console.warn('[NOVA_VOICE_MANAGER] Using user-approved temporary offline female voice');
+    const recovered = await SapiFemaleFallbackAdapter.speak(cleanText, options);
+    if (!isCurrent()) return;
+    handleFinish(recovered);
+    return;
   }
 
   // If canonical female providers fail, TRIGGER SAFE FAILURE (Zero SAPI / robotic Zira / male speech)
   console.error('[NOVA_VOICE_MANAGER] NOVA FEMALE VOICE UNAVAILABLE — Canonical female voice unavailable. Safe silence maintained (zero alternate/robotic/male voice output).');
-  handleFinish();
+  handleFinish(false);
 }
 
 /**
@@ -568,6 +608,14 @@ async function speak(text, onDone, options = {}) {
  * Clears pending requests, kills child players, and resets AEC guard.
  */
 function stopCurrentSpeech() {
+  clearInterval(_visibilityTimer);
+  _visibilityTimer = null;
+  _speechGeneration++;
+  const cancelled = _cancelSpeechCallback;
+  _cancelSpeechCallback = null;
+  if (cancelled) cancelled();
+  for (const req of _synthesisRequests) req.destroy();
+  _synthesisRequests.clear();
   // 1. Cancel active Puter playback
   try {
     const { sendTtsStop } = require('../window/wake_background.cjs');
@@ -649,6 +697,11 @@ function handleMp3PlaybackDone(data) {
   }
 }
 
+function handleMp3PlaybackStarted(data) {
+  const pending = _pendingMp3Requests.get(data?.id);
+  if (pending) pending.onStart?.();
+}
+
 /**
  * Receives IPC callback when native MP3 playback encounters an error.
  * @param {object} data - { id, error }
@@ -681,6 +734,7 @@ module.exports = {
   handlePuterSpeakDone,
   handlePuterSpeakError,
   handleMp3PlaybackDone,
+  handleMp3PlaybackStarted,
   handleMp3PlaybackError,
   listVoices,
   isSpeaking: () => _isSpeaking,

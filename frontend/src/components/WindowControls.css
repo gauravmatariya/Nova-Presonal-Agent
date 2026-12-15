@@ -1,0 +1,70 @@
+#nova-title-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 2147483640;
+  -webkit-app-region: drag;
+  user-select: none;
+  background: #14161b;
+  border-bottom: 1px solid #ffffff10;
+  font-family: 'Space Grotesk', 'Segoe UI', sans-serif;
+}
+
+.nova-titlebar-brand {
+  padding-left: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.nova-titlebar-name{font:600 14px 'Segoe UI',sans-serif;color:#f3f5f9}
+
+.nova-titlebar-actions {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+#nova-titlebar-slot {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.nova-win-btn {
+  width: 46px;
+  height: 36px;
+  background: transparent;
+  border: none;
+  color: rgba(210, 238, 255, 0.78);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+  -webkit-app-region: no-drag;
+  padding: 0;
+}
+
+.nova-win-btn:hover {
+  background: #ffffff12;
+  color: #fff;
+}
+
+.nova-win-btn:focus-visible {
+  outline: 2px solid #78eee2;
+  outline-offset: -2px;
+}
+
+.nova-win-btn-close:hover {
+  background: rgba(255, 51, 102, 0.28);
+  color: #ff5580;
+}

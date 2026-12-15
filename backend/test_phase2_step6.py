@@ -410,7 +410,7 @@ class TestPhase2Step6AdvancedMemory(unittest.TestCase):
             "nodes": {
                 "step1": {"taskId": "step1", "status": "SUCCESS"},
                 "step2": {"taskId": "step2", "status": "SUCCESS"},
-                "step3": {"taskId": "step3", "status": "RUNNING"},
+                "step3": {"taskId": "step3", "status": "RUNNING", "tool": "verify_path"},
                 "step4": {"taskId": "step4", "status": "PENDING"}
             }
         }
@@ -429,6 +429,13 @@ class TestPhase2Step6AdvancedMemory(unittest.TestCase):
         self.assertEqual(analysis["resume_node_id"], "step3")
         self.assertEqual(set(analysis["verified_completed"]), {"step1", "step2"})
         self.assertEqual(analysis["pending_nodes"], ["step3", "step4"])
+        # Unknown in-flight actions and writes can have completed before a crash.
+        for tool in ("", "write_file", "run_command"):
+            graph_data["nodes"]["step3"]["tool"] = tool
+            self.task_store.save_task(task_id, graph_data["goal"], "INTERRUPTED", graph_data)
+            analysis = self.resume_manager.determine_resume_point(task_id)
+            self.assertFalse(analysis["safe_to_resume"])
+            self.assertTrue(analysis["needs_user"])
 
     # ─────────────────────────────────────────────────────────────
     # TEST 12: Startup Detection of Crash-Interrupted Tasks
@@ -672,7 +679,9 @@ class TestPhase2Step6AdvancedMemory(unittest.TestCase):
     # TEST 23: Packaged Nova.exe Binary Verification
     # ─────────────────────────────────────────────────────────────
     def test_23_production_binary_verification(self):
-        binary_path = Path("G:/Nova Presonal Agent/frontend/dist_electron/win-unpacked/Nova.exe")
+        binary_path = _BACKEND_DIR.parent / "frontend/dist_electron/win-unpacked/Nova.exe"
+        if not binary_path.exists():
+            binary_path = Path.home() / "AppData/Local/Programs/frontend/Nova.exe"
         self.assertTrue(binary_path.exists(), f"Packaged Nova.exe must exist at {binary_path}")
         self.assertGreater(binary_path.stat().st_size, 1_000_000)
 

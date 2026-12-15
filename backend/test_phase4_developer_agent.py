@@ -491,7 +491,7 @@ class TestBuildRunner:
         in_mem_db.create_task(task_id, "g1", "build", "build", str(tmp_project))
 
         result = runner.run_build(
-            "python -c \"import sys; sys.exit(1)\"",
+            "python -c \"raise SystemExit(1)\"",
             str(tmp_project), task_id, in_mem_db
         )
         assert result["success"] is False, "FAKE SUCCESS: failed build reported as success"

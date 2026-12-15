@@ -809,7 +809,6 @@ def communications_adapter(packet: Any) -> Dict[str, Any]:
     """
     Standard Nova adapter bridging AgentAssignmentPacket to CommunicationsAgent.
     """
-    agent = CommunicationsAgent()
     context = getattr(packet, "context", {}) or {}
 
     task_id = getattr(packet, "task_id", f"comm-{uuid.uuid4().hex[:6]}")
@@ -821,34 +820,25 @@ def communications_adapter(packet: Any) -> Dict[str, Any]:
             "success": False,
         }
 
-    goal_id = getattr(packet, "goal_id", "default_goal")
     objective = getattr(packet, "objective", getattr(packet, "subgoal", "")) or getattr(packet, "goal", "")
 
     channel = context.get("channel") or "WHATSAPP"
     recipient = context.get("recipient") or context.get("to") or ""
-    message = context.get("message") or objective
+    message = context.get("message") or context.get("body") or objective
     attachments = context.get("attachments") or []
     subject = context.get("subject")
-    is_reply = context.get("is_reply", False)
 
-    try:
-        return agent.run_communication_pipeline(
-            task_id=task_id,
-            goal_id=goal_id,
-            objective=objective,
-            channel=channel,
-            recipient_target=recipient,
-            message_prompt=message,
-            attachments=attachments,
-            subject=subject,
-            is_reply=is_reply,
-        )
-    except Exception as exc:
-        logger.error(f"[COMMUNICATIONS_AGENT] Pipeline error: {exc}", exc_info=True)
-        return {
-            "task_id": task_id,
-            "status": "FAILED",
-            "error": str(exc),
-            "success": False,
-            "confidence": 0.0,
-        }
+    # These channel adapters only construct local payloads. A generated ID or
+    # a deep link is not a provider delivery receipt.
+    draft_only = (getattr(packet, "dry_run", False) or context.get("action") == "draft"
+                  or re.search(r"\b(?:draft|compose)\b", objective, re.I))
+    channel = channel.upper()
+    if channel == "EMAIL":
+        draft = EmailAdapter().compose_mime_message(recipient, subject or "", message, attachments)
+    elif channel == "WHATSAPP":
+        draft = {"recipient": recipient, "body": message, "attachments": attachments}
+    else:
+        return {"task_id": task_id, "success": False, "status": "BLOCKED", "error": "Unsupported channel"}
+    return {"task_id": task_id, "channel": channel, "success": bool(draft_only),
+            "status": "DRAFTED" if draft_only else "BLOCKED", "delivery_state": "NOT_SENT",
+            "final_result": draft, "error": None if draft_only else "Delivery provider unavailable. Draft only."}

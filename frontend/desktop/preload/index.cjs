@@ -1,10 +1,37 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('novaDesktop', {
+  localPort: ipcRenderer.sendSync('nova:local-port'),
+  repairService: () => ipcRenderer.invoke('nova:local-repair'),
+  deviceCheck: () => ipcRenderer.invoke('nova:device-check'),
+  updates: action => ipcRenderer.invoke('nova:updates', action),
+  onUpdateState: callback => {
+    const listener = (_, status) => callback(status);
+    ipcRenderer.on('nova:update-state', listener);
+    return () => ipcRenderer.removeListener('nova:update-state', listener);
+  },
+  account: (action, payload) => ipcRenderer.invoke('nova:account', action, payload),
+  onConversationTurn: (callback) => {
+    const handler = (_, turn) => callback(turn);
+    ipcRenderer.on('nova:turn', handler);
+    return () => ipcRenderer.removeListener('nova:turn', handler);
+  },
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
   minimize: () => ipcRenderer.send('window-minimize'),
   maximize: () => ipcRenderer.send('window-maximize'),
   close: () => ipcRenderer.send('window-close'),
+  isMaximized: () => ipcRenderer.invoke('window-is-maximized'),
+  onMaximizeChanged: (callback) => {
+    const handler = (_, isMax) => callback(Boolean(isMax));
+    ipcRenderer.on('window:maximized', handler);
+    return () => ipcRenderer.removeListener('window:maximized', handler);
+  },
+  isMaximized: () => ipcRenderer.invoke('window-is-maximized'),
+  onMaximizeChanged: (callback) => {
+    const handler = (_, isMax) => callback(Boolean(isMax));
+    ipcRenderer.on('window:maximized', handler);
+    return () => ipcRenderer.removeListener('window:maximized', handler);
+  },
   onFloatingModeChanged: (callback) => {
     const handler = (event, isFloating) => callback(isFloating);
     ipcRenderer.on('set-floating-mode', handler);

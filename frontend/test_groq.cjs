@@ -1,7 +1,11 @@
 const fs = require('fs');
 
 async function test() {
-  const key = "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";
+  const key = process.env.GROQ_API_KEY || "";
+  if (!key) {
+    console.log("Skipping live Groq Whisper check (set GROQ_API_KEY in env to run).");
+    return;
+  }
   const fd = new FormData();
   fd.append("model", "whisper-large-v3-turbo");
   fd.append("temperature", "0");

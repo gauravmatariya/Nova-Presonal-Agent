@@ -19,11 +19,14 @@ import json
 import sqlite3
 import logging
 import threading
+from contextlib import closing
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("nova.prompt_creator_db")
 
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "nova_prompt_creator.db")
+if os.environ.get("NOVA_USER_DATA"):
+    DEFAULT_DB_PATH = os.path.join(os.environ["NOVA_USER_DATA"], os.path.basename(DEFAULT_DB_PATH))
 
 
 class PromptCreatorDB:
@@ -134,14 +137,25 @@ class PromptCreatorDB:
         risk_level: str,
         latency_ms: float,
         packet_dict: Dict[str, Any],
-    ) -> bool:
-        """Saves or updates a task packet record with scrubbed JSON content."""
+        dedup_window_seconds: float = 0.0,
+    ) -> Optional[bool]:
+        """Atomically reserve a packet. None means duplicate, False means storage failure."""
         with self._lock:
             try:
-                conn = self._get_connection()
-                now = time.time()
                 packet_json = json.dumps(packet_dict)
-                with conn:
+                with closing(self._get_connection()) as conn, conn:
+                    # Take the SQLite writer lock before checking. Other registry instances
+                    # (including a second process) must not approve the same operation.
+                    conn.execute("BEGIN IMMEDIATE")
+                    now = time.time()
+                    if status == "APPROVED" and dedup_window_seconds > 0:
+                        duplicate = conn.execute("""
+                            SELECT 1 FROM task_packets
+                            WHERE packet_hash = ? AND status = 'APPROVED' AND created_at >= ?
+                            LIMIT 1
+                        """, (packet_hash, now - dedup_window_seconds)).fetchone()
+                        if duplicate:
+                            return None
                     conn.execute("""
                         INSERT OR REPLACE INTO task_packets (
                             id, task_id, parent_task_id, goal_id, agent_id,
@@ -149,7 +163,7 @@ class PromptCreatorDB:
                             latency_ms, created_at, packet_json
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
-                        f"{task_id}_{packet_hash[:8]}",
+                        f"{task_id}_{packet_hash}_{status}",
                         task_id,
                         parent_task_id,
                         goal_id,
@@ -162,7 +176,6 @@ class PromptCreatorDB:
                         now,
                         packet_json,
                     ))
-                conn.close()
                 return True
             except Exception as exc:
                 logger.error(f"[PROMPT_CREATOR_DB] Error saving packet {task_id}: {exc}")
@@ -177,7 +190,7 @@ class PromptCreatorDB:
                 cur = conn.cursor()
                 cur.execute("""
                     SELECT COUNT(*) as cnt FROM task_packets
-                    WHERE packet_hash = ? AND created_at >= ?
+                    WHERE packet_hash = ? AND status = 'APPROVED' AND created_at >= ?
                 """, (packet_hash, cutoff))
                 row = cur.fetchone()
                 count = row["cnt"] if row else 0

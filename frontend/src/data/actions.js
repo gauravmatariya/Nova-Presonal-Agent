@@ -21,7 +21,7 @@
 
 import { STATUS } from '../services/status.js';
 
-const BACKEND = 'http://127.0.0.1:8000';
+const BACKEND = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}`;
 
 // ════════════════════════════════════════════════════════════════
 // STATIC APP ALIASES — maps user words to macOS app names

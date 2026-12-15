@@ -24,13 +24,17 @@
  *   8. Automatic Turn-Taking: Automatically returns to listening after Nova speaks.
  */
 
-const GROQ_STT_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
-const BACKEND_STT_URL = 'http://127.0.0.1:8000/api/voice/stt';
-const GROQ_API_KEY = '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';
+const BACKEND_STT_URL = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}/api/voice/stt`;
 
 // ── Priming Prompt for Whisper (Preserves Technical Terms & Hinglish) ─
+// Repeating "Nova" strongly biases Whisper to transcribe the wake word correctly
 export const HINGLISH_TECH_PROMPT =
-  "Nova, open Instagram, open YouTube, open Chrome, open VS Code, open PowerShell, open CMD, open calculator, Instagram kholo, Google kholo, YouTube kholo, Chrome kholo, VS Code kholo, PowerShell kholo, folder banao, code run karo, calculate karo, ek folder banao. Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, localhost, API, React, MongoDB, Desktop, Windows, terminal.";
+  "Nova, Nova, Nova, Hey Nova, Okay Nova, Hi Nova, Nova Nova Nova, " +
+  "open Instagram, open YouTube, open Chrome, open VS Code, open PowerShell, open CMD, open calculator, " +
+  "Instagram kholo, Google kholo, YouTube kholo, Chrome kholo, VS Code kholo, PowerShell kholo, calculator kholo, " +
+  "e-commerce website banao, portfolio site banao, web app banao, frontend project banao, folder banao, code run karo, " +
+  "calculate karo, ek folder banao. Python, JavaScript, TypeScript, HTML, CSS, GitHub, Git, Node.js, npm, localhost, " +
+  "API, React, MongoDB, Desktop, Windows, terminal, main.py, index.html.";
 
 // ── 1. Authoritative State Enum ─────────────────────────────────────
 export const LIVE_STATE = {
@@ -516,8 +520,8 @@ class DesktopVoiceController {
   }
 
   // ── Hardware Stream Acquisition (Persistent AudioContext + PCM Pre-Roll) ─
-  async _ensureHardwareStream() {
-    if (this._stream && this._stream.active && this._audioContext && this._audioContext.state !== 'closed') {
+  async _ensureHardwareStream(forceRefresh = false) {
+    if (!forceRefresh && this._stream && this._stream.active && this._audioContext && this._audioContext.state !== 'closed') {
       return;
     }
 
@@ -1017,35 +1021,7 @@ class DesktopVoiceController {
     const isWav = audioBlob.type.includes('wav');
     const filename = isWav ? 'speech.wav' : 'speech.webm';
 
-    // 1. Direct Groq Whisper API with Vocabulary Prompt (~200ms)
-    try {
-      const formData = new FormData();
-      formData.append('file', audioBlob, filename);
-      formData.append('model', 'whisper-large-v3-turbo');
-      formData.append('temperature', '0');
-      formData.append('prompt', HINGLISH_TECH_PROMPT);
-
-      const resp = await fetch(GROQ_STT_URL, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${GROQ_API_KEY}`,
-        },
-        body: formData,
-        signal: AbortSignal.timeout(9000),
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        return data.text?.trim() || '';
-      } else {
-        const errBody = await resp.text().catch(() => '');
-        console.warn(`[VOICE_WARN] Groq STT HTTP ${resp.status}:`, errBody);
-      }
-    } catch (groqErr) {
-      console.warn('[VOICE_WARN] Groq direct fetch failed, trying backend fallback:', groqErr.message);
-    }
-
-    // 2. Fallback: Backend /api/voice/stt
+    // Local backend owns provider credentials and offline recognition.
     try {
       const reader = new FileReader();
       const base64Promise = new Promise((resolve) => {
@@ -1122,7 +1098,8 @@ class DesktopVoiceController {
     }
 
     // Cleanly strip optional wake word prefix if user said "Hey Nova, open..."
-    const wakeRegex = /^(hey|hay|ok|okay|okie|hi|hello|oh|wake\s+up|yo|हे|ओह|अरे)?\s*(nova|nava|no\s+va|नोवा|नौवा|नोभा)[,.\s]*/i;
+    // Covers all phonetic Whisper STT variations of "Nova"
+    const wakeRegex = /^(hey|hay|ok|okay|okie|hi|hello|oh|wake\s*up|wack\s*up|wakeup|woke\s*up|yo|arre|are|mere|mera|meri|kuch|kuchh|sun|suno|bol|bolo|हे|ओह|अरे|वेक\s*अप|वेकप|मेरे|मेरा|मेरी|कुछ|सुनो|सुन)?\s*(nova|noah|novah|noba|nowa|noa|noha|nava|no\s+va|know\s+va|lova|nuva|noo\s*va|no\s*wa|नोवा|नौवा|नोभा|नोआ|नवा)[,.\s]*/i;
     if (wakeRegex.test(text)) {
       const stripped = text.replace(wakeRegex, '').replace(/^[.,;:!?\-_'"]+/, '').trim();
       if (stripped.length >= 2) {
@@ -1339,7 +1316,7 @@ class DesktopVoiceController {
     if (!this.isLiveMode()) return;
 
     try {
-      await this._ensureHardwareStream();
+      await this._ensureHardwareStream(true);
       this._enterListeningState();
     } catch (err) {
       console.warn('[VOICE_WARN] Error updating audio device:', err);

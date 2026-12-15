@@ -19,6 +19,9 @@ import math
 import time
 import wave
 import struct
+import subprocess
+import shutil
+import tempfile
 import json
 import uuid
 import hashlib
@@ -327,7 +330,7 @@ class MediaIntentEngine:
         if "avi" in text_lower:
             fmt = "AVI"
         elif "webm" in text_lower:
-            fmt = "WEBP"
+            fmt = "WEBM"
 
         # 4. Language
         language = "en"
@@ -353,7 +356,7 @@ class MediaIntentEngine:
             resolution=resolution,
             fps=int(meta.get("frame_rate", 30)),
             format=fmt,
-            destination=meta.get("output_directory") or meta.get("output_dir"),
+            destination=meta.get("output_directory") or meta.get("output_dir") or meta.get("destination"),
         )
 
         extracted_info = {
@@ -713,7 +716,7 @@ class LocalSyntheticVideoRenderer:
     """
     High-fidelity, deterministic local video engine.
     Renders multi-scene visual frames, subtitles, audio tracks, and container packaging.
-    100% offline, zero external CLI dependencies, rock-solid reliability.
+    Uses local FFmpeg to mux the rendered timeline and soundtrack.
     """
     __test__ = False
 
@@ -728,6 +731,14 @@ class LocalSyntheticVideoRenderer:
     ) -> Tuple[bool, Optional[str], Dict[str, Any]]:
         if not PIL_AVAILABLE:
             return False, "PIL (Pillow) is required for LocalSyntheticVideoRenderer.", {}
+
+        codecs = {".avi": ("mjpeg", "pcm_s16le"), ".mp4": ("libx264", "aac"), ".webm": ("libvpx-vp9", "libopus")}
+        extension = output_file.suffix.lower()
+        encoder = shutil.which("ffmpeg")
+        if not encoder or extension not in codecs:
+            return False, "Local video rendering requires FFmpeg and MP4, AVI or WebM output.", {}
+        if not 0 < spec.duration <= 300 or not 1 <= spec.fps <= 120:
+            return False, "Invalid video duration or frame rate.", {}
 
         # Parse dimensions
         try:
@@ -747,7 +758,9 @@ class LocalSyntheticVideoRenderer:
             voice_segments.append((current_t, current_t + scn.duration * 0.8, scn.voiceover))
             current_t += scn.duration
 
-        a_ok, a_path, a_meta = AudioEngine.generate_soundtrack(spec.duration, voice_segments, audio_path)
+        a_ok, _, _ = AudioEngine.generate_soundtrack(spec.duration, voice_segments, audio_path)
+        if not a_ok:
+            return False, "Could not create soundtrack.", {}
 
         # Generate companion SRT subtitles
         srt_path = output_file.with_suffix(".srt")
@@ -795,70 +808,27 @@ class LocalSyntheticVideoRenderer:
                 img.save(buf, format="JPEG", quality=90)
                 frames_jpeg_data.append(buf.getvalue())
 
-        # Assemble into universal RIFF AVI or MP4 container
+        # Stretch the keyframes across the requested timeline, then mux audio.
+        video_codec, audio_codec = codecs[extension]
         try:
-            # Universal RIFF AVI packaging
-            # Struct: 'RIFF' + size + 'AVI ' + 'LIST' + hdrl + 'LIST' + movi + 'idx1'
-            movi_chunks = bytearray()
-            index_entries = bytearray()
-            offset = 4  # relative to movi list contents
-
-            for f_bytes in frames_jpeg_data:
-                chunk_id = b"00dc"  # video frame chunk
-                # Pad to 2-byte boundary
-                pad = b"\x00" if len(f_bytes) % 2 == 1 else b""
-                chunk_len = len(f_bytes)
-                movi_chunks.extend(chunk_id + struct.pack("<I", chunk_len) + f_bytes + pad)
-                index_entries.extend(chunk_id + struct.pack("<III", 0x10, offset, chunk_len))
-                offset += 8 + chunk_len + len(pad)
-
-            # Build AVI header list
-            avih = struct.pack(
-                "<IIIIIIIIIIIIII",
-                int(1_000_000 / spec.fps),  # microsec per frame
-                100_000,                    # max bytes per sec
-                0,                          # padding
-                0x10,                       # flags (AVIF_HASINDEX)
-                len(frames_jpeg_data),      # total frames
-                0,                          # initial frames
-                1,                          # streams
-                65536,                      # buffer size
-                render_w,                   # width
-                render_h,                   # height
-                0, 0, 0, 0                  # reserved
-            )
-            avih_chunk = b"avih" + struct.pack("<I", len(avih)) + avih
-
-            # Video stream header
-            strh = struct.pack(
-                "<4s4sIIIIIIIIIIII",
-                b"vids", b"MJPG", 0, 0, 0,
-                1, spec.fps, 0, len(frames_jpeg_data), 65536,
-                0, 0, render_w, render_h
-            )
-            strh_chunk = b"strh" + struct.pack("<I", len(strh)) + strh
-
-            # Video stream format (BITMAPINFOHEADER)
-            strf = struct.pack(
-                "<IIIHHIIIIII",
-                40, render_w, render_h, 1, 24, 0x47504A4D,  # MJPG
-                render_w * render_h * 3, 0, 0, 0, 0
-            )
-            strf_chunk = b"strf" + struct.pack("<I", len(strf)) + strf
-
-            strl_list = b"LIST" + struct.pack("<I", 4 + len(strh_chunk) + len(strf_chunk)) + b"strl" + strh_chunk + strf_chunk
-            hdrl_list = b"LIST" + struct.pack("<I", 4 + len(avih_chunk) + len(strl_list)) + b"hdrl" + avih_chunk + strl_list
-            movi_list = b"LIST" + struct.pack("<I", 4 + len(movi_chunks)) + b"movi" + movi_chunks
-            idx1_chunk = b"idx1" + struct.pack("<I", len(index_entries)) + index_entries
-
-            avi_contents = b"AVI " + hdrl_list + movi_list + idx1_chunk
-            riff_header = b"RIFF" + struct.pack("<I", len(avi_contents)) + avi_contents
-
-            with open(output_file, "wb") as f:
-                f.write(riff_header)
-
+            with tempfile.TemporaryDirectory(dir=output_file.parent) as staging:
+                encoded = Path(staging) / ("render" + extension)
+                rate = len(frames_jpeg_data) / spec.duration
+                command = [encoder, "-nostdin", "-loglevel", "error", "-f", "image2pipe",
+                           "-framerate", str(rate), "-vcodec", "mjpeg", "-i", "pipe:0",
+                           "-i", str(audio_path), "-vf", f"fps={spec.fps}", "-t", str(spec.duration),
+                           "-c:v", video_codec, "-threads", "2", "-c:a", audio_codec]
+                if extension == ".mp4":
+                    command.extend(["-pix_fmt", "yuv420p", "-preset", "veryfast", "-movflags", "+faststart"])
+                proc = subprocess.run([*command, str(encoded)], input=b"".join(frames_jpeg_data),
+                                      capture_output=True, timeout=max(30, spec.duration * 2),
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if proc.returncode or not encoded.is_file():
+                    return False, proc.stderr.decode("utf8", "replace")[-500:] or "Encoding failed", {}
+                os.replace(encoded, output_file)
             size_bytes = output_file.stat().st_size
-            sha256 = hashlib.sha256(riff_header).hexdigest()
+            with output_file.open("rb") as stream:
+                sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
 
             meta = {
                 "engine": "LocalSyntheticVideoRenderer",
@@ -866,8 +836,8 @@ class LocalSyntheticVideoRenderer:
                 "height": render_h,
                 "duration": spec.duration,
                 "fps": spec.fps,
-                "frames_count": len(frames_jpeg_data),
-                "format": spec.format,
+                "frames_count": round(spec.duration * spec.fps),
+                "format": extension[1:].upper(),
                 "size_bytes": size_bytes,
                 "sha256_hash": sha256,
                 "audio_path": str(audio_path),
@@ -901,11 +871,11 @@ class MediaValidator:
             header = f.read(16)
 
         # Valid headers: RIFF (AVI), ftyp (MP4), \x1a\x45\xdf\xa3 (Matroska/WebM)
-        is_riff = header.startswith(b"RIFF")
+        is_riff = header.startswith(b"RIFF") and header[8:12] == b"AVI "
         is_mp4 = b"ftyp" in header or header[4:8] == b"ftyp"
         is_webm = header.startswith(b"\x1a\x45\xdf\xa3")
 
-        if not (is_riff or is_mp4 or is_webm):
+        if not {".avi": is_riff, ".mp4": is_mp4, ".webm": is_webm}.get(p.suffix.lower(), False):
             return False, "Unrecognized or corrupted video container header.", {}
 
         # Check companion audio and subtitles
@@ -1019,7 +989,7 @@ class AssetManager:
         clean_ext = extension.lstrip('.').lower()
 
         if not requested_dir:
-            out_dir = Path(__file__).resolve().parent.parent.parent / "outputs" / "videos"
+            out_dir = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).resolve().parents[2])) / "outputs" / "videos"
         else:
             p_req = Path(requested_dir)
             if "videos" in requested_dir.lower():
@@ -1131,6 +1101,13 @@ class VideoMediaAgent:
             self.db.update_media_task_status(task_id, "FAILED", error_message=route_err)
             return self._build_error_result(task_id, project_id, VideoErrorCode.VIDEO_UNSUPPORTED, route_err)
 
+        if requested_provider and requested_provider.lower() != "local":
+            error = "Requested video provider is not connected"
+            self.db.update_media_task_status(task_id, "FAILED", error_message=error)
+            self.db.update_project_status(project_id, "FAILED")
+            return self._build_error_result(task_id, project_id, VideoErrorCode.VIDEO_UNSUPPORTED, error)
+        if provider != "local":
+            provider, model = "local", "synthetic-timeline-renderer"
         self.db.update_media_task_status(task_id, "RUNNING", provider=provider, model=model)
 
         # 5. Script Engine
@@ -1274,7 +1251,7 @@ class VideoMediaAgent:
                     "duration": spec.duration,
                     "fps": spec.fps,
                     "size_bytes": val_meta["size_bytes"],
-                    "mime_type": "video/avi" if spec.format.upper() == "AVI" else "video/mp4",
+                    "mime_type": mimetypes.guess_type(output_file.name)[0],
                     "sha256_hash": val_meta["sha256_hash"],
                     "is_verified": True,
                 }
@@ -1401,5 +1378,22 @@ def video_media_adapter(packet: Any) -> Dict[str, Any]:
     else:
         payload = {"objective": str(packet)}
 
+    # Registry assignments carry the render options in context. Keep task IDs,
+    # overwrite policy and other execution controls on the trusted envelope.
+    context = payload.get("context") or {}
+    options = ("provider model filename aspect_ratio output_directory output_dir destination output_format "
+               "duration frame_rate language variations_count variations").split()
+    # JSON describes the assignment response, not the media file.
+    if str(payload.get("output_format", "")).lower() == "json":
+        payload = {key: value for key, value in payload.items() if key != "output_format"}
+    payload = {**{key: context[key] for key in options if key in context}, **payload}
+    if not payload.get("objective"):
+        payload["objective"] = payload.get("prompt") or payload.get("subgoal") or payload.get("goal")
     res = agent.execute(payload)
-    return res.to_dict()
+    result = res.to_dict()
+    expected = int(payload.get("variations_count") or payload.get("variations") or 1)
+    result["success"] = (res.status == "SUCCESS" and len(res.artifacts) == expected > 0
+                         and all(item.get("is_verified") for item in res.artifacts))
+    if not result["success"]:
+        result["error"] = "; ".join(map(str, res.errors)) or "Requested artifacts were not all verified"
+    return result

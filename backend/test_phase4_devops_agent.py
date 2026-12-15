@@ -637,4 +637,5 @@ def test_22_agent_registry_and_prompt_creator_integration(temp_dir, sample_artif
     out = reg.dispatch_to_agent("devops_deployment_agent", packet)
     assert out is not None
     assert out.get("task_id") == task_id
-    assert out.get("status") in (DeploymentState.SUCCEEDED.value, DeploymentState.FAILED.value)
+    assert out["status"] == "BLOCKED" and not out["success"] and not out["deployed"]
+    assert out["evidence"]["sha256"] == ArtifactEngine.compute_sha256(sample_artifact)

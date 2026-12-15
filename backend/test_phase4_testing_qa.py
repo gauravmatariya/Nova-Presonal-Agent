@@ -519,7 +519,7 @@ def test_19_database_persistence_and_telemetry(in_mem_db):
 # 20. Master Orchestrator AgentRegistry Integration
 # ─────────────────────────────────────────────────────────────────────
 
-def test_20_master_orchestrator_registry_integration():
+def test_20_master_orchestrator_registry_integration(tmp_path):
     """TEST 20: Validates testing_qa_agent is ONLINE in AgentRegistry and dispatches cleanly."""
     reg = get_agent_registry()
     agent_desc = reg.get_agent("testing_qa_agent")
@@ -536,12 +536,16 @@ def test_20_master_orchestrator_registry_integration():
     assert qa_alias.agent_id == "testing_qa_agent"
 
     # Dispatch a test packet
+    (tmp_path / "smoke.test.cjs").write_text(
+        "require('node:test')('parse JSON', () => require('node:assert').equal(JSON.parse('42'), 42))"
+    )
     packet = AgentAssignmentPacket(
-        task_id="packet_qa_dispatch_01",
+        task_id=f"packet_qa_{tmp_path.parent.name}",
         goal_id="goal_qa",
         goal="Verify Nova Core System Health",
         subgoal="Run smoke verification",
-        context={"system_under_test": "NovaCore", "test_scope": "smoke"},
+        context={"system_under_test": "NovaCore", "test_scope": "smoke",
+                 "test_command": "node --test smoke.test.cjs", "test_cwd": str(tmp_path)},
     )
     res = reg.dispatch_to_agent("testing_qa_agent", packet)
     assert res["success"] is True

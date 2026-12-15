@@ -2,7 +2,7 @@ const { ipcMain, app, BrowserWindow } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-const getSettingsPath = () => path.join(app.getPath('userData'), 'nova_settings.json');
+const getSettingsPath = () => path.join(process.env.NOVA_USER_DATA || app.getPath('userData'), 'nova_settings.json');
 
 const getSettings = () => {
   try {
@@ -24,16 +24,18 @@ const saveSettings = (settings) => {
 let _ipcHandlersRegistered = false;
 let _isLiveMode = false;
 
-const registerIpcHandlers = (mainWindow) => {
+const registerIpcHandlers = (mainWindowOrGetter) => {
   if (_ipcHandlersRegistered) {
     console.log('[Nova IPC] IPC handlers already registered; skipping duplicate registration.');
     return;
   }
   _ipcHandlersRegistered = true;
+  const getMainWindow = () => (typeof mainWindowOrGetter === 'function' ? mainWindowOrGetter() : app.__novaGetMainWindow?.() || mainWindowOrGetter);
   // Toggle Hologram / Wake Overlay click-through
   ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
     try {
       const senderWin = BrowserWindow.fromWebContents(event.sender);
+      const mainWindow = getMainWindow();
       if (senderWin && !senderWin.isDestroyed()) {
         senderWin.setIgnoreMouseEvents(ignore, options);
       } else if (mainWindow && !mainWindow.isDestroyed()) {
@@ -44,19 +46,26 @@ const registerIpcHandlers = (mainWindow) => {
     }
   });
 
-  // Additional IPC commands (minimize, close) can be added here
-  ipcMain.on('window-minimize', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+  // Additional IPC commands (minimize, maximize/restore, close)
+  ipcMain.on('window-minimize', (event) => {
+    const target = BrowserWindow.fromWebContents(event.sender) || getMainWindow();
+    if (target && !target.isDestroyed()) target.minimize();
   });
 
-  ipcMain.on('window-maximize', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMaximized()) {
-        mainWindow.restore();
+  ipcMain.on('window-maximize', (event) => {
+    const target = BrowserWindow.fromWebContents(event.sender) || getMainWindow();
+    if (target && !target.isDestroyed()) {
+      if (target.isMaximized()) {
+        target.unmaximize();
       } else {
-        mainWindow.maximize();
+        target.maximize();
       }
     }
+  });
+
+  ipcMain.handle('window-is-maximized', (event) => {
+    const target = BrowserWindow.fromWebContents(event.sender) || getMainWindow();
+    return Boolean(target && !target.isDestroyed() && target.isMaximized());
   });
 
   ipcMain.on('window-close', () => {
@@ -86,6 +95,8 @@ const registerIpcHandlers = (mainWindow) => {
   });
 
   ipcMain.on('window-wake', () => {
+    if (app.__novaOpenMainWindow) return app.__novaOpenMainWindow();
+    const mainWindow = getMainWindow();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setOpacity(1);
       mainWindow.setIgnoreMouseEvents(false);
@@ -95,10 +106,12 @@ const registerIpcHandlers = (mainWindow) => {
   });
 
   ipcMain.on('window-hide', () => {
+    const mainWindow = getMainWindow();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setOpacity(0);
       mainWindow.setIgnoreMouseEvents(true, { forward: true });
       mainWindow.webContents.send('window-hidden');
+      app.__novaWakeVisibility?.sync();
     }
   });
 
@@ -232,12 +245,31 @@ const registerIpcHandlers = (mainWindow) => {
   const { showWakeOverlay, hideWakeOverlay, sendToOverlay } = require('../window/wake_overlay.cjs');
   const { sendToWakeBackground, enableWake, resetWakeToStandby, notifySpeakingStart, notifySpeakingDone } = require('../window/wake_background.cjs');
   const { executeCommand, resetVoiceSession } = require('../services/command_executor.cjs');
+  const allowed = () => app.__novaWakeVisibility?.allowed() ?? true;
+  const wakeSource = event => !app.__novaWakeVisibility ||
+    event.sender === require('../window/wake_background.cjs').getWakeBackgroundWindow()?.webContents;
+  app.__novaReleaseCapture = () => {
+    _isLiveMode = false;
+    if (!wakeLifecycle.isSessionActive()) return;
+    sendToWakeBackground('wake:set-live-mode', {isLive:false});
+    wakeLifecycle.setLiveMode(false);
+    sendToOverlay('overlay:setLiveMode', {isLive:false});
+    // Let a submitted task finish and deliver its result to the main chat.
+    if (wakeLifecycle.pendingCommands.size) {
+      wakeLifecycle.handedToMain = true;
+      return;
+    }
+    wakeLifecycle.endInteractionSession({reason:'HIDE_OVERLAY',isLive:false});
+  };
 
   wakeLifecycle.init({
-    showOverlay: () => showWakeOverlay(),
+    showOverlay: () => allowed() && !wakeLifecycle.handedToMain && showWakeOverlay(),
     hideOverlay: () => hideWakeOverlay(),
     sendToOverlay: (channel, data) => sendToOverlay(channel, data),
-    sendToBackground: (channel, data) => sendToWakeBackground(channel, data),
+    sendToBackground: (channel, data) => {
+      if (!allowed() && (channel==='wake:enable' || channel==='wake:reset-to-standby')) return;
+      sendToWakeBackground(channel, data);
+    },
     resetVoiceSession: () => resetVoiceSession(),
     updateTray: (data) => {
       if (app.__novaUpdateTray) app.__novaUpdateTray(data);
@@ -246,12 +278,17 @@ const registerIpcHandlers = (mainWindow) => {
 
   // Wake background window detected a real wake phrase → show overlay immediately
   ipcMain.on('wake:detected', (event, data) => {
+    if (!wakeSource(event) || !allowed()) return;
     const accepted = wakeLifecycle.onWakeDetected(data);
-    if (!accepted) return;
+    if (!accepted) {
+      if (!wakeLifecycle.isSessionActive()) resetWakeToStandby();
+      return;
+    }
 
     sendToOverlay('overlay:setLiveMode', { isLive: _isLiveMode });
 
     const rawCmd = (data?.command || '').trim();
+    const previewText = rawCmd ? (data?.rawText ?? rawCmd).trim() : '';
 
     // Set overlay to LISTENING state immediately.
     // Partial transcript is previewed visually, but NEVER executed here!
@@ -259,45 +296,59 @@ const registerIpcHandlers = (mainWindow) => {
     sendToOverlay('overlay:setState', {
       state: 'LISTENING',
       ...data,
-      rawText: rawCmd || '',
+      rawText: previewText,
     });
 
     if (rawCmd && rawCmd.length >= 2) {
-      sendToOverlay('overlay:setTranscript', { text: rawCmd });
+      sendToOverlay('overlay:setTranscript', { text: previewText, isPartial: true });
     }
   });
 
   // Streaming real-time progressive transcript from background speech capture
   ipcMain.on('wake:partial-transcript', (event, data) => {
+    if (!wakeLifecycle.isSessionActive(data?.sessionId)) return;
     wakeLifecycle.resetSessionWatchdog();
-    sendToOverlay('overlay:setTranscript', data);
+    sendToOverlay('overlay:setTranscript', { ...data, isPartial: true });
   });
 
   // Forward real-time VAD state & 4-second silence countdown to overlay
   ipcMain.on('wake:vad-state', (event, data) => {
+    if (!wakeLifecycle.isSessionActive(data?.sessionId)) return;
     if (data?.state === 'USER_SPEAKING') {
+      wakeLifecycle.resetSessionWatchdog();
+    } else if (data?.state === 'FINALIZING') {
+      // Recognition may take up to 27s across providers. Keep the authorized
+      // capture alive through that bounded wait, without marking a tool busy.
+      wakeLifecycle.resetSessionWatchdog(40000);
+    } else if (data?.state === 'LISTENING') {
       wakeLifecycle.resetSessionWatchdog();
     }
     sendToOverlay('overlay:setVadState', data);
+    if (data?.state) {
+      sendToOverlay('overlay:setState', {
+        state: data.state,
+        silenceElapsedMs: data.silenceElapsedMs,
+        remainingMs: data.remainingMs,
+      });
+    }
   });
 
   // Follow-up speech command after wake (e.g. user said "Hey Nova" -> wait -> "YouTube kholo")
   ipcMain.on('wake:command-captured', (event, data) => {
+    if (!wakeSource(event) || !allowed()) return;
     // ── CRITICAL STANDBY COMMAND GATE ──────────────────────────────────
     // Commands are ONLY permitted during an active INTERACTION session or Live Mode.
     // In STANDBY / ARMED state, arbitrary ambient audio transcripts are strictly REJECTED.
     const currentState = wakeLifecycle.getState();
-    if (currentState !== 'INTERACTION' && !_isLiveMode) {
+    if (!data?.sessionId || !wakeLifecycle.isSessionActive(data.sessionId)) {
       console.warn(`[Nova Wake IPC Gate] BLOCKED: Command "${data?.command || ''}" received in state ${currentState} without active wake session. Ambient room speech rejected.`);
       return;
     }
 
-    // Command captured! Clear idle session watchdog
-    wakeLifecycle.clearSessionWatchdog();
-
     const text = (data?.command || data?.text || '').trim();
     console.log(`[Nova Wake IPC] Command captured: "${text}" (State: ${currentState}, LiveMode: ${_isLiveMode}, Session: ${data?.sessionId})`);
     if (text && text.length >= 2) {
+      wakeLifecycle.clearSessionWatchdog();
       executeCommand(
         text,
         {
@@ -317,6 +368,7 @@ const registerIpcHandlers = (mainWindow) => {
 
   // Live Mode toggle from wake overlay UI button
   ipcMain.on('wake:toggle-live-mode', (event, data) => {
+    if (!allowed() || !wakeLifecycle.isSessionActive()) return;
     _isLiveMode = typeof data?.isLive === 'boolean' ? data.isLive : !_isLiveMode;
     console.log(`[Nova Wake IPC] Live Mode toggled: ${_isLiveMode}`);
     sendToWakeBackground('wake:set-live-mode', { isLive: _isLiveMode });
@@ -345,21 +397,23 @@ const registerIpcHandlers = (mainWindow) => {
     }
   });
 
-  // VAD state bridge from wake background window to overlay UI
-  ipcMain.on('wake:vad-state', (event, data) => {
-    if (data?.state) {
-      sendToOverlay('overlay:setState', {
-        state: data.state,
-        silenceElapsedMs: data.silenceElapsedMs,
-        remainingMs: data.remainingMs,
-      });
-    }
-  });
-
   // Acoustic Barge-in interruption during Nova speech
-  ipcMain.on('wake:barge-in', () => {
+  ipcMain.on('wake:barge-in', (event, data) => {
+    if (!wakeLifecycle.isSessionActive(data?.sessionId)) return;
     console.log('[Nova Wake IPC] Barge-in detected — interrupting speech and entering user listening');
-    sendToOverlay('overlay:setState', { state: 'USER_SPEAKING' });
+    try {
+      const novaVoiceManager = require('../services/nova_voice_manager.cjs');
+      novaVoiceManager.stopCurrentSpeech();
+    } catch (_) {}
+    sendToWakeBackground('tts:stop', {});
+    sendToWakeBackground('wake:nova-speaking-done', {});
+    wakeLifecycle.isSpeaking = false;
+    wakeLifecycle.commandInFlight = false;
+    wakeLifecycle.pendingCommands.clear();
+    if (!_isLiveMode) {
+      wakeLifecycle.resetSessionWatchdog(10000);
+    }
+    sendToOverlay('overlay:setState', { state: _isLiveMode ? 'LIVE_LISTENING' : 'USER_SPEAKING' });
   });
 
   // Explicit close session request from overlay dismiss button (✕)
@@ -390,18 +444,20 @@ const registerIpcHandlers = (mainWindow) => {
 
   // Explicit show request
   ipcMain.on('wake:show-overlay', () => {
+    if (!allowed() || !wakeLifecycle.isSessionActive()) return;
     showWakeOverlay();
     sendToOverlay('overlay:setLiveMode', { isLive: _isLiveMode });
     sendToOverlay('overlay:setState', { state: 'LISTENING', rawText: '' });
   });
 
   // Wake wait timeout (user woke Nova but said nothing)
-  ipcMain.on('wake:timeout', () => {
+  ipcMain.on('wake:timeout', (_event, data) => {
+    if (!wakeLifecycle.isSessionActive(data?.sessionId)) return;
     if (_isLiveMode || wakeLifecycle.isLiveMode) {
       console.log('[Nova Wake IPC] Post-wake silence timeout ignored — Live Mode active');
       return;
     }
-    if (wakeLifecycle.isSpeaking || wakeLifecycle.isInteractionActive()) {
+    if (wakeLifecycle.isSpeaking || wakeLifecycle.commandInFlight) {
       console.log('[Nova Wake IPC] Post-wake silence timeout ignored — active interaction or Nova is speaking');
       return;
     }
@@ -418,6 +474,8 @@ const registerIpcHandlers = (mainWindow) => {
 
   // Wake background window is ready
   ipcMain.on('wake:runtime-ready', (event, data) => {
+    if (!wakeSource(event)) return;
+    if (!allowed()) return app.__novaWakeVisibility?.sync(true);
     console.log('[Nova Wake IPC] Wake runtime ready at', new Date(data?.timestamp).toLocaleTimeString());
     if (app.__novaUpdateTray) {
       app.__novaUpdateTray({ statusLabel: 'Ready', voiceState: 'LIVE_OFF' });
@@ -426,12 +484,14 @@ const registerIpcHandlers = (mainWindow) => {
 
   // Wake runtime error -> automatic recovery
   ipcMain.on('wake:error', (event, data) => {
+    if (!wakeSource(event) || !allowed()) return;
     console.warn('[Nova Wake IPC] Wake error:', data?.reason);
     wakeLifecycle.forceRecovery(data?.reason || 'WAKE_RUNTIME_ERROR');
   });
 
   // Wake disabled confirmation
   ipcMain.on('wake:disabled', (event) => {
+    if (!wakeSource(event) || allowed() || getMainWindow()?.isVisible()) return;
     console.log('[Nova Wake IPC] Wake detection disabled');
     if (app.__novaUpdateTray) {
       app.__novaUpdateTray({ statusLabel: 'Wake Disabled', voiceState: 'LIVE_OFF' });
@@ -458,6 +518,7 @@ const registerIpcHandlers = (mainWindow) => {
   ipcMain.on('wake:tts-speaking-start', () => {
     const { notifySpeakingStart } = require('../window/wake_background.cjs');
     notifySpeakingStart();
+    if (!wakeLifecycle.isSessionActive()) return;
     wakeLifecycle.onSpeakingStart();
     // Also forward to overlay
     const { sendToOverlay } = require('../window/wake_overlay.cjs');
@@ -468,17 +529,20 @@ const registerIpcHandlers = (mainWindow) => {
   ipcMain.on('wake:tts-speaking-done', () => {
     const { notifySpeakingDone } = require('../window/wake_background.cjs');
     notifySpeakingDone();
+    if (!wakeLifecycle.isSessionActive()) return;
     wakeLifecycle.onSpeakingDone({ isLive: _isLiveMode });
   });
 
   // Request to disable wake detection (from tray or renderer)
   ipcMain.on('wake:disable-request', () => {
+    if (app.__novaWakeVisibility) return app.__novaWakeVisibility.sync();
     const { disableWake } = require('../window/wake_background.cjs');
     disableWake();
   });
 
   // Request to enable wake detection
   ipcMain.on('wake:enable-request', () => {
+    if (app.__novaWakeVisibility) return app.__novaWakeVisibility.sync();
     const { enableWake } = require('../window/wake_background.cjs');
     enableWake();
   });
@@ -496,7 +560,7 @@ const registerIpcHandlers = (mainWindow) => {
 
   ipcMain.handle('tts:speak', async (event, { text, options = {} }) => {
     return new Promise((resolve) => {
-      novaVoiceManager.speak(text, () => resolve({ success: true }), options);
+      novaVoiceManager.speak(text, result => resolve(result || { success: false }), options);
     });
   });
 
@@ -518,6 +582,10 @@ const registerIpcHandlers = (mainWindow) => {
     novaVoiceManager.handleMp3PlaybackDone(data);
   });
 
+  ipcMain.on('tts:mp3-playback-started', (event, data) => {
+    novaVoiceManager.handleMp3PlaybackStarted(data);
+  });
+
   ipcMain.on('tts:mp3-playback-error', (event, data) => {
     novaVoiceManager.handleMp3PlaybackError(data);
   });
@@ -526,9 +594,54 @@ const registerIpcHandlers = (mainWindow) => {
     wakeLifecycle.onSpeakingStart();
   });
 
+  ipcMain.on('wake:nova-speaking-done', (event) => {
+    if (!wakeSource(event)) return;
+    const { notifySpeakingDone } = require('../window/wake_background.cjs');
+    notifySpeakingDone();
+    if (wakeLifecycle.isSessionActive() && !wakeLifecycle.pendingCommands.size) {
+      wakeLifecycle.onSpeakingDone({ isLive: _isLiveMode });
+    }
+  });
+
+  ipcMain.handle('wake:stt-transcribe', async (event, payload) => {
+    if (!wakeSource(event) || !allowed()) return { success: false, text: '' };
+    const http = require('http');
+    const body = JSON.stringify(payload || {});
+    return new Promise((resolve) => {
+      const req = http.request(
+        require('../services/local_endpoint.cjs').origin() + '/api/voice/stt',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+            ...(process.env.NOVA_SESSION_TOKEN ? { 'X-Nova-Session': process.env.NOVA_SESSION_TOKEN } : {}),
+          },
+          timeout: 15000,
+        },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => { raw += chunk; });
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(raw));
+            } catch {
+              resolve({ success: false, text: '' });
+            }
+          });
+        }
+      );
+      req.on('timeout', () => { req.destroy(); resolve({ success: false, text: '' }); });
+      req.on('error', () => resolve({ success: false, text: '' }));
+      req.write(body);
+      req.end();
+    });
+  });
+
   ipcMain.on('tts:audio-amplitude', (event, data) => {
     const { sendToOverlay } = require('../window/wake_overlay.cjs');
-    sendToOverlay('overlay:audio-volume', data);
+    sendToOverlay('overlay:setVolume', { volume: data?.volume, source: 'playback' });
   });
 
 };

@@ -26,6 +26,16 @@ Logs: structured JSON with request IDs
 """
 
 import sys
+import os
+if getattr(sys, "frozen", False):
+    import multiprocessing
+    multiprocessing.freeze_support()
+    data_home = os.environ.setdefault("NOVA_USER_DATA", os.path.join(os.environ["LOCALAPPDATA"], "Nova", "data"))
+    os.makedirs(data_home, exist_ok=True)
+    os.chdir(data_home)
+    os.environ["NOVA_CONFIG_PATH"] = os.path.join(sys._MEIPASS, "nova.config.json")
+    os.environ["NOVA_MODELS"] = os.path.join(sys._MEIPASS, "models")
+    os.environ["NOVA_VOSK_PATH"] = os.path.join(sys._MEIPASS, "models", "vosk")
 if hasattr(sys.stdout, "reconfigure"):
     try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception: pass
@@ -58,8 +68,10 @@ from typing import Optional, Dict, Any, List
 # available to every module (brain.py, memory.py, etc.)
 try:
     from dotenv import load_dotenv
-    _ENV_PATH = Path(__file__).parent / ".env"
-    if _ENV_PATH.exists():
+    _ENV_PATH = (Path(data_home) if getattr(sys, "frozen", False) else Path(__file__).parent) / ".env"
+    if os.getenv("NOVA_MANAGED_AI") == "1":
+        print("[NOVA] Managed desktop AI enabled")
+    elif _ENV_PATH.exists():
         load_dotenv(dotenv_path=_ENV_PATH, override=True)
         # override=True → .env file wins over system env vars
         print(f"[NOVA] OK: .env loaded from {_ENV_PATH}")
@@ -75,7 +87,7 @@ from modules.user_memory import get_user_memory
 from modules.action_engine import get_action_engine
 
 try:
-    from modules.intelligence import (
+    from modules.intelligence.intelligence import (
         get_emotion_detector,
         get_context_tracker,
         get_predictive_engine,
@@ -313,7 +325,7 @@ logger = logging.getLogger("nova")
 # CONFIG
 # ════════════════════════════════════════════════════════════════
 
-_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../nova.config.json")
+_CONFIG_PATH = os.environ.get("NOVA_CONFIG_PATH", os.path.join(os.path.dirname(__file__), "../nova.config.json"))
 
 def _load_config() -> dict:
     try:
@@ -327,6 +339,13 @@ def _load_config() -> dict:
         return {}
 
 CONFIG       = _load_config()
+try:
+    from modules.intelligence.brain import is_cloud_gateway_configured
+    _cloud_ready = is_cloud_gateway_configured()
+except Exception:
+    _cloud_ready = False
+if getattr(sys, "frozen", False) and not any(os.getenv(k) for k in ("GROQ_API_KEY","OPENAI_API_KEY","GEMINI_API_KEY","DEEPSEEK_API_KEY","ANTHROPIC_API_KEY","OLLAMA_URL")) and not _cloud_ready:
+    BRAIN_CONFIG["provider"] = "local"
 MODULE_CFG   = CONFIG.get("modules", {})
 SERVER_CFG   = CONFIG.get("server", {})
 _START_TIME  = time.time()
@@ -661,11 +680,83 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins for local dev
+    allow_origins=["null", "http://localhost:5173", "http://127.0.0.1:5173",
+                   "http://localhost:8000", "http://127.0.0.1:8000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from modules.release_guard import ReleaseGuardMiddleware
+app.add_middleware(ReleaseGuardMiddleware)
+
+
+def _profile_data_dir() -> Path:
+    return Path(os.environ.get("NOVA_USER_DATA", str(Path(__file__).resolve().parent)))
+
+
+def _memory_settings_path() -> Path:
+    return _profile_data_dir() / "memory_settings.json"
+
+
+def _load_memory_settings() -> Dict[str, Any]:
+    defaults = {"memory_enabled": True, "temporary_mode": False}
+    p = _memory_settings_path()
+    if p.is_file():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {
+                    "memory_enabled": bool(raw.get("memory_enabled", True)),
+                    "temporary_mode": bool(raw.get("temporary_mode", False)),
+                }
+        except Exception:
+            pass
+    return defaults
+
+
+def _save_memory_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    clean = {
+        "memory_enabled": bool(settings.get("memory_enabled", True)),
+        "temporary_mode": bool(settings.get("temporary_mode", False)),
+    }
+    p = _memory_settings_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(clean, indent=2), encoding="utf-8")
+    return clean
+
+
+def _is_memory_recording_enabled() -> bool:
+    cfg = _load_memory_settings()
+    return bool(cfg.get("memory_enabled", True) and not cfg.get("temporary_mode", False))
+
+
+from modules.system import local_compute
+
+_RESOURCE_MODES: Dict[str, Dict[str, Any]] = {
+    "eco": {"mode": "eco", "poll_ms": 2500, "warm_models": False, "animation_fps": 24, "max_workers": 2},
+    "balanced": {"mode": "balanced", "poll_ms": 1200, "warm_models": True, "animation_fps": 45, "max_workers": 4},
+    "performance": {"mode": "performance", "poll_ms": 500, "warm_models": True, "animation_fps": 60, "max_workers": 8},
+}
+
+
+def _resource_mode_path() -> Path:
+    return local_compute.mode_path()
+
+
+def _load_resource_mode() -> Dict[str, Any]:
+    return dict(_RESOURCE_MODES[local_compute.mode()])
+
+
+def _save_resource_mode(mode: str) -> Dict[str, Any]:
+    key = str(mode or "balanced").lower()
+    if key not in _RESOURCE_MODES:
+        raise ValueError(f"Unsupported resource mode: {mode}")
+    cfg = dict(_RESOURCE_MODES[key])
+    p = _resource_mode_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"mode": key}, indent=2), encoding="utf-8")
+    return cfg
 
 # ── Nova Engine — Clean AI Pipeline (Persona + OS Tools + ElevenLabs) ──
 try:
@@ -699,12 +790,31 @@ async def add_request_id(request: Request, call_next):
 @app.on_event("startup")
 async def jarvis_startup():
     """Initialize all JARVIS modules on server startup."""
+    import threading
+    if os.environ.get("NOVA_WARM_VOICE", "1") == "1" and CONFIG.get('voice', {}).get('tts', {}).get('provider') == 'kokoro-local' and local_compute.can_warm():
+        def prepare_local_voice():
+            try:
+                from modules.local_voice import warmup
+                warmup()
+                logger.info('[VOICE] Local female voice warmed up')
+            except Exception as exc:
+                logger.warning('[VOICE] Local warmup failed: %s', type(exc).__name__)
+        threading.Thread(target=prepare_local_voice, name='nova-voice-warmup', daemon=True).start()
+    if os.environ.get("NOVA_WARM_MODELS", "1") == "1":
+        def prepare_wake_models():
+            try:
+                from modules.wake_engine import preload_models
+                status = preload_models()
+                logger.info('[WAKE] Preloaded offline models: %s', status)
+            except Exception as exc:
+                logger.warning('[WAKE] Model preload note: %s', type(exc).__name__)
+        threading.Thread(target=prepare_wake_models, name='nova-wake-preload', daemon=True).start()
     if _REALTIME_AVAILABLE:
         init_realtime_sync()
         logger.info("[NOVA] Real-time sync engine ready")
 
     # ── Step 6: Launch SA-9 proactive monitor daemon ──────────────
-    if _MONITOR_AVAILABLE:
+    if _MONITOR_AVAILABLE and not getattr(sys, "frozen", False):
         try:
             ok = start_proactive_monitor()
             logger.info(f"[NOVA] Proactive Monitor (SA-9): started={ok}")
@@ -718,7 +828,7 @@ async def jarvis_startup():
         mm = get_memory_manager()
         rm = get_resume_manager()
         cleanup_stats = mm.cleanup()
-        interrupted = rm.detect_interrupted_tasks_on_startup()
+        interrupted = rm.detect_interrupted_tasks_on_startup(mark_interrupted=True)
         logger.info(f"[NOVA] Step 6 Memory ready ({cleanup_stats}), {len(interrupted)} interrupted tasks detected")
     except Exception as _mme:
         logger.warning(f"[NOVA] Memory/Resume startup initialization warning: {_mme}")
@@ -940,7 +1050,7 @@ def system_status():
             "python":   platform.python_version(),
         },
         "cpu": {
-            "percent":      psutil.cpu_percent(interval=0.2),
+            "percent":      psutil.cpu_percent(interval=None),
             "cores_logical":psutil.cpu_count(logical=True),
             "cores_physical":psutil.cpu_count(logical=False),
             "frequency_mhz":round(psutil.cpu_freq().current) if psutil.cpu_freq() else None,
@@ -1130,47 +1240,27 @@ def _execute_chat_actions(reply_text: str) -> tuple:
         try:
             engine = get_action_engine()
 
-            if action_type == "autonomous_plan":
-                # Full autonomous planning + execution system
-                from modules.task_planner import get_autonomous_agent
-                import threading
-                agent = get_autonomous_agent()
-                
-                # Run in background to prevent chat timeout
-                def _run_bg():
-                    try:
-                        agent.run(target)
-                    except Exception as e:
-                        logger.error(f"Background plan failed: {e}")
-                
-                t = threading.Thread(target=_run_bg, daemon=True)
-                t.start()
-                
-                result["success"] = True
-                result["message"] = "Plan execution started in background"
-                result["steps"] = 0
-                result["plan"] = {}
-                result["log"] = []
-
-            elif action_type == "autonomous":
-                # Legacy screen-aware autonomous execution
-                from modules.screen_agent import get_screen_agent
-                import threading
-                agent = get_screen_agent()
-                
-                def _run_bg():
-                    try:
-                        agent.execute_task(task=target)
-                    except Exception as e:
-                        logger.error(f"Background task failed: {e}")
-                
-                t = threading.Thread(target=_run_bg, daemon=True)
-                t.start()
-                
-                result["success"] = True
-                result["message"] = "Autonomous task started in background"
-                result["steps"] = 0
-                result["log"] = []
+            if action_type in ("autonomous_plan", "autonomous"):
+                # Both HTTP handlers already execute here on a worker. A thread
+                # starting is not proof that the requested action succeeded.
+                from modules.execution.task_result import checked_result
+                if action_type == "autonomous_plan":
+                    from modules.task_planner import get_autonomous_agent
+                    raw = get_autonomous_agent().run(target)
+                else:
+                    from modules.screen_agent import get_screen_agent
+                    raw = get_screen_agent().execute_task(task=target)
+                actual = checked_result("", raw)
+                steps = actual.get("completed_steps", actual.get("steps_completed", 0))
+                total = actual.get("total_steps", 0)
+                check = actual.get("final_verification") or {}
+                passed = (actual["success"] and steps == total and total > 0
+                          and check.get("verified") is True and check.get("confidence", 1) >= 0.5
+                          and "assuming" not in str(check.get("explanation", "")).lower())
+                result.update(success=passed, steps=steps, total_steps=total)
+                result["message"] = (f"{steps}/{total} steps complete." if passed else
+                                     actual.get("failed_reason") or actual.get("error")
+                                     or f"{steps}/{total} steps. Final result verify nahi hua.")
 
             elif action_type in (
                 "open_app", "launch_app", "close_app",
@@ -1241,48 +1331,6 @@ def _execute_chat_actions(reply_text: str) -> tuple:
                     result["success"] = False
                     result["message"] = f"Key '{target}' not found in memory"
 
-            elif action_type == "autonomous_plan":
-                # Full autonomous planning + execution system
-                from modules.task_planner import get_autonomous_agent
-                import threading
-                agent = get_autonomous_agent()
-                
-                # Run in background to prevent chat timeout
-                def _run_bg():
-                    try:
-                        agent.run(target)
-                    except Exception as e:
-                        logger.error(f"Background plan failed: {e}")
-                
-                t = threading.Thread(target=_run_bg, daemon=True)
-                t.start()
-                
-                result["success"] = True
-                result["message"] = "Plan execution started in background"
-                result["steps"] = 0
-                result["plan"] = {}
-                result["log"] = []
-
-            elif action_type == "autonomous":
-                # Legacy screen-aware autonomous execution
-                from modules.screen_agent import get_screen_agent
-                import threading
-                agent = get_screen_agent()
-                
-                def _run_bg():
-                    try:
-                        agent.execute_task(task=target)
-                    except Exception as e:
-                        logger.error(f"Background task failed: {e}")
-                
-                t = threading.Thread(target=_run_bg, daemon=True)
-                t.start()
-                
-                result["success"] = True
-                result["message"] = "Autonomous task started in background"
-                result["steps"] = 0
-                result["log"] = []
-
             elif action_type == "verify_screen":
                 # Quick screen verification during conversation
                 from modules.screen_agent import get_screen_agent
@@ -1303,6 +1351,11 @@ def _execute_chat_actions(reply_text: str) -> tuple:
     clean = _ACTION_TAG_RE.sub('', reply_text).strip()
     # Clean up any double spaces or trailing whitespace left behind
     clean = re.sub(r'  +', ' ', clean).strip()
+    failed = [a for a in actions if not a["success"]]
+    if failed:
+        clean = " ".join(f"{a['target'][:80]}: {a.get('message') or 'Task complete nahi hua.'}" for a in failed)
+    elif any(a["type"] in ("autonomous", "autonomous_plan") for a in actions):
+        clean = " ".join(a.get("message") or "Task complete." for a in actions)
     return clean, actions
 
 
@@ -1350,11 +1403,11 @@ def _record_memory_and_turn(
     assistant_reply: str = "",
     actions: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """Records user and assistant utterances to memory and TargetMemory ActiveContext."""
+    """Finish a streamed turn whose user message was already persisted on entry."""
+    if not _is_memory_recording_enabled():
+        return
     try:
         mem = get_memory()
-        if user_message:
-            mem.add(session_id, "user", user_message)
         if assistant_reply:
             mem.add(session_id, "assistant", assistant_reply)
     except Exception as me:
@@ -1366,8 +1419,95 @@ def _record_memory_and_turn(
         logger.debug(f"[TARGET_MEMORY] record_turn error: {te}")
 
 
+def _conversation_reply(req, prior_messages, brain):
+    from modules.intelligence.chat_context import fit_context
+    from modules.memory import get_memory_manager
+
+    instructions = BRAIN_CONFIG.get("system_prompt") or "You are NOVA. Answer in the user's language."
+    instructions += _ACTION_PROMPT_SUPPLEMENT
+    try:
+        recalled = get_memory_manager().build_llm_context(
+            user_message=req.message, session_id=req.session_id or "default", max_char_budget=1500)
+    except Exception as exc:
+        logger.warning("Conversation recall unavailable: %s", type(exc).__name__)
+        recalled = ""
+    if not recalled and _MEM_AGENT_AVAILABLE:
+        try:
+            recalled = get_memory_agent().build_context_for_prompt(req.message)
+        except Exception as exc:
+            logger.debug("Fallback recall unavailable: %s", type(exc).__name__)
+    if not recalled:
+        recalled = get_user_memory().build_context_block()
+    try:
+        prompt, messages = fit_context(instructions, recalled, prior_messages, req.message,
+                                       BRAIN_CONFIG.get("context_window", 8192), BRAIN_CONFIG.get("max_tokens", 800))
+    except OverflowError:
+        return "Ye message Nova ki context limit se bada hai. Isko chhote parts mein bhej do."
+    return brain.chat(messages, system_prompt=prompt)
+
+
+def _live_master_control(message, session_id):
+    """Caller has already checked for multi-goal engine ownership."""
+    from modules.nova_multitask_engine import NovaMultitaskEngine
+    if not NovaMultitaskEngine._control_action(message):
+        return None
+    from modules.nova_master_planner import get_master_planner
+    try:
+        return get_master_planner().control_live_task(message, session_id)
+    except Exception:
+        # A signal may already have reached the worker. Never submit it again.
+        logger.exception("Live task control could not be confirmed")
+        return {"success": False, "text": "Task ka status confirm nahi hua.", "status": "UNCONFIRMED"}
+
+
+from modules.release_guard import restricted
+
+def limited_chat(req):
+    memory = get_memory()
+    sid = req.session_id or "default"
+    from modules.memory_agent import personal_fact_key, get_memory_agent
+    if personal_fact_key(req.message) or re.fullmatch(
+        r"(?:mer[ai]|my) (?:fav(?:ou?rite)?|pasandida) \w+ .{1,80} (?:yaad rakhna|yaad rakho|remember this)[.!]?",
+        req.message.strip(), re.I):
+        result = get_memory_agent().handle(req.message)
+        text = result['speak']
+        memory.add(sid, "user", req.message)
+        memory.add(sid, "assistant", text)
+        return dict(reply=text, actions=[], provider="memory", session=sid, success=result['success'])
+    from modules.system.radio_commands import radio_command
+    from modules.desktop_plugins import battery_status_request, desktop_control
+    radio = radio_command(req.message)
+    if not radio and battery_status_request(req.message):
+        radio = desktop_control(req.message, None)
+    if radio:
+        text = radio['speak']
+        memory.add(sid, 'user', req.message)
+        memory.add(sid, 'assistant', text)
+        return dict(reply=text, provider='nova_system_control', session=sid, route_info=radio,
+                    actions=[dict(type=radio['action'], target=radio['target'],
+                                  success=radio['result']['success'], message=text)])
+    if re.search(r"\b(?:open (?!source\b)|launch |kholo|khol\s*do|scroll|click|shutdown|delete |(?:website|folder|file|app) (?:banado|banao))\b", req.message, re.I) and not re.search(r"\b(?:how|why|what|kaise|kyu|explain|kya|mat|nahi|don't)\b", req.message, re.I):
+        text = "Desktop tasks ke liye Account → Permissions mein Files and folders, Screen access aur Desktop control allow karo."
+        memory.add(sid, "user", req.message)
+        memory.add(sid, "assistant", text)
+        return {"reply":text, "actions":[], "session":sid, "provider":"chat-only", "success":False}
+    prior = memory.get_context_messages(sid, max_history=8)
+    memory.add(sid, "user", req.message)
+    success = True
+    try:
+        text = get_brain().chat([*prior, {"role":"user", "content":req.message}],
+            system_prompt="You are Nova in chat-only mode. Answer in the user's language. You cannot perform actions. Device tasks require file, screen and automation permissions.")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError()
+    except Exception:
+        success = False
+        text = "Nova could not reach the AI service. Check your connection and retry."
+    memory.add(sid, "assistant", text)
+    return {"reply":text, "actions":[], "session":sid, "provider":"chat-only", "success":success}
+
 @app.post("/api/chat", tags=["ai"])
 def chat_endpoint(req: ChatRequest):
+    if restricted(): return limited_chat(req)
     """
     Action-aware AI conversation endpoint (optimized for speed).
 
@@ -1379,7 +1519,6 @@ def chat_endpoint(req: ChatRequest):
 
     Returns reply, actions, provider, session, route_info.
     """
-    brain  = get_brain()
     memory = get_memory()
 
     logger.info(f"CHAT [{req.session_id}] input='{req.message[:80]}'")
@@ -1391,83 +1530,66 @@ def chat_endpoint(req: ChatRequest):
         try:
             sess_id = req.session_id or "default"
             router = get_nova_router()
-            route_result = router.route(req.message, session_id=sess_id)
+            from modules.nova_multitask_engine import decompose_multi_goal, get_multitask_engine
+            goals = decompose_multi_goal(req.message)
+            engine = get_multitask_engine()
+            use_engine = len(goals) > 1 or engine.has_control_request(req.message, sess_id)
+            control = None if use_engine else _live_master_control(req.message, sess_id)
+            if control:
+                try:
+                    memory.add(sess_id, "user", req.message)
+                    _record_memory_and_turn(sess_id, req.message, control["text"])
+                except Exception:
+                    logger.exception("Could not save live control turn")
+                return {"reply": control["text"], "success": control["success"], "status": control["status"],
+                        "goal_id": control.get("goal_id"), "session": sess_id, "provider": "nova_master_planner"}
+            route_result = ({"intent": "multi_step", "goal": req.message} if use_engine
+                            else router.route(req.message, session_id=sess_id))
 
-            # ── Sub-Agent 0 (UPGRADED): NovaMasterPlanner 30-Step God-Tier Loop ──
-            # NovaMasterPlanner is the canonical God-Tier coordinator:
-            #   HEAR -> UNDERSTAND -> PLAN -> SECURITY_CHECK -> PROMPT_CREATOR ->
-            #   DISPATCH -> MONITOR -> VERIFY -> WORLD_STATE -> RECOVER ->
-            #   COMPLETION_CERTIFICATE -> RESPOND
-            # Falls through to legacy orchestrator if NovaMasterPlanner not available.
+            if route_result.get("resume_task_id"):
+                from modules.nova_master_planner import get_master_planner
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                    resume_events = ex.submit(
+                        lambda: list(engine.observe_plan(
+                            get_master_planner().resume(route_result["resume_task_id"], session_id=sess_id),
+                            route_result.get("goal") or req.message, sess_id))
+                    ).result()
+                terminal = next((e for e in reversed(resume_events) if e.get("type") == "done"), {})
+                reply = terminal.get("full_text") or terminal.get("text") or terminal.get("error") or "Saved task complete verify nahi hua."
+                return {"reply":reply, "success":terminal.get("success") is True,
+                        "certificate":terminal.get("certificate"), "session":sess_id,
+                        "provider":"nova_master_planner", "route_info":route_result}
+
+            # -- Sub-Agent 0: NovaMultitaskEngine -- TRUE CONCURRENT MULTI-GOAL --
+            # Routes ALL multi_step requests through the Multitask Engine:
+            #   1. Decomposes user message into independent goals
+            #   2. Submits each goal to GoalArbitrator for priority management
+            #   3. Launches background worker threads via bounded ThreadPool
+            #   4. Each worker runs MasterPlanner.run() (30-step loop)
+            #   5. Returns immediately with goal_ids -- progress via WebSocket
+            #   6. Resource locks prevent foreground conflicts
+            #   7. Never replay a request after a partial submission.
             if route_result.get("intent") == "multi_step":
                 try:
-                    from modules.nova_master_planner import get_master_planner
-                    _mp = get_master_planner()
-                    all_speaks = []
-                    actions = []
-                    certificate = None
-                    goal = route_result.get("goal", req.message)
-                    sess_id = req.session_id or "default"
-                    logger.info(f"CHAT [{sess_id}] -> NovaMasterPlanner 30-step | goal='{goal[:60]}'")
-                    for ev in _mp.run(goal, session_id=sess_id, stream=True):
-                        etype = ev.get("type")
-                        if etype == "sentence":
-                            t = ev.get("text", "")
-                            if t:
-                                all_speaks.append(t)
-                        elif etype == "action":
-                            actions.append(ev.get("action", {}))
-                        elif etype == "event" and ev.get("event") == "COMPLETION_CERTIFICATE":
-                            certificate = ev.get("certificate", {})
-                        elif etype == "done":
-                            pass  # Final done event — already processed above
-                    final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task verified aur complete!"
+                    mte_result = engine.submit_request(route_result.get("goal") or req.message, session_id=sess_id)
                     memory.add(req.session_id, "user", req.message)
-                    memory.add(req.session_id, "assistant", final_speak)
+                    memory.add(req.session_id, "assistant", mte_result.get("reply", ""))
                     return {
-                        "reply":       final_speak,
-                        "actions":     actions if actions else None,
-                        "provider":    "nova_master_planner",
-                        "session":     req.session_id,
-                        "certificate": certificate,
-                        "route_info":  route_result,
+                        "reply":        mte_result.get("reply", "Shuru kar rahi hoon Sir!"),
+                        "actions":      None,
+                        "provider":     "nova_multitask_engine",
+                        "session":      req.session_id,
+                        "goal_ids":     mte_result.get("goal_ids", []),
+                        "goals":        mte_result.get("goals", []),
+                        "is_multitask": mte_result.get("is_multitask", False),
+                        "route_info":   route_result,
                     }
-                except Exception as _mp_err:
-                    logger.warning(
-                        f"CHAT [{req.session_id}] NovaMasterPlanner error: {_mp_err} "
-                        f"-- falling back to legacy orchestrator"
-                    )
-                    # Fall through to legacy orchestrator below
-
-            # ── Sub-Agent 0 (LEGACY): Multi-Step Autonomous Goal Orchestrator ──
-            if route_result.get("intent") == "multi_step" and _ORCHESTRATOR_AVAILABLE:
-                orch = get_orchestrator()
-                goal = route_result.get("goal", req.message)
-                logger.info(f"CHAT [{req.session_id}] routed → multi_step goal='{goal[:60]}'")
-                all_speaks = []
-                actions = []
-                summary = {}
-                for ev in orch.execute_goal(goal, session_id=req.session_id):
-                    etype = ev.get("type")
-                    if etype == "sentence":
-                        t = ev.get("text", "")
-                        if t:
-                            all_speaks.append(t)
-                    elif etype == "action":
-                        actions.append(ev.get("action", {}))
-                    elif etype == "done":
-                        summary = ev.get("summary", {})
-                final_speak = all_speaks[-1] if all_speaks else "Task complete ho gaya Boss!"
-                memory.add(req.session_id, "user", req.message)
-                memory.add(req.session_id, "assistant", final_speak)
-                return {
-                    "reply":      final_speak,
-                    "actions":    actions if actions else None,
-                    "provider":   "nova_orchestrator",
-                    "session":    req.session_id,
-                    "summary":    summary,
-                    "route_info": route_result,
-                }
+                except Exception:
+                    logger.exception("CHAT [%s] Multitask submission could not be confirmed", sess_id)
+                    return {"reply": "Task ka status confirm nahi hua. Duplicate action se bachne ke liye dobara nahi chalaya.",
+                            "success": False, "status": "INCOMPLETE", "session": sess_id,
+                            "provider": "nova_multitask_engine"}
 
             # ── Sub-Agent 1: OS task (browser open, ~50ms) ─────────
             if route_result["intent"] == "os_task":
@@ -1500,7 +1622,7 @@ def chat_endpoint(req: ChatRequest):
                 logger.info(
                     f"CHAT [{req.session_id}] routed → workspace_task "
                     f"steps={plan_result.get('steps_done','?')}/{plan_result.get('steps_total','?')} "
-                    f"success={route_result['result'].get('success')}"
+                    f"success={plan_result.get('success')}"
                 )
                 # Build actions list from plan results for frontend
                 actions = []
@@ -1515,6 +1637,7 @@ def chat_endpoint(req: ChatRequest):
                     "reply":      speak_text,
                     "actions":    actions if actions else None,
                     "provider":   "nova_workspace",
+                    "success":    plan_result.get("success") is True and all(a["success"] is True for a in actions),
                     "session":    req.session_id,
                     "route_info": route_result,
                 }
@@ -1535,8 +1658,13 @@ def chat_endpoint(req: ChatRequest):
                         "type":    route_result["action"],
                         "target":  route_result.get("target", ""),
                         "success": web_result.get("success", False),
-                        "message": "",
+                        "message": web_result.get("message", ""),
                     }],
+                    "sources":    route_result.get("sources", []),
+                    "items":      web_result.get("items") or [
+                        {"title": s.get("title") or s.get("domain"), "url": s.get("url")}
+                        for s in route_result.get("sources", [])[:5] if isinstance(s, dict)
+                    ],
                     "provider":   "nova_web_agent",
                     "session":    req.session_id,
                     "route_info": route_result,
@@ -1626,7 +1754,7 @@ def chat_endpoint(req: ChatRequest):
                     "actions":    [{
                         "type":    route_result["action"],
                         "target":  route_result.get("target", ""),
-                        "success": mem_result.get("success", True),
+                        "success": mem_result.get("success", False),
                         "message": mem_result.get("data", {}).get("value", "")[:80],
                     }],
                     "provider":   "nova_memory_agent",
@@ -1649,7 +1777,7 @@ def chat_endpoint(req: ChatRequest):
                     "actions":    [{
                         "type":    route_result.get("action", "execute_code"),
                         "target":  route_result.get("target", ""),
-                        "success": code_result.get("success", True),
+                        "success": code_result.get("success", False),
                         "message": str(code_result.get("stdout", ""))[:120],
                     }],
                     "provider":   "nova_coder_agent",
@@ -1672,7 +1800,7 @@ def chat_endpoint(req: ChatRequest):
                     "actions":    [{
                         "type":    route_result.get("action", "network_scan"),
                         "target":  route_result.get("target", ""),
-                        "success": net_result.get("success", True),
+                        "success": net_result.get("success", False),
                         "message": str(net_result.get("message", ""))[:120],
                     }],
                     "provider":   "nova_network_agent",
@@ -1680,8 +1808,21 @@ def chat_endpoint(req: ChatRequest):
                     "route_info": route_result,
                 }
 
+            # ── Cancelled action (negation / user stop) ────────────────
+            elif route_result.get("intent") == "cancelled":
+                speak_text = route_result.get("speak") or "Theek hai Boss, ye request cancel kar di."
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{"type": "cancelled", "target": "", "success": False, "cancelled": True, "message": speak_text}],
+                    "success":    False,
+                    "cancelled":  True,
+                    "provider":   "nova_router",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
             # ── System Control task (Bluetooth/WiFi/Volume/Brightness) ──
-            elif route_result.get("intent") == "system_control_task":
+            elif route_result.get("intent") in ("system_control_task", "task_resume"):
                 speak_text   = route_result["speak"]
                 ctrl_result  = route_result.get("result") or {}
                 memory.add(req.session_id, "user", req.message)
@@ -1695,10 +1836,56 @@ def chat_endpoint(req: ChatRequest):
                     "actions":    [{
                         "type":    route_result.get("action", "system_control"),
                         "target":  route_result.get("target", ""),
-                        "success": ctrl_result.get("success", True),
+                        "success": ctrl_result.get("success", False),
                         "message": ctrl_result.get("message", ""),
                     }],
                     "provider":   "nova_system_control",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Media control (pause/play/volume/fullscreen) ───────────
+            elif route_result.get("intent") == "media_control":
+                speak_text   = route_result.get("speak", "Ho gaya Boss!")
+                media_result = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → media_control:{route_result.get('action', 'media')} "
+                    f"success={media_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result.get("action", "media_control"),
+                        "target":  route_result.get("target", ""),
+                        "success": media_result.get("success", False),
+                        "message": media_result.get("message", ""),
+                    }],
+                    "provider":   "nova_media_agent",
+                    "session":    req.session_id,
+                    "route_info": route_result,
+                }
+
+            # ── Browser action (ordinal selection, tab ops) ─────────────
+            elif route_result.get("intent") == "browser_action":
+                speak_text     = route_result.get("speak", "Ho gaya Boss!")
+                browser_result = route_result.get("result") or {}
+                memory.add(req.session_id, "user", req.message)
+                memory.add(req.session_id, "assistant", speak_text)
+                logger.info(
+                    f"CHAT [{req.session_id}] routed → browser_action:{route_result.get('action', 'browser')} "
+                    f"success={browser_result.get('success')}"
+                )
+                return {
+                    "reply":      speak_text,
+                    "actions":    [{
+                        "type":    route_result.get("action", "browser_action"),
+                        "target":  route_result.get("target", ""),
+                        "success": browser_result.get("success", False),
+                        "message": browser_result.get("message", ""),
+                    }],
+                    "provider":   "nova_browser_agent",
                     "session":    req.session_id,
                     "route_info": route_result,
                 }
@@ -1711,46 +1898,17 @@ def chat_endpoint(req: ChatRequest):
     # STEP 2: General Chat — LLM Brain pipeline
     # ══════════════════════════════════════════════════════════════
 
-    # ── Build system prompt (LEAN — no personality/predictive overhead) ────
-    system_prompt = BRAIN_CONFIG.get("system_prompt",
-        "You are NOVA, a warm intelligent AI assistant. Keep replies SHORT and direct. "
-        "Support English, Hindi, Hinglish, Gujarati. Match user language."
-    )
-
-    mem_block = get_user_memory().build_context_block()
-
-    # ── Step 6: Unified Cognitive Memory & Working Context Injection ─────
-    _memory_mgr_ctx = ""
-    try:
-        from modules.memory import get_memory_manager
-        _memory_mgr_ctx = get_memory_manager().build_llm_context(
-            user_message=req.message,
-            session_id=req.session_id or "default",
-            max_char_budget=1500
-        )
-    except Exception:
-        pass
-
-    # ── Step 5: Proactive memory recall fallback
-    _recall_ctx = ""
-    if not _memory_mgr_ctx and _MEM_AGENT_AVAILABLE:
-        try:
-            _recall_ctx = get_memory_agent().build_context_for_prompt(req.message)
-        except Exception:
-            pass
-    full_prompt = system_prompt + "\n" + (_memory_mgr_ctx or _recall_ctx or mem_block) + _ACTION_PROMPT_SUPPLEMENT
-
-    max_history = BRAIN_CONFIG.get("max_history", 6)
-    history = memory.get_context_messages(req.session_id, max_history=max_history)
-    history.append({"role": "user", "content": req.message})
-    memory.add(req.session_id, "user", req.message)
+    brain = get_brain()
+    prior_messages = memory.get_context_messages(req.session_id, max_history=BRAIN_CONFIG.get("max_history", 8))
+    if _is_memory_recording_enabled():
+        memory.add(req.session_id, "user", req.message)
 
     # -- MASK REMOVED: real errors now surface to console + frontend ----
     # brain.chat() exceptions are caught, logged with FULL traceback, and
     # returned as structured JSON { "error": "...", "error_type": "..." }.
     # No more generic Hinglish strings hiding the real problem.
     try:
-        raw_reply = brain.chat(history, system_prompt=full_prompt)
+        raw_reply = _conversation_reply(req, prior_messages, brain)
     except Exception as brain_err:
         logger.error(
             f"[BRAIN] brain.chat() FAILED: {type(brain_err).__name__}: {brain_err}",
@@ -1773,7 +1931,7 @@ def chat_endpoint(req: ChatRequest):
             "actions":    None,
             "provider":   "error",
             "session":    req.session_id,
-            "error":      "Brain returned None. Check nova.config.json provider and API keys.",
+            "error":      "Nova AI did not respond. Check your connection and try again.",
             "error_type": "NullReply",
         }
 
@@ -1802,18 +1960,12 @@ def chat_endpoint(req: ChatRequest):
     # Parse and execute any action tags
     clean_reply, actions = _execute_chat_actions(parsed_reply)
 
-    if actions:
-        failed_actions = [a for a in actions if not a.get("success", False)]
-        if failed_actions:
-            clean_reply += " Wait, I encountered a problem. "
-            for fa in failed_actions:
-                clean_reply += f"For {fa['target']}: {fa.get('message', 'Unknown error')}. "
-
     memory.add(req.session_id, "assistant", clean_reply)
     logger.info(f"CHAT [{req.session_id}] reply={len(clean_reply)}c actions={len(actions)}")
 
     return {
         "reply":    clean_reply,
+        "success":  all(a.get("success") is True for a in actions),
         "actions":  actions if actions else None,
         "emotion":  emotion,
         "provider": BRAIN_CONFIG.get("provider", "local"),
@@ -1831,6 +1983,20 @@ import asyncio
 class StreamChatRequest(BaseModel):
     message: str
     session_id: Optional[str] = "default"
+    interaction_id: Optional[str] = None
+
+# Cancellation handles for the existing voice stream; ordinary desktop chat is
+# independent. Closing a stream must not replay its work through another route.
+_voice_interactions = {}
+
+
+@app.post("/api/voice/interaction/{interaction_id}/close", tags=["voice"])
+def close_voice_interaction(interaction_id: str):
+    import threading
+    stopped = _voice_interactions.setdefault(interaction_id, threading.Event())
+    stopped.set()
+    return {"interaction_id": interaction_id, "closed": True,
+            "task_policy": "checkpoint at the next safe tool boundary"}
 
 def _split_into_sentences(text: str) -> list:
     """Split text into speakable sentence chunks for early TTS delivery."""
@@ -1851,6 +2017,17 @@ def _split_into_sentences(text: str) -> list:
 
 @app.post("/api/chat/stream", tags=["ai"])
 async def chat_stream_endpoint(req: StreamChatRequest):
+    if restricted():
+        closed = _voice_interactions.get(req.interaction_id)
+        if closed and closed.is_set():
+            raise HTTPException(status_code=409, detail="INTERACTION_CLOSED")
+        response = await asyncio.to_thread(limited_chat, req)
+        text, actions = response['reply'], response['actions']
+        events = [{"type":"actions","actions":actions}] if actions else []
+        events += [{"type":"sentence","text":text,"index":0,"total":1},
+                   {"type":"done","full_text":text,"provider":response['provider'],
+                    "success":all(a.get('success') for a in actions) if actions else response.get('success',False)}]
+        return StreamingResponse(iter(["data: " + json.dumps(e) + "\n\n" for e in events]),media_type="text/event-stream")
     """
     Streaming version of /api/chat — returns Server-Sent Events (SSE).
 
@@ -1864,33 +2041,23 @@ async def chat_stream_endpoint(req: StreamChatRequest):
     The frontend can start TTS on the first sentence while waiting
     for the rest, cutting perceived latency dramatically.
     """
-    brain  = get_brain()
+    import threading
+    stop_event = (_voice_interactions.setdefault(req.interaction_id, threading.Event())
+                  if req.interaction_id else None)
+    if stop_event and stop_event.is_set():
+        raise HTTPException(status_code=409, detail="INTERACTION_CLOSED")
     memory = get_memory()
 
     logger.info(f"STREAM [{req.session_id}] input='{req.message[:80]}'")
 
-    # ── Build system prompt (LEAN — same as /api/chat) ─────────────
-    system_prompt = BRAIN_CONFIG.get("system_prompt", "You are NOVA, a warm intelligent AI assistant.")
-    mem_block = get_user_memory().build_context_block()
-    _memory_mgr_ctx = ""
-    try:
-        from modules.memory import get_memory_manager
-        _memory_mgr_ctx = get_memory_manager().build_llm_context(
-            user_message=req.message,
-            session_id=req.session_id or "default",
-            max_char_budget=1500
-        )
-    except Exception:
-        pass
-    full_prompt = system_prompt + "\n" + (_memory_mgr_ctx or mem_block) + _ACTION_PROMPT_SUPPLEMENT
-
-    max_history = BRAIN_CONFIG.get("max_history", 6)
-    history = memory.get_context_messages(req.session_id, max_history=max_history)
-    history.append({"role": "user", "content": req.message})
-    memory.add(req.session_id, "user", req.message)
+    prior_messages = memory.get_context_messages(req.session_id, max_history=BRAIN_CONFIG.get("max_history", 8))
+    if _is_memory_recording_enabled():
+        memory.add(req.session_id, "user", req.message)
 
     async def event_generator():
         try:
+            if stop_event and stop_event.is_set():
+                return
             # ══════════════════════════════════════════════════════════
             # AGENTIC ROUTER INTERCEPTION (Step 1 + 2) — runs BEFORE LLM
             # OS tasks (~50ms) and workspace tasks bypass the brain entirely.
@@ -1903,11 +2070,36 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                     _stream_loop = asyncio.get_event_loop()
                     _stream_router = get_nova_router()
                     _stream_sess_id = req.session_id or "default"
+                    from modules.nova_multitask_engine import decompose_multi_goal, get_multitask_engine
+                    _independent_goals = decompose_multi_goal(req.message)
+                    _use_engine = len(_independent_goals) > 1 or get_multitask_engine().has_control_request(req.message, _stream_sess_id)
+                    from modules.desktop_plugins import research_question
+                    if research_question(req.message) and len(_independent_goals) == 1:
+                        yield 'data: ' + json.dumps({'type':'task_progress','text':'Sources check kar rahi hoon.'}) + '\n\n'
+                    import re
+                    if re.search(r'\bcss\b', req.message, re.I) and re.search(r'\b(rewrite|update|badlo|edit)\b',req.message,re.I):
+                        yield 'data: ' + json.dumps({'type':'task_progress','text':'Saved project aur uski CSS check kar rahi hoon.'}) + '\n\n'
                     # Router may call Groq (network I/O) — run in thread pool
-                    _route_result = await _stream_loop.run_in_executor(
-                        None, lambda: _stream_router.route(req.message, session_id=_stream_sess_id)
-                    )
+                    def _route_stream():
+                        if stop_event and stop_event.is_set():
+                            return None
+                        if _use_engine:
+                            return {"intent": "multi_step", "goal": req.message}
+                        control = _live_master_control(req.message, _stream_sess_id)
+                        if control:
+                            return {"intent": "live_control", "control": control}
+                        return _stream_router.route(req.message, session_id=_stream_sess_id, stop_event=stop_event)
+                    _route_result = await _stream_loop.run_in_executor(None, _route_stream)
+                    if stop_event and stop_event.is_set():
+                        return
                     _intent = _route_result.get("intent", "chat")
+                    if _intent == "live_control":
+                        control = _route_result["control"]
+                        _record_memory_and_turn(_stream_sess_id, req.message, control["text"])
+                        yield "data: " + json.dumps({"type": "sentence", "text": control["text"], "index": 0, "total": 1}) + "\n\n"
+                        yield "data: " + json.dumps({**control, "type": "done", "full_text": control["text"],
+                                                       "provider": "nova_master_planner"}) + "\n\n"
+                        return
 
                     # ═══════════════════════════════════════════════════════
                     # MULTI-STEP ORCHESTRATION — autonomous multi-task goal
@@ -1932,37 +2124,57 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                             try:
                                 from modules.nova_master_planner import get_master_planner
                                 _mp = get_master_planner()
-                                for event in _mp.run(goal, session_id=sess_id, stream=True):
+                                saved_task_id = _route_result.get("resume_task_id")
+                                if saved_task_id:
+                                    master_events = _mp.resume(saved_task_id, session_id=sess_id, stop_event=stop_event)
+                                elif _use_engine:
+                                    master_events = get_multitask_engine().stream_request(req.message, session_id=sess_id, stop_event=stop_event)
+                                else:
+                                    master_events = _mp.run(goal, session_id=sess_id, stream=True, stop_event=stop_event)
+                                if not _use_engine:
+                                    master_events = get_multitask_engine().observe_plan(
+                                        master_events, goal, sess_id, stop_event)
+                                for event in master_events:
                                     _event_queue.put(event)
                             except Exception as _mpe:
-                                logger.warning(f"STREAM [{sess_id}] NovaMasterPlanner error: {_mpe} -- falling back to legacy orchestrator")
-                                try:
-                                    if _ORCHESTRATOR_AVAILABLE:
-                                        orch = get_orchestrator()
-                                        for event in orch.execute_goal(goal, session_id=sess_id):
-                                            _event_queue.put(event)
-                                    else:
-                                        _event_queue.put({"type": "error", "error": str(_mpe)})
-                                except Exception as _oe:
-                                    _event_queue.put({"type": "error", "error": str(_oe)})
+                                if stop_event and stop_event.is_set():
+                                    return
+                                # A failure may follow real side effects. Starting the goal
+                                # again could duplicate actions; recovery owns safe retries.
+                                logger.warning(f"STREAM [{sess_id}] NovaMasterPlanner error: {_mpe}")
+                                _event_queue.put({"type": "error", "error": str(_mpe)})
                             finally:
                                 _event_queue.put(None)  # sentinel
 
                         import threading as _threading
                         _orch_thread = _threading.Thread(target=_run_master_loop, daemon=True)
                         _orch_thread.start()
+                        yield 'data: ' + json.dumps({'type':'task_progress','text':'Task ka plan check kar rahi hoon.'}) + '\n\n' 
 
                         # Stream events as they arrive from the master planner thread
+                        idle_started = time.monotonic()
                         while True:
                             try:
                                 event = await _stream_loop.run_in_executor(
-                                    None, lambda: _event_queue.get(timeout=120)
+                                    None, lambda: _event_queue.get(timeout=10)
                                 )
+                            except _queue.Empty:
+                                if stop_event and stop_event.is_set():
+                                    return
+                                if time.monotonic() - idle_started >= 120:
+                                    if stop_event:
+                                        stop_event.set()
+                                    break
+                                yield 'data: {"type":"progress","status":"RUNNING"}\n\n'
+                                continue
                             except Exception:
                                 break  # timeout or queue error
 
+                            if stop_event and stop_event.is_set():
+                                return
                             if event is None:
                                 break  # sentinel — finished
+                            idle_started = time.monotonic()
 
                             etype = event.get("type")
                             if etype == "sentence":
@@ -1970,6 +2182,11 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                 if text:
                                     all_speaks.append(text)
                                     yield f"data: {json.dumps({'type': 'sentence', 'text': text, 'index': len(all_speaks)-1, 'total': -1})}\n\n"
+                            elif etype == "actions":
+                                all_actions.extend(event.get("actions", []))
+                                yield f"data: {json.dumps(event, default=str)}\n\n"
+                            elif etype in ("status", "progress", "result_card", "task_progress"):
+                                yield f"data: {json.dumps(event, default=str)}\n\n"
                             elif etype == "action":
                                 action_data = event.get("action", {})
                                 all_actions.append(action_data)
@@ -1977,34 +2194,51 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                             elif etype == "event" and event.get("event") == "COMPLETION_CERTIFICATE":
                                 certificate = event.get("certificate", {})
                                 yield f"data: {json.dumps({'type': 'certificate', 'certificate': certificate})}\n\n"
+                            elif etype == "event":
+                                yield f"data: {json.dumps(event, default=str)}\n\n"
                             elif etype == "needs_user":
                                 yield f"data: {json.dumps({'type': 'needs_user', 'task': event.get('task'), 'error': event.get('error')})}\n\n"
+                            elif etype in ("clarification_needed", "security_blocked"):
+                                message = event.get("question") or event.get("message") or "User input required."
+                                yield f"data: {json.dumps({'type': 'needs_user', 'message': message})}\n\n"
+                                yield f"data: {json.dumps({'type': 'done', 'success': False, 'status': 'NEEDS_USER', 'full_text': message, 'provider': 'nova_master_planner'})}\n\n"
+                                return
                             elif etype == "error":
                                 yield f"data: {json.dumps({'type': 'error', 'error': event.get('error')})}\n\n"
                             elif etype == "done":
                                 summary = event.get("summary", {})
                                 logger.info(f"STREAM [{req.session_id}] master planner done: {summary}")
-                                final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task verified aur complete!"
+                                final_speak = event.get("full_text") or event.get("text") or (all_speaks[-1] if all_speaks else "Task ka verified result available nahi hai.")
                                 _record_memory_and_turn(req.session_id or "default", req.message, final_speak, actions=all_actions)
-                                yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate, 'summary': summary})}\n\n"
+                                yield f"data: {json.dumps({'type': 'done', 'success': event.get('success') is True, 'full_text': final_speak, 'provider': event.get('provider', 'nova_master_planner'), 'certificate': event.get('certificate') or certificate, 'summary': summary, 'goals': event.get('goals', []), 'status': event.get('status') or ('SUCCESS' if event.get('success') is True else 'INCOMPLETE')})}\n\n"
                                 return
 
-                        # If we exit the loop without a done event, emit done anyway
-                        final_speak = all_speaks[-1] if all_speaks else "Ho gaya Boss — task complete!"
+                        # Exhaustion or timeout is not evidence of completion.
+                        final_speak = "Task complete verify nahi hua. Progress saved ho sakti hai; result check karna baaki hai."
                         _record_memory_and_turn(req.session_id or "default", req.message, final_speak, actions=all_actions)
-                        yield f"data: {json.dumps({'type': 'done', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'success': False, 'status': 'INCOMPLETE', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate})}\n\n"
                         return
 
                     # ═══════════════════════════════════════════════════════
                     # EXISTING SINGLE-ACTION ROUTES (unchanged fast path)
                     # ═══════════════════════════════════════════════════════
+                    if _intent == "cancelled":
+                        _speak_text = _route_result.get("speak") or "Theek hai Boss, ye request cancel kar di."
+                        yield f"data: {json.dumps({'type': 'actions', 'actions': [{'type': 'cancelled', 'target': '', 'success': False, 'cancelled': True, 'message': _speak_text}]})}\n\n"
+                        yield f"data: {json.dumps({'type': 'sentence', 'text': _speak_text, 'index': 0, 'total': 1})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'full_text': _speak_text, 'provider': 'nova_router', 'success': False, 'cancelled': True})}\n\n"
+                        return
+
                     if _intent in ("os_task", "workspace_task", "web_task",
                                    "whatsapp_task", "system_power_task",
                                    "vision_task", "memory_task",
                                    "code_task", "network_task",
-                                   "system_control_task"):
+                                   "system_control_task", "media_control",
+                                   "browser_action", "task_resume"):
 
-                        _speak_text = _route_result.get("speak") or "Ho gaya Boss!"
+                        _actual = (_route_result.get("plan_result") if _intent == "workspace_task" else _route_result.get("result")) or {}
+                        _speak_text = _route_result.get("speak") or _actual.get("message") or (
+                            "Ho gaya Boss!" if _actual.get("success") is True else "Task ka result verify nahi hua.")
                         _record_memory_and_turn(req.session_id or "default", req.message, _speak_text)
 
                         # Build actions list for the frontend action badge
@@ -2031,11 +2265,19 @@ async def chat_stream_endpoint(req: StreamChatRequest):
 
                         if _ws_actions:
                             yield f"data: {json.dumps({'type': 'actions', 'actions': _ws_actions})}\n\n"
+                        items = (_route_result.get('result') or {}).get('items') or [
+                            {'title': s.get('title') or s.get('domain'), 'url': s.get('url')}
+                            for s in _route_result.get('sources', [])[:5] if isinstance(s, dict)]
+                        if items:
+                            yield f"data: {json.dumps({'type':'result_card','items':items[:5]})}\n\n"
 
                         # Emit Hinglish confirmation as a single sentence event —
                         # the frontend voice.js picks this up and speaks it via ElevenLabs
-                        yield f"data: {json.dumps({'type': 'sentence', 'text': _speak_text, 'index': 0, 'total': 1})}\n\n"
-                        yield f"data: {json.dumps({'type': 'done', 'full_text': _speak_text, 'provider': 'nova_router'})}\n\n"
+                        _skip_tts = _route_result.get('skip_tts', False) is True
+                        if not _skip_tts:
+                            yield f"data: {json.dumps({'type': 'sentence', 'text': _speak_text, 'index': 0, 'total': 1})}\n\n"
+                        _success = _actual.get("success") is True and all(a.get("success") is True for a in _ws_actions)
+                        yield f"data: {json.dumps({'type': 'done', 'full_text': _speak_text, 'provider': 'nova_router', 'success': _success, 'sources': _route_result.get('sources', []), 'skip_tts': _skip_tts})}\n\n"
 
                         logger.info(
                             f"STREAM [{req.session_id}] routed → {_intent} "
@@ -2050,13 +2292,18 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                         f"[STREAM ROUTER] Nova router error: {_router_stream_err}",
                         exc_info=True
                     )
-                    # Falls through to brain.chat() below
+                    if locals().get("_intent") == "multi_step":
+                        final_speak = "Website ya task ka final result verify nahi hua. Task history mein progress check karo."
+                        yield f"data: {json.dumps({'type': 'done', 'success': False, 'full_text': final_speak})}\n\n"
+                        return
 
             # ── Run blocking brain.chat() in thread pool (never block the event loop) ──
             loop = asyncio.get_event_loop()
             raw_reply = await loop.run_in_executor(
-                None, lambda: brain.chat(history, system_prompt=full_prompt)
+                None, lambda: _conversation_reply(req, prior_messages, get_brain())
             )
+            if stop_event and stop_event.is_set():
+                return
             if raw_reply is None:
                 yield f"data: {json.dumps({'type': 'error', 'message': 'Brain returned None'})}\n\n"
                 return
@@ -2083,16 +2330,11 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                 logger.warning(f"Failed to parse LLM JSON in stream. Output: {raw_reply[:100]}...")
 
             # Parse and execute actions (also blocking — run in executor)
+            if _ACTION_TAG_RE.search(parsed_reply):
+                yield 'data: {"type":"task_progress","text":"Action execute kar rahi hoon."}\n\n'
             clean_reply, actions = await loop.run_in_executor(
                 None, lambda: _execute_chat_actions(parsed_reply)
             )
-
-            if actions:
-                failed_actions = [a for a in actions if not a.get("success", False)]
-                if failed_actions:
-                    clean_reply += " Wait, I encountered a problem. "
-                    for fa in failed_actions:
-                        clean_reply += f"For {fa['target']}: {fa.get('message', 'Unknown error')}. "
 
             # Emit actions (if any)
             if actions:
@@ -2122,7 +2364,7 @@ async def chat_stream_endpoint(req: StreamChatRequest):
             _record_memory_and_turn(req.session_id or "default", req.message, clean_reply)
 
             # Emit done signal
-            yield f"data: {json.dumps({'type': 'done', 'full_text': clean_reply, 'provider': BRAIN_CONFIG.get('provider', 'local')})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'full_text': clean_reply, 'success': all(a.get('success') is True for a in actions), 'provider': BRAIN_CONFIG.get('provider', 'local')})}\n\n"
 
             logger.info(f"STREAM [{req.session_id}] done={len(clean_reply)}c")
 
@@ -2205,11 +2447,36 @@ async def tts_endpoint(req: TTSRequest):
     if not text:
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
+    from modules.hinglish_speech import spoken_text
+    text = spoken_text(text)
+    if not text:
+        # Existing playback clients expect a decodable clip to finish their turn.
+        import io
+        import wave
+        from fastapi.responses import Response
+        silent = io.BytesIO()
+        with wave.open(silent, 'wb') as wav:
+            wav.setparams((1, 2, 24000, 0, 'NONE', ''))
+            wav.writeframes(bytes(48))
+        return Response(silent.getvalue(), media_type='audio/wav')
+
     # PERF: Limit TTS length for faster audio generation
     if len(text) > 800:
         text = text[:800]
 
     provider = VOICE_CFG.get("provider", "edge-tts")
+
+    if provider == 'kokoro-local':
+        import asyncio
+        from modules.local_voice import synthesize
+        try:
+            audio, selected_voice = await asyncio.to_thread(synthesize, text)
+            return StreamingResponse(iter([audio]), media_type='audio/wav', headers={
+                'Content-Length': str(len(audio)), 'Cache-Control': 'no-cache',
+                'X-TTS-Voice': 'kokoro-local-' + selected_voice, 'X-TTS-Gender': 'FEMALE'})
+        except Exception as exc:
+            logger.warning('Local female voice unavailable: %s', type(exc).__name__)
+            raise HTTPException(status_code=503, detail='LOCAL_FEMALE_VOICE_UNAVAILABLE')
 
     # ── Text normalization for natural Indian conversational speech ──
     def _clean_tts_text(raw_text: str) -> str:
@@ -2240,7 +2507,7 @@ async def tts_endpoint(req: TTSRequest):
             if not vm.is_female_voice(req.voice):
                 logger.warning(f"[API/TTS AUDIT] Forbidden or non-female voice requested: '{req.voice}'. Enforcing canonical female.")
                 req.voice = "nova"
-        vm.log_voice_audit(provider=provider, voice_id=req.voice or "canonical_female", locale="hi-IN")
+        vm.log_voice_audit(provider=provider, voice_id=vm.resolve_voice(provider=provider), locale="hi-IN")
     except Exception as e:
         logger.warning(f"[API/TTS AUDIT] Voice manager validation note: {e}")
 
@@ -2267,9 +2534,14 @@ async def tts_endpoint(req: TTSRequest):
         source_label = "edge-tts"
         now_ts = time.time()
 
-        if provider == "elevenlabs" and (now_ts >= _ELEVENLABS_QUOTA_UNTIL):
-            _LOCKED_API_KEY       = "sk_f33ac017c454829365ade72013a1f1b7d1adf315ff256fee"
-            _LOCKED_VOICE_ID      = "1OdiWcH5rqjTEaU7fGu0"  # Canonical Nova female voice ID
+        if provider == "elevenlabs":
+            if now_ts < _ELEVENLABS_QUOTA_UNTIL:
+                raise HTTPException(status_code=503, detail="CANONICAL_VOICE_UNAVAILABLE: provider cooldown")
+            _LOCKED_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
+            if not _LOCKED_API_KEY:
+                raise HTTPException(status_code=503, detail={"status": "UNAVAILABLE", "failure": "MODEL_AUTH_FAILURE",
+                                                            "provider": provider, "reason": "credential_not_configured"})
+            _LOCKED_VOICE_ID      = vm.resolve_voice(provider=provider)
             _LOCKED_MODEL_ID      = "eleven_multilingual_v2"
             _LOCKED_STABILITY     = 0.40
             _LOCKED_SIMILARITY    = 0.85
@@ -2303,25 +2575,21 @@ async def tts_endpoint(req: TTSRequest):
                 audio_bytes = res.content
                 source_label = "elevenlabs"
             else:
-                # ── Auto-fallback to Edge-TTS on ElevenLabs auth/quota errors ──
-                if res.status_code in (401, 403, 429) or "quota_exceeded" in (res.text or ""):
-                    _ELEVENLABS_QUOTA_UNTIL = time.time() + 86400  # Break circuit for 24h on quota exhaustion
-                    logger.warning(
-                        f"ElevenLabs quota/auth error ({res.status_code}) — circuit broken for 24 hours. "
-                        f"Using verified female Edge-TTS (hi-IN-SwaraNeural)."
-                    )
-                else:
-                    logger.warning(
-                        f"ElevenLabs TTS error {res.status_code} — falling back to female Edge-TTS. "
-                        f"Response: {res.text[:200]}"
-                    )
-                audio_bytes = await _edge_tts_generate(clean_text)
-                source_label = "edge-tts-swara"
+                _ELEVENLABS_QUOTA_UNTIL = time.time() + 60
+                failure = {401: "MODEL_AUTH_FAILURE", 403: "PERMISSION_FAILURE",
+                           404: "MODEL_UNAVAILABLE", 429: "MODEL_RATE_LIMIT"}.get(
+                               res.status_code, "MODEL_UNAVAILABLE")
+                logger.warning("Canonical TTS unavailable: %s (HTTP %s); no alternate voice", failure, res.status_code)
+                raise HTTPException(status_code=503, detail={"status": "DEGRADED", "failure": failure,
+                                                            "provider": provider, "http_status": res.status_code})
 
-        else:
+        elif provider in ("edge-tts", "edge_tts"):
             # Default: High-Quality Edge-TTS SwaraNeural (Natural Indian Hindi/Hinglish - Female)
             audio_bytes = await _edge_tts_generate(clean_text)
             source_label = "edge-tts-swara"
+
+        else:
+            raise HTTPException(status_code=503, detail="Configured canonical TTS provider is unavailable")
 
         if not audio_bytes:
             logger.error("[API/TTS] Zero audio bytes generated by female providers. Refusing male fallback.")
@@ -2449,15 +2717,30 @@ def action_endpoint(req: ActionRequest):
 
     if req.action == "notify":
         try:
+            import re as _re
+            safe_msg = _re.sub(r"[\x00-\x1f\r\n]+", " ", str(req.target or ""))[:220].strip()
             if platform.system() == "Windows":
+                import base64
                 import subprocess
-                ps_script = f'[reflection.assembly]::loadwithpartialname("System.Windows.Forms"); [reflection.assembly]::loadwithpartialname("System.Drawing"); $notify = new-object system.windows.forms.notifyicon; $notify.icon = [system.drawing.systemicons]::information; $notify.visible = $true; $notify.showballoontip(10, "NOVA", "{req.target}", [system.windows.forms.tooltipicon]::None)'
-                subprocess.Popen(["powershell", "-Command", ps_script])
+                ps_escaped = safe_msg.replace("'", "''")
+                ps_script = (
+                    'Add-Type -AssemblyName System.Windows.Forms; '
+                    'Add-Type -AssemblyName System.Drawing; '
+                    '$notify = New-Object System.Windows.Forms.NotifyIcon; '
+                    '$notify.Icon = [System.Drawing.SystemIcons]::Information; '
+                    '$notify.Visible = $true; '
+                    f"$notify.ShowBalloonTip(10, 'NOVA', '{ps_escaped}', [System.Windows.Forms.ToolTipIcon]::None)"
+                )
+                encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+                subprocess.Popen(["powershell", "-NoProfile", "-EncodedCommand", encoded])
                 return {"success": True, "message": "Notification sent on Windows"}
             else:
+                import subprocess
                 subprocess.Popen([
-                    "osascript", "-e",
-                    f'display notification "{req.target}" with title "NOVA"'
+                    "osascript", "-e", "on run argv",
+                    "-e", 'display notification (item 1 of argv) with title "NOVA"',
+                    "-e", "end run",
+                    safe_msg,
                 ])
                 return {"success": True, "message": "Notification sent on macOS"}
         except Exception as e:
@@ -2471,6 +2754,86 @@ def action_endpoint(req: ActionRequest):
 # MEMORY
 # ════════════════════════════════════════════════════════════════
 
+class MemoryFactUpdateRequest(BaseModel):
+    key: str
+    value: str
+    data_type: Optional[str] = "general"
+
+
+class MemorySettingsRequest(BaseModel):
+    memory_enabled: Optional[bool] = None
+    temporary_mode: Optional[bool] = None
+
+
+@app.get("/api/memory/manage", tags=["memory"])
+def memory_manage_overview():
+    """User-controlled memory dashboard: facts, settings, and project memory count."""
+    mem = get_user_memory()
+    projects = []
+    try:
+        from modules.memory.nova_project_memory import get_project_memory_store
+        pm = get_project_memory_store()
+        projects = [p.to_dict() for p in pm.get_recent(limit=25)]
+    except Exception:
+        pass
+    return {
+        "status": "success",
+        "facts": mem.get_all(),
+        "count": mem.count(),
+        "settings": _load_memory_settings(),
+        "projects": projects,
+    }
+
+
+@app.put("/api/memory/fact", tags=["memory"])
+def update_memory_fact(req: MemoryFactUpdateRequest):
+    ok = get_user_memory().save(req.key, req.value, req.data_type or "general", source="user_control")
+    return {"status": "success" if ok else "error", "key": req.key, "value": req.value}
+
+
+@app.delete("/api/memory/fact/{key}", tags=["memory"])
+def remove_memory_fact(key: str):
+    ok = get_user_memory().delete(key, source="user_control")
+    return {"status": "success" if ok else "not_found", "key": key}
+
+
+@app.get("/api/memory/settings", tags=["memory"])
+def get_memory_settings_endpoint():
+    return {"status": "success", **_load_memory_settings()}
+
+
+@app.post("/api/memory/settings", tags=["memory"])
+def set_memory_settings_endpoint(req: MemorySettingsRequest):
+    cur = _load_memory_settings()
+    if req.memory_enabled is not None:
+        cur["memory_enabled"] = req.memory_enabled
+    if req.temporary_mode is not None:
+        cur["temporary_mode"] = req.temporary_mode
+    saved = _save_memory_settings(cur)
+    return {"status": "success", **saved}
+
+
+@app.get("/api/memory/export", tags=["memory"])
+def export_personal_memory():
+    """Portable personal memory export (never exports encrypted provider secrets)."""
+    mem = get_user_memory()
+    settings = _load_memory_settings()
+    projects = []
+    try:
+        from modules.memory.nova_project_memory import get_project_memory_store
+        pm = get_project_memory_store()
+        projects = [p.to_dict() for p in pm.get_recent(limit=100)]
+    except Exception:
+        pass
+    return {
+        "status": "success",
+        "exported_at": datetime.now().isoformat(),
+        "settings": settings,
+        "facts": mem.get_all(),
+        "projects": projects,
+    }
+
+
 @app.get("/api/memory/{session_id}", tags=["memory"])
 def get_memory_log(session_id: str = "default", limit: int = 20):
     """Retrieve conversation history for a session."""
@@ -2479,8 +2842,15 @@ def get_memory_log(session_id: str = "default", limit: int = 20):
 
 @app.delete("/api/memory/{session_id}", tags=["memory"])
 def clear_memory_endpoint(session_id: str = "default"):
-    """Clear conversation memory for a session."""
+    """Clear conversation memory and active planner/session contexts for a session."""
     get_memory().clear(session_id)
+    try:
+        from modules.nova_context_engine import get_target_memory
+        tm = get_target_memory()
+        with tm._lock:
+            tm._session_contexts.pop(session_id, None)
+    except Exception as exc:
+        logger.debug(f"Session context clear note: {exc}")
     logger.info(f"Memory cleared: session={session_id}")
     return {"success": True, "message": f"Memory cleared for '{session_id}'"}
 
@@ -2990,6 +3360,74 @@ def run_memory_cleanup():
     return {"status": "success", **result}
 
 
+class SearchFoldersRequest(BaseModel):
+    folders: List[str]
+
+
+class ResourceModeRequest(BaseModel):
+    mode: str
+
+
+@app.get("/api/plugins/search-folders", tags=["plugins"])
+def get_plugin_search_folders():
+    from modules.integrations.desktop_plugins import locations
+    return {"status": "success", "folders": [str(p) for p in locations()]}
+
+
+@app.post("/api/plugins/search-folders", tags=["plugins"])
+def set_plugin_search_folders(req: SearchFoldersRequest):
+    from modules.integrations.desktop_plugins import SKIP, locations, profile_store
+    cleaned: List[str] = []
+    seen = set()
+    for raw in req.folders:
+        text = str(raw or "").strip()
+        if not text or text.startswith("\\\\"):
+            continue
+        p = Path(text)
+        if not p.is_absolute() or not p.is_dir():
+            continue
+        resolved = p.resolve()
+        if resolved.parent == resolved or any(part.lower() in SKIP or part.startswith(".") for part in resolved.parts):
+            continue
+        norm = str(resolved)
+        if norm.lower() not in seen:
+            seen.add(norm.lower())
+            cleaned.append(norm)
+    store = profile_store()
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "search-folders.txt").write_text("\n".join(cleaned) + ("\n" if cleaned else ""), encoding="utf-8")
+    return {"status": "success", "folders": [str(p) for p in locations()]}
+
+
+@app.get("/api/system/resource-mode", tags=["system"])
+def get_resource_mode():
+    from modules.intelligence.device_identity import device_id
+    cfg = _load_resource_mode()
+    proc = psutil.Process()
+    mem_mb = round(proc.memory_info().rss / 1_048_576, 1)
+    return {
+        "status": "success",
+        **cfg,
+        "local_compute": local_compute.diagnostics(),
+        "gateway_device": device_id(),
+        "process": {
+            "pid": proc.pid,
+            "memory_mb": mem_mb,
+            "threads": proc.num_threads(),
+            "cpu_percent": proc.cpu_percent(interval=None),
+        },
+    }
+
+
+@app.post("/api/system/resource-mode", tags=["system"])
+def set_resource_mode(req: ResourceModeRequest):
+    try:
+        cfg = _save_resource_mode(req.mode)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    return {"status": "success", **cfg}
+
+
 # ════════════════════════════════════════════════════════════════
 # ACTION ENGINE — Secure Execution Layer REST Endpoints
 # ════════════════════════════════════════════════════════════════
@@ -2998,6 +3436,7 @@ class ActionExecuteRequest(BaseModel):
     action: str = Field(..., description="Action type: open_app, type_text, key_combo, search_web, open_url, open_folder, close_app, mouse_click")
     target: str = Field("", description="Primary target (app name, text to type, URL, etc.)")
     params: Optional[dict] = Field(None, description="Extra params: {engine, x, y, button, interval, count}")
+    confirmed: bool = Field(False, description="Explicit user confirmation for destructive/sensitive actions")
 
 @app.post("/api/execute", tags=["actions"])
 def execute_action(req: ActionExecuteRequest):
@@ -3006,14 +3445,19 @@ def execute_action(req: ActionExecuteRequest):
     All actions are validated, logged, and confirmed.
     """
     engine = get_action_engine()
+    params = dict(req.params or {})
+    if engine.needs_confirmation(req.action) and not (req.confirmed or params.get("confirmed") is True):
+        logger.info(f"Action waiting confirmation: {req.action}:{req.target}")
+        return {
+            "success": False,
+            "status": "CONFIRMATION_REQUIRED",
+            "needs_confirmation": True,
+            "action": req.action,
+            "target": req.target,
+            "message": f"Action '{req.action}' requires explicit user confirmation.",
+        }
 
-    # Check if confirmation needed
-    if engine.needs_confirmation(req.action):
-        logger.info(f"Action needs confirmation: {req.action}:{req.target}")
-        # For now, auto-confirm Task 1 scope actions
-        # Future: return confirmation request to frontend
-
-    result = engine.execute(req.action, req.target, req.params or {}, source="api")
+    result = engine.execute(req.action, req.target, params, source="api")
     return result
 
 @app.get("/api/action-log", tags=["actions"])
@@ -3636,6 +4080,7 @@ class VoiceSTTRequest(BaseModel):
     audio_base64: str
     filename: Optional[str] = "audio.webm"
     language: Optional[str] = None
+    preferLocal: bool = False
 
 
 @app.post("/api/voice/stt", tags=["jarvis-voice"])
@@ -3646,39 +4091,63 @@ def voice_stt(req: VoiceSTTRequest):
     """
     import base64
     import requests
-    groq_key = os.environ.get("GROQ_API_KEY", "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")
-    if not groq_key:
-        raise HTTPException(500, "GROQ_API_KEY not configured")
+    groq_key = os.environ.get("GROQ_API_KEY", "")
 
     try:
-        raw_b64 = req.audio_base64
+        raw_b64 = req.audio_base64 or ""
         if "," in raw_b64:
             raw_b64 = raw_b64.split(",", 1)[1]
-        audio_bytes = base64.b64decode(raw_b64)
+        if len(raw_b64) > 4_200_000:
+            raise HTTPException(413, "Audio payload too large")
+        audio_bytes = base64.b64decode(raw_b64, validate=True)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, f"Invalid base64 audio: {e}")
 
-    mime = "audio/wav" if (req.filename and req.filename.endswith(".wav")) else "audio/webm"
+    def offline_transcript():
+        import io
+        import wave
+        from modules.voice.command_recognition import CommandRecognizer
+        from modules.wake_engine import get_wake_engine
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wav:
+                if wav.getnchannels() != 1 or wav.getsampwidth() != 2 or wav.getnframes() > wav.getframerate() * 90:
+                    raise ValueError("Expected mono PCM16")
+                recognizer = CommandRecognizer(get_wake_engine().model, wav.getframerate(), req.language)
+                while chunk := wav.readframes(4000):
+                    recognizer.feed(chunk)
+                text = recognizer.finish()
+                return {"success": True, "text": text, "clean_text": text, "provider": "vosk"}
+        except Exception:
+            return {"success": False, "text": "", "error": "Local speech requires a mono PCM WAV recording."}
+
+    if req.preferLocal:
+        return offline_transcript()
+    mime = "audio/wav" if (req.filename and req.filename.lower().endswith(".wav")) else "audio/webm"
     files = {"file": (req.filename or "audio.webm", audio_bytes, mime)}
     data = {
         "model": "whisper-large-v3-turbo",
         "temperature": "0.0",
-        "prompt": "Nova, VS Code, Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, PowerShell, CMD, localhost, API, React, MongoDB, OpenAI, YouTube, Chrome, calculator, Desktop. Hindi, Hinglish voice commands: folder banao, kholo, run karo, samjhao, save karke, play karo, project, multiply, code likho."
+        "prompt": "Nova, VS Code, Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, PowerShell, CMD, localhost, API, React, MongoDB, OpenAI, YouTube, Chrome, calculator, Desktop. Hindi, Hinglish voice commands: e-commerce website banao, portfolio site banao, web app banao, frontend project banao, folder banao, kholo, run karo, samjhao, save karke, play karo, project, multiply, code likho."
     }
     if req.language:
         data["language"] = req.language
 
     try:
-        resp = requests.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {groq_key}"},
-            files=files,
-            data=data,
-            timeout=12
-        )
-        if resp.status_code == 200:
-            result = resp.json()
-            raw_text = result.get("text", "").strip()
+        if os.getenv("NOVA_MANAGED_AI") == "1":
+            from modules.intelligence.brain import transcribe_command
+            raw_text = transcribe_command(audio_bytes, mime, req.language)
+        elif groq_key:
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                files=files, data=data, timeout=12, allow_redirects=False,
+            )
+            raw_text = resp.json().get("text", "").strip() if resp.status_code == 200 else None
+        else:
+            return offline_transcript()
+        if raw_text is not None:
 
             # Anti-hallucination & canonical normalization via voice_engine
             normalized_text = ""
@@ -3702,9 +4171,9 @@ def voice_stt(req: VoiceSTTRequest):
                 return {"text": "", "clean_text": "", "success": True, "raw": raw_text, "discarded": True}
             return {"text": raw_text, "clean_text": normalized_text, "success": True}
         else:
-            return {"text": "", "success": False, "error": resp.text}
-    except Exception as e:
-        return {"text": "", "success": False, "error": str(e)}
+            return offline_transcript()
+    except Exception:
+        return offline_transcript()
 
 
 # ════════════════════════════════════════════════════════════════
@@ -4045,39 +4514,50 @@ async def master_submit_goal(request: Request):
         from modules.nova_orchestrator import get_orchestrator
         orch = get_orchestrator()
         
-        goal_obj = orch.create_goal(user_input, constraints=body.get("constraints"))
-        plan = orch.create_plan(goal_obj)
-        graph = orch.create_task_graph(plan)
-        
-        execute_now = body.get("execute", True)
-        if execute_now:
-            import asyncio
-            loop = asyncio.get_event_loop()
-            
-            def _run_sync() -> dict:
-                last_done = {}
-                for ev in orch.execute_graph(graph):
-                    if isinstance(ev, dict) and ev.get("type") == "done":
-                        last_done = ev
-                return last_done
+        from modules.nova_master_planner import get_master_planner
+        planner = get_master_planner()
+        session_id = body.get("session_id") or "default"
+        constraints = body.get("constraints") or []
+        if not isinstance(constraints, list) or not all(isinstance(item, str) for item in constraints):
+            raise HTTPException(status_code=400, detail="Expected a list of constraints")
+        if not isinstance(body.get("execute", True), bool):
+            raise HTTPException(status_code=400, detail="execute must be a boolean")
 
-            result = await loop.run_in_executor(None, _run_sync)
-            return {
-                "success": result.get("success", False),
-                "goal_id": goal_obj.goal_id,
-                "status": result.get("status", "UNKNOWN"),
-                "summary": result.get("summary", {}),
-                "final_verification": result.get("goal_verification", {}),
-                "evidence": (result.get("goal_verification") or {}).get("evidence", []),
-            }
-        else:
-            return {
-                "success": True,
-                "goal_id": goal_obj.goal_id,
-                "status": "PLAN_READY",
-                "plan": plan.to_dict(),
-                "node_count": len(graph.nodes),
-            }
+        def _run_sync() -> dict:
+            if not body.get("execute", True):
+                goal = planner._understand(user_input, session_id)
+                goal.constraints = list(dict.fromkeys([*goal.constraints, *constraints]))
+                graph = planner._decompose_goal(goal)
+                if not graph:
+                    return {"success": False, "status": "PLAN_UNAVAILABLE", "node_count": 0}
+                planner._assign_agents(graph, goal)
+                graph.goal_id = goal.goal_id
+                graph.context["master_goal_id"] = goal.goal_id
+                orch.create_task_graph(graph)
+                return {"success": True, "goal_id": goal.goal_id, "status": "PLAN_READY",
+                        "plan": graph.to_dict(), "node_count": len(graph.nodes)}
+
+            # Voice and API requests share one planner and final acceptance gate.
+            terminal = {}
+            goal_id = None
+            for event in planner.run(user_input, session_id=session_id, constraints=constraints):
+                if event.get("event") == "GOAL_UNDERSTOOD":
+                    goal_id = event["goal"]["goal_id"]
+                if event.get("type") in ("clarification_needed", "security_blocked"):
+                    return {"success": False, "goal_id": goal_id, "status": "NEEDS_USER",
+                            "message": event.get("question") or event.get("message")}
+                if event.get("type") == "done":
+                    terminal = event
+            certificate = terminal.get("certificate") or {}
+            return {"success": terminal.get("success") is True, "goal_id": goal_id or terminal.get("goal_id"),
+                    "status": terminal.get("status", "INCOMPLETE"),
+                    "summary": certificate.get("final_state", {}).get("summary", {}),
+                    "final_verification": {"passed": certificate.get("is_success") is True,
+                                           "status": certificate.get("final_verification_status")},
+                    "evidence": certificate.get("evidence", []), "certificate": certificate,
+                    "message": terminal.get("error") or terminal.get("text")}
+
+        return await asyncio.to_thread(_run_sync)
     except HTTPException:
         raise
     except Exception as e:
@@ -4101,8 +4581,12 @@ def master_list_agents():
     """Lists all registered specialist agents, their capabilities, and current status."""
     try:
         from modules.agent_registry import get_agent_registry
+        from modules.execution.agent_workflow import workflow
+        from importlib.metadata import version
         reg = get_agent_registry()
         return {
+            "workflow": {"langgraph": version("langgraph"), "langchain": version("langchain"),
+                         "nodes": [name for name in workflow.nodes if name != "__start__"]},
             "agents": [a.to_dict() for a in reg.list_agents()],
             "health": reg.get_health_summary(),
         }
@@ -4408,7 +4892,9 @@ def verify_system_shutdown():
 if __name__ == "__main__":
     import uvicorn
     print("\n" + "=" * 60)
-    print("  🚀 STARTING NOVA COMMAND ENGINE ON http://127.0.0.1:8000")
+    port = int(os.environ.get("NOVA_PORT", "8000"))
+    print(f"  🚀 STARTING NOVA COMMAND ENGINE ON http://127.0.0.1:{port}")
     print("=" * 60 + "\n")
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+    from modules.release_guard import protect
+    uvicorn.run(protect(app), host="127.0.0.1", port=port, log_level="info")
 

@@ -67,7 +67,7 @@ def _scrub_secrets(text: str) -> str:
 
 
 def _get_default_db_path() -> str:
-    backend_dir = Path(__file__).resolve().parent.parent.parent
+    backend_dir = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).resolve().parents[2]))
     return str(backend_dir / DB_FILE_NAME)
 
 

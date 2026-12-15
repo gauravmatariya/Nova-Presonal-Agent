@@ -16,7 +16,7 @@
  *   - Graceful fallback to classic endpoint
  */
 
-const BACKEND = 'http://127.0.0.1:8000';
+const BACKEND = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}`;
 let _available = null;
 let _availableCheckedAt = 0;
 const CACHE_MS = 30_000;  // Cache availability for 30s — reduces redundant pings
@@ -34,7 +34,7 @@ let _activeAbort = null;
  */
 async function isBrainAvailable() {
   const now = Date.now();
-  if (_available !== null && now - _availableCheckedAt < CACHE_MS) {
+  if (_available !== null && now - _availableCheckedAt < (_available ? CACHE_MS : 700)) {
     return _available;
   }
   try {
@@ -72,22 +72,30 @@ export function abortBrainRequest() {
  * @param {function} callbacks.onEmotion   - (emotionData) => void
  * @param {function} callbacks.onContext   - (contextData) => void
  * @param {function} callbacks.onActions   - (actionsArray) => void
- * @param {function} callbacks.onDone      - (fullText) => void
+ * @param {function} callbacks.onProgress  - (message, {completed, total}) => void
+ * @param {function} callbacks.onDone      - (fullText, metadata) => void
  * @param {function} callbacks.onError     - (errorMessage) => void
  * @param {string} sessionId       - Session ID for memory context
  * @returns {Promise<boolean>}     - true if stream completed, false if fallback needed
  */
 export async function askBrainStream(message, callbacks = {}, sessionId = 'default') {
-  const available = await isBrainAvailable();
-  if (!available) return false;
-
   // Abort any previous in-flight request
   abortBrainRequest();
 
   const abort = new AbortController();
   _activeAbort = abort;
+  let reader;
 
   try {
+    // Wait for the signed-in local service on cold start. Never replay a POST.
+    if (!await isBrainAvailable()) {
+      if (abort.signal.aborted) return true;
+      if (!globalThis.novaDesktop?.repairService) return false;
+      callbacks.onProgress?.('Starting Nova on this PC…');
+      const ready = await globalThis.novaDesktop.repairService();
+      if (!ready && !abort.signal.aborted) return false;
+    }
+    if (abort.signal.aborted) return true;
     const res = await fetch(`${BACKEND}/api/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -101,31 +109,46 @@ export async function askBrainStream(message, callbacks = {}, sessionId = 'defau
       return false;
     }
 
-    const reader = res.body.getReader();
+    reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
+      if (abort.signal.aborted) return true;
+      buffer += decoder.decode(value, { stream: !done });
+      if (done) buffer += '\n';
 
       // Parse SSE lines
       const lines = buffer.split('\n');
       buffer = lines.pop() || ''; // keep incomplete line
 
       for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const jsonStr = line.slice(6).trim();
+        if (abort.signal.aborted) return true;
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
         if (!jsonStr) continue;
 
-        try {
-          const event = JSON.parse(jsonStr);
-
-          switch (event.type) {
+        let event;
+        try { event = JSON.parse(jsonStr); } catch { continue; }
+        switch (event?.type) {
             case 'sentence':
               callbacks.onSentence?.(event.text, event.index, event.total);
+              break;
+
+            case 'result_card':
+              callbacks.onResultCard?.(event.items);
+              break;
+
+            case 'task_progress':
+            case 'progress':
+            case 'status':
+              // RUNNING heartbeats keep the stream open without replacing the last task.
+              if (event.text || event.message || Number.isInteger(event.total)) {
+                callbacks.onProgress?.(event.text || event.message, {
+                  completed: event.completed, total: event.total, goalId: event.goal_id,
+                });
+              }
               break;
 
             case 'emotion':
@@ -147,31 +170,35 @@ export async function askBrainStream(message, callbacks = {}, sessionId = 'defau
               break;
 
             case 'done':
-              callbacks.onDone?.(event.full_text);
-              break;
+              await callbacks.onDone?.(event.full_text, {
+                sources: event.sources || [],
+                skipTts: event.skip_tts === true,
+                success: event.success !== false && !event.cancelled && event.provider !== 'error',
+                status: event.cancelled ? 'CANCELLED' : event.status,
+                goals: Array.isArray(event.goals) ? event.goals : [],
+              });
+              return true;
 
             case 'error':
               console.warn('[NOVA Brain] Stream error:', event.message);
-              callbacks.onError?.(event.message);
+              await callbacks.onError?.(event.message);
               return false;
-          }
-        } catch (parseErr) {
-          // Ignore JSON parse errors on partial data
         }
       }
+      // Closing after partial output does not prove the action succeeded.
+      if (done) return false;
     }
 
-    _activeAbort = null;
-    return true;
-
   } catch (err) {
-    if (err.name === 'AbortError') {
+    if (abort.signal.aborted) {
       console.log('[NOVA Brain] Stream aborted (interrupt)');
       return true; // intentional abort, not an error
     }
     console.warn('[NOVA Brain] Stream failed:', err.message);
-    _activeAbort = null;
     return false;
+  } finally {
+    reader?.cancel().catch(() => {});
+    if (_activeAbort === abort) _activeAbort = null;
   }
 }
 
@@ -274,16 +301,18 @@ export async function getBrainStatus() {
  */
 export async function clearMemory(sessionId = 'default') {
   try {
-    await fetch(`${BACKEND}/api/memory/${sessionId}`, {
+    const response = await fetch(`${BACKEND}/api/memory/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       signal: AbortSignal.timeout(3000),
     });
+    if (!response.ok) return false;
     // Reset local intelligence state
     _lastEmotion = null;
     _lastContext = null;
     _lastSuggestion = null;
+    return true;
   } catch {
-    // Silently ignore — memory will clear on next backend restart anyway
+    return false;
   }
 }
 

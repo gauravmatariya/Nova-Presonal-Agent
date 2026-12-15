@@ -13,7 +13,7 @@
  *   5. Lip-Sync & Avatar Emotion Sync: Real-time amplitude metering via AnalyserNode.
  */
 
-const BACKEND = 'http://127.0.0.1:8000';
+const BACKEND = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}`;
 
 function cleanTextForTTS(text) {
   if (!text) return '';
@@ -121,7 +121,9 @@ export class DesktopTTSQueue {
     this._isStreamDone = false;
     this._queue = [];
     this._callbacks = { ...this._callbacks, ...callbacks };
-    this._getAudioContext();
+    // Audio may be unavailable on a new installation. Keep text streaming
+    // usable and allow the normal per-clip decode path to retry.
+    try { this._getAudioContext(); } catch { this._audioCtx = null; }
   }
 
   enqueue(rawSentence, emotion = 'neutral') {
@@ -166,7 +168,9 @@ export class DesktopTTSQueue {
     const fetchStart = Date.now();
     try {
       // 15-second timeout for high-quality Indian neural Edge-TTS
-      const fetchSignal = AbortSignal.timeout ? AbortSignal.timeout(15000) : item.abortCtrl.signal;
+      const fetchSignal = AbortSignal.any && AbortSignal.timeout
+        ? AbortSignal.any([AbortSignal.timeout(15000), item.abortCtrl.signal])
+        : item.abortCtrl.signal;
 
       const res = await fetch(`${BACKEND}/api/tts`, {
         method: 'POST',
@@ -217,13 +221,11 @@ export class DesktopTTSQueue {
     }
 
     this._isPlaying = true;
-    this._getVoiceController()?.notifyTtsPlaybackState?.('PLAYING');
 
     const current = this._queue.shift();
+    this._activeItem = current;
 
-    if (current.cancelled || this._isStopped) {
-      return this._playNext();
-    }
+    if (current.cancelled || this._isStopped) return;
 
     // Await audioBuffer (already pre-fetched or fast completing)
     let buffer = current.audioBuffer;
@@ -231,9 +233,7 @@ export class DesktopTTSQueue {
       buffer = await current.promise;
     }
 
-    if (current.cancelled || this._isStopped) {
-      return this._playNext();
-    }
+    if (current.cancelled || this._isStopped) return;
 
     // If buffer unavailable, do NOT fallback to browser voice (enforces single canonical voice identity)
     if (!buffer) {
@@ -244,6 +244,8 @@ export class DesktopTTSQueue {
     // Playback with Web Audio API
     try {
       const ctx = this._getAudioContext();
+      if (ctx.state === 'suspended') await ctx.resume();
+      if (current.cancelled || this._isStopped) return;
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(this._analyser);
@@ -264,22 +266,25 @@ export class DesktopTTSQueue {
         this._getVoiceController()?.notifyOutputRms?.(norm);
       }, 40);
 
-      this._callbacks.onSentenceStart?.(current.text, current.emotion);
       console.log(`[DESKTOP_TTS_QUEUE] ▶ Playing chunk #${current.id} via WebAudio: "${current.text.slice(0, 40)}..."`);
 
       await new Promise((resolve) => {
         source.onended = () => {
-          this._currentSource = null;
+          if (this._currentSource === source) this._currentSource = null;
           resolve();
         };
         source.start(0);
+        // Playback of a typed reply must never turn on Live Mode.
+        const voice = this._getVoiceController();
+        if (voice?.isLiveMode?.()) voice.notifyTtsPlaybackState?.('PLAYING');
+        this._callbacks.onSentenceStart?.(current.text, current.emotion);
       });
 
       // Advance immediately to next pre-buffered chunk (gapless!)
-      this._playNext();
+      if (!current.cancelled) this._playNext();
     } catch (playErr) {
       console.warn('[DESKTOP_TTS_QUEUE] Playback error:', playErr);
-      this._playNext();
+      if (!current.cancelled) this._playNext();
     }
   }
 
@@ -361,6 +366,7 @@ export class DesktopTTSQueue {
   }
 
   _finishSession() {
+    this._activeItem = null;
     this._isPlaying = false;
     clearInterval(this._ampInterval);
     this._callbacks.onAmplitude?.(0);
@@ -376,6 +382,12 @@ export class DesktopTTSQueue {
     this._isStreamDone = false;
 
     // Abort all pre-fetching requests
+    // The clip currently decoding or playing has already left the queue.
+    if (this._activeItem) {
+      this._activeItem.cancelled = true;
+      this._activeItem.abortCtrl.abort();
+      this._activeItem = null;
+    }
     for (const item of this._queue) {
       item.cancelled = true;
       try {

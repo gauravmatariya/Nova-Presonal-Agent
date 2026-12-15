@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.6",
   "type": "module",
   "main": "desktop/main/index.cjs",
   "scripts": {
@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "electron:dev": "concurrently -k \"npm run dev\" \"electron .\"",
-    "electron:build": "npm run build && electron-builder",
+    "electron:build": "npm run build && electron-builder --win nsis --x64 --publish never && node scripts/sign-release.cjs",
+    "electron:online": "node scripts/online-starter.cjs",
     "show-wake-ui": "node scripts/show_nova_wake_ui.cjs"
   },
   "build": {
@@ -20,32 +21,62 @@
       "output": "dist_electron"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "signAndEditExecutable": false,
+      "executableName": "Nova"
     },
     "asarUnpack": [
-      "dist/models/nova.vrm",
-      "public/models/nova.vrm"
+      "dist/models/nova.vrm"
     ],
     "extraResources": [
       {
-        "from": "../backend/dist/nova_core",
+        "from": "../scratch/ship/dist/nova_core",
         "to": "backend",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/.env*",
+          "!**/*.db",
+          "!**/*.log",
+          "!**/*.sqlite*"
         ]
-      },
+      }
+    ],
+    "files": [
+      "dist/**/*",
+      "desktop/**/*",
+      "public/favicon.svg",
+      "package.json",
+      "!dist/reference/**",
+      "!**/.env*",
+      "!**/*.db"
+    ],
+    "nsis": {
+      "guid": "ca1ea168-9c17-5580-83ae-7894e1be3fd5",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nova",
+      "artifactName": "Nova-Setup-${version}.exe",
+      "uninstallDisplayName": "Nova",
+      "include": "build/installer.nsh",
+      "allowElevation": false
+    },
+    "electronDist": "node_modules/electron/dist",
+    "compression": "maximum",
+    "publish": [
       {
-        "from": "../backend/.env",
-        "to": "backend/.env"
+        "provider": "github",
+        "owner": "gauravmatariya",
+        "repo": "nova-releases",
+        "releaseType": "release"
       }
     ]
   },
   "dependencies": {
-    "@pixiv/three-vrm": "^3.5.5",
-    "electron-store": "^11.0.2",
-    "react": "^19.2.5",
-    "react-dom": "^19.2.5",
-    "three": "^0.185.1"
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
@@ -64,6 +95,11 @@
     "globals": "^17.5.0",
     "postcss": "^8.5.10",
     "tailwindcss": "^4.2.4",
-    "vite": "^8.0.9"
+    "vite": "^8.0.9",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5",
+    "three": "^0.185.1",
+    "@pixiv/three-vrm": "^3.5.5",
+    "js-yaml": "4.1.1"
   }
 }

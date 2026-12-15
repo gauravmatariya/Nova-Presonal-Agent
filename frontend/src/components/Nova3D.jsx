@@ -1,2 +1,3 @@
-// Nova3D — re-exports NovaVRM as the production 3D engine.
-export { default } from './NovaVRM.jsx';
+// Re-export shim for backwards-compatible imports
+export { default } from './hologram/Nova3D.jsx';
+export * from './hologram/Nova3D.jsx';

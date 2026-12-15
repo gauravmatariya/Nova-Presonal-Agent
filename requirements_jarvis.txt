@@ -4,6 +4,10 @@
 # Then run: playwright install chromium
 # ═══════════════════════════════════════════════════════════════
 
+# Specialist agent execution
+langgraph==1.3.0
+langchain==1.5.3
+
 # ── Module 1 & 3: Browser Agent (CDP Chrome Takeover + WhatsApp) ──
 playwright>=1.44.0
 
@@ -45,3 +49,7 @@ Pillow>=10.0.0                 # Optional: Screenshot fallback (PIL.ImageGrab)
 # Gemini vision: google-generativeai (GEMINI_API_KEY already in .env)
 mss>=9.0.1                     # Optional: fastest screen capture (ScreenCapture)
 google-generativeai>=0.7.0     # Optional: Gemini 1.5 Flash vision API
+
+pywinauto==0.6.9; sys_platform == "win32"
+emoji==2.14.1
+pycaw==20251023; sys_platform == "win32"

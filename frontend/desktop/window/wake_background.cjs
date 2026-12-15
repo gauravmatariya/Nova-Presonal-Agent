@@ -14,19 +14,19 @@
 
 'use strict';
 
-const { BrowserWindow, app, ipcMain } = require('electron');
+const { BrowserWindow } = require('electron');
 const path = require('path');
 const { isDev } = require('../config/index.cjs');
 
 let _wakeBackgroundWindow = null;
-let _crashCallback        = null;
-let _readyCallback        = null;
+let _restartTimer = null;
+let _crashCount = 0;
 
 /**
  * Creates the hidden wake background window.
  * Must be called ONCE after app.whenReady().
  *
- * @param {{ onCrash?: Function, onReady?: Function, onWakeDetected?: Function }} callbacks
+ * @param {{ onCrash?: Function }} callbacks
  * @returns {BrowserWindow}
  */
 function createWakeBackgroundWindow(callbacks = {}) {
@@ -35,8 +35,8 @@ function createWakeBackgroundWindow(callbacks = {}) {
     return _wakeBackgroundWindow;
   }
 
-  _crashCallback = callbacks.onCrash;
-  _readyCallback = callbacks.onReady;
+  clearTimeout(_restartTimer);
+  _restartTimer = null;
 
   const win = new BrowserWindow({
     width:  1,
@@ -59,10 +59,10 @@ function createWakeBackgroundWindow(callbacks = {}) {
       preload:              path.join(__dirname, '..', 'preload', 'wake_preload.cjs'),
       contextIsolation:     true,
       nodeIntegration:      false,
-      sandbox:              false,            // Need IPC access via preload
+      sandbox:              true,            // Need IPC access via preload
       backgroundThrottling: false,           // CRITICAL: keep wake detection running
       audioMuted:           false,           // Allow chime audio if needed
-      webSecurity:          false,           // Allow CORS-free API calls to Groq and backend
+      webSecurity:          true,
     },
   });
 
@@ -70,10 +70,20 @@ function createWakeBackgroundWindow(callbacks = {}) {
   win.setOpacity(0);
 
   // Crash isolation: renderer crash must not kill Nova Core
+  const createdAt = Date.now();
   win.webContents.on('render-process-gone', (event, details) => {
+    if (_wakeBackgroundWindow !== win || global.isQuitting) return;
     console.error('[Nova Wake BG] Renderer crashed:', details.reason, '— isolated, recovering');
-    _wakeBackgroundWindow = null;
-    _crashCallback?.(details);
+    callbacks.onCrash?.(details);
+    if (Date.now() - createdAt > 60000) _crashCount = 0;
+    const delay = Math.min(30000, 350 * 2 ** Math.min(_crashCount++, 7));
+    _restartTimer = setTimeout(() => {
+      if (_wakeBackgroundWindow !== win || global.isQuitting || win.isDestroyed()) return;
+      // Create first to avoid 'window-all-closed' on wake-only startup.
+      _wakeBackgroundWindow = null;
+      createWakeBackgroundWindow(callbacks);
+      win.destroy();
+    }, delay);
   });
 
   // Console message handler: Electron's console-message event signature is
@@ -85,9 +95,13 @@ function createWakeBackgroundWindow(callbacks = {}) {
   });
 
   win.on('closed', () => {
-    _wakeBackgroundWindow = null;
+    if (_wakeBackgroundWindow === win) _wakeBackgroundWindow = null;
   });
 
+  // The initial visibility event can arrive before preload has registered IPC.
+  win.webContents.on('did-finish-load', () => {
+    if (_wakeBackgroundWindow === win) callbacks.onReady?.();
+  });
   // Load the minimal wake detection page
   if (isDev) {
     // In dev, load from the public/ directory via file: protocol
@@ -161,6 +175,9 @@ function notifySpeakingDone() {
  * Called during full shutdown only.
  */
 function destroyWakeBackgroundWindow() {
+  clearTimeout(_restartTimer);
+  _restartTimer = null;
+  _crashCount = 0;
   if (_wakeBackgroundWindow && !_wakeBackgroundWindow.isDestroyed()) {
     try {
       _wakeBackgroundWindow.webContents.send('wake:disable', {});

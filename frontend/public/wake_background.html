@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' nova: blob: data:; media-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' nova: blob: data: http://127.0.0.1:* ws://127.0.0.1:* ws://localhost:5173">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nova Wake Runtime</title>
@@ -14,7 +15,7 @@
       height: 1px;
     }
   </style>
-  <script id="puter-js-sdk" src="https://js.puter.com/v2/"></script>
+
 </head>
 <body>
 <!--
@@ -37,9 +38,7 @@
 
   // ── Configuration ──────────────────────────────────────────────
   // ── Configuration ──────────────────────────────────────────────
-  const GROQ_STT_URL    = 'https://api.groq.com/openai/v1/audio/transcriptions';
-  const BACKEND_STT_URL = 'http://127.0.0.1:8000/api/voice/stt';
-  const GROQ_API_KEY    = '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';
+  const BACKEND_STT_URL = `http://127.0.0.1:${globalThis.__novaWakeIPC?.localPort || 8000}/api/voice/stt`;
 
   // VAD & Endpointing Configuration
   // Standby mode: fast wake word isolation
@@ -47,36 +46,35 @@
   const MIN_WAKE_UTTERANCE_MS      = 350;   // Minimum valid wake utterance duration
   const MAX_WAKE_UTTERANCE_MS      = 5000;  // Max wake phrase duration
 
-  // Command capture mode: 4-second silence endpointing requirement
-  const COMMAND_SILENCE_TIMEOUT_MS = 4000;  // Explicit 4s silence after speech ceasing before finalizing
+  // Allow pauses in open-ended speech. Same-breath wake commands have a shorter timer.
+  const COMMAND_SILENCE_LONG_MS    = 4000;  // Full timeout for long/compound commands
+  const COMMAND_SILENCE_SHORT_MS   = 1500;  // Fast timeout for short, clear commands
   const MIN_COMMAND_UTTERANCE_MS   = 450;   // Minimum valid command duration
   const MAX_COMMAND_UTTERANCE_MS   = 35000; // 35s max compound utterance duration (prevents clipping long requests)
 
   // Energy & Audio Processing
-  const BASE_RMS_THRESHOLD         = 0.020;  // Base threshold: allows soft human speech (~0.022) to be detected
-  const PRE_ROLL_MAX               = 6;      // ~500ms circular pre-roll buffer to preserve initial consonants
+  const BASE_RMS_THRESHOLD         = 0.012;  // Quiet speech in low-noise rooms
+  const PRE_ROLL_MAX               = 11;      // ~500ms circular pre-roll buffer to preserve initial consonants
   const DEBOUNCE_MS                = 1500;   // Suppress duplicate wake triggers
-  const MIN_UTTERANCE_RMS          = 0.018;  // Minimum average energy to transcribe (filters dead silence)
+  const MIN_UTTERANCE_RMS          = 0.030;  // Raised: skip STT for quiet noise (background hiss ~0.02, speech >0.04)
   const STT_RATE_LIMIT_MS          = 1000;   // Rate limit STT calls
   const BARGE_IN_THRESHOLD         = 0.088;  // Sustained energy during TTS playback to trigger barge-in interrupt
 
   // Priming prompt for Groq Whisper (Hindi/Hinglish & technical vocabulary)
+  // CRITICAL: Start with MANY repetitions of "Nova" so Whisper biases strongly towards this word
   const WHISPER_PRIMING_PROMPT =
-    "Hey Nova, Nova, Okay Nova, open Instagram, open YouTube, open Chrome, open VS Code, open Calculator, " +
-    "Instagram kholo, YouTube kholo, Chrome kholo, search karo, " +
-    "Python me code banao, Python me calculator ka code banao, folder banao, task karo, हे नोवा, नोवा";
-
-  // Wake Word Regex Patterns
-  const WAKE_PATTERNS = [
-    /^(?:hey|ok|okay|hi|hello|oh)?\s*(?:nova|nava|no\s*va|नोवा|नौवा|नोभा)[,.\s]*/i,
-    /(?:^|\b)(?:hey\s*nova|ok\s*nova|okay\s*nova|hi\s*nova|hello\s*nova|हे\s*नोवा)\b/i,
-  ];
+    "Nova Nova Nova Nova Nova Nova Nova Nova Nova Nova, " +
+    "Hey Nova, Okay Nova, Hi Nova, Hello Nova, Wake up Nova, " +
+    "mere Nova, mera Nova, kuchh Nova, kuch Nova, suno Nova, bolo Nova, " +
+    "Nova, Nova, Nova, Nova, Nova, Nova, Nova, Nova, Nova, Nova."
 
   // ── State ──────────────────────────────────────────────────────
   let audioStream   = null;
   let audioContext  = null;
   let sourceNode    = null;
   let processorNode = null;
+  let audioInitInProgress = false;
+  let lastAudioFrameAt = 0;
 
   // Pipeline Modes & States
   let isCommandCaptureActive = false; // True when listening for user command (post-wake or Live Mode)
@@ -84,10 +82,14 @@
   let isPaused               = false; // Paused only when explicitly disabled
   let isSpeaking             = false; // AEC guard — true while Nova TTS speaks
   let isTranscribing         = false; // Guard to prevent parallel STT calls
+  let pendingUtterance       = null; // Keep the latest attempt while recognition is busy.
+  let pendingWakeCommand     = '';
   let bargeInCandidateFrames = 0;     // Sustained loud speech frames during TTS for barge-in
 
   let lastWakeTime      = 0;
   let lastSttTime       = 0;
+  let speakingStartedAt = 0;
+  let stopAllSpeechAudioRef = function() { isSpeaking = false; };
   let speechStartMs     = 0;
   let lastSpeechMs      = 0;
   let runningNoiseFloor = 0.012;      // Adaptive ambient room noise floor
@@ -97,6 +99,7 @@
 
   let waitingForPostWakeCommand = false;
   let activeSessionId           = null;
+  let captureGeneration         = 0;
   let postWakeTimeout           = null;
   let isLiveModeActive          = false;
   let lastEndpointNotifyMs      = 0;
@@ -105,7 +108,7 @@
   let wakeWs = null;
   let wsConnected = false;
   let wsReconnectTimer = null;
-  const LOCAL_WS_URL = 'ws://127.0.0.1:8000/api/wake/stream';
+  const LOCAL_WS_URL = `ws://127.0.0.1:${globalThis.__novaWakeIPC?.localPort || 8000}/api/wake/stream`;
 
   const preRoll     = [];      // Ring buffer of Float32Array chunks (~500ms)
   let activePcm     = [];      // Utterance Float32Array chunks
@@ -119,30 +122,98 @@
     console.warn('[Nova Wake BG] ' + msg);
   }
 
+  let fastLivePartial = '';
+  function isFastLiveControl(text) {
+    return /^(?:(?:hey|hay|hi|hello|ok|okay)\s+(?:nova|noah)\s+|(?:nova|noah)\s+)?(?:scroll(?:\s+(?:down|up|karo))?|(?:aur\s+)?(?:neeche|niche|upar)(?:\s+scroll(?:\s+karo)?)?|aur\s+(?:karo|badhao|kam)|pause(?:\s+karo)?|resume|play|stop|volume\s+(?:up|down|badhao|kam(?:\s+karo)?|full|100(?:\s+percent)?)|(?:awaaz|sound)\s+(?:badhao|kam(?:\s+karo)?|band(?:\s+karo)?|full)|next\s+video|mute|unmute|full\s*screen)$/i.test((text || '').trim().replace(/[.!?]+$/, ''));
+  }
+
+  function isQuickTask(text) {
+    const raw = (text || '').trim().replace(/[.!?]+$/, '');
+    if (!raw || /\b(?:aur|ya|phir|fir|and|then|lekin|par|magar|with|to|ki|ka|ke|mein|me|se)\s*$/i.test(raw)) {
+      return false;
+    }
+    const words = raw.replace(WAKE_PREFIX_RE, '').trim();
+    if (!words || /\b(?:aur|ya|phir|fir|and|then|lekin|par|magar)\s*$/i.test(words)) {
+      return false;
+    }
+    return isFastLiveControl(words) ||
+      /^(?:(?:please|zara)\s+)?(?:(?:turn |switch )?(?:on |off )?(?:blue\s*tooth|wi-?fi)(?: ko)? (?:on|off|chalu|band|status(?: batao| kya hai)?)(?: kar(?:o| do)| kardo)?|(?:turn |switch )(?:on|off) (?:bluetooth|wifi)|(?:open|launch|start) (?:[a-z0-9]+|vs code|file explorer)|(?:[a-z0-9]+|vs code|file explorer|settings) (?:kholo|open karo)|battery(?: (?:status|kitni hai|percent(?:age)?|charge(?: hai)?))?)$/i.test(words) ||
+      /^(?:pehla|pehli|doosra|doosri|dusra|dusri|teesra|teesri|chautha|chauthi|panchwa|panchwi|first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+(?:wala|wali|video|result)(?:\s+(?:play|open|kholo|chalao))?$/i.test(words);
+  }
+
+  let socketActivity = 0;
+  let supportsFinal = false;
+  let captureSocket = null;
+  let nextRequest = 0;
+  let pendingFinal = null;
+  function finishStream() {
+    const socket = wakeWs;
+    if (!supportsFinal || !socket || captureSocket !== socket || socket.readyState !== WebSocket.OPEN) return null;
+    const requestId = ++nextRequest;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => complete(null), 1400);
+      function complete(value) {
+        clearTimeout(timer);
+        if (pendingFinal?.requestId === requestId) pendingFinal = null;
+        resolve(value);
+      }
+      pendingFinal = { requestId, complete };
+      try { socket.send(JSON.stringify({type:'FINALIZE',requestId})); }
+      catch { complete(null); }
+    });
+  }
+
   function connectWakeWs() {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
     if (wakeWs && (wakeWs.readyState === WebSocket.OPEN || wakeWs.readyState === WebSocket.CONNECTING)) {
       return;
     }
     try {
       log('Connecting to local Vosk wake engine (' + LOCAL_WS_URL + ')...');
-      wakeWs = new WebSocket(LOCAL_WS_URL);
+      const socket = wakeWs = new WebSocket(LOCAL_WS_URL);
+      supportsFinal = false;
+      socketActivity = Date.now();
       wakeWs.binaryType = 'arraybuffer';
 
       wakeWs.onopen = function() {
+        if (socket !== wakeWs) return;
+        socketActivity = Date.now();
         wsConnected = true;
+        wakeWs.send(JSON.stringify({type:'SET_MODE', mode: activeSessionId && (isCommandCaptureActive || isLiveModeActive) ? 'COMMAND' : 'STANDBY'}));
         log('CONNECTED to local Vosk offline wake engine WebSocket');
       };
 
       wakeWs.onmessage = function(event) {
         try {
+          if (socket !== wakeWs) return;
+          socketActivity = Date.now();
           const msg = JSON.parse(event.data);
+          if (msg.event === 'FINAL_TRANSCRIPT') {
+            if (pendingFinal && msg.requestId === pendingFinal.requestId) {
+              pendingFinal.complete((msg.rawText ?? msg.text ?? '').trim());
+            }
+            return;
+          }
           if (msg.event === 'WAKE_DETECTED') {
             log('★★★ LOCAL VOSK WAKE DETECTED ★★★ phrase="' + msg.wakePhrase + '" session=' + msg.sessionId);
             handleWakeDetected(msg);
           } else if (msg.event === 'PARTIAL_TRANSCRIPT') {
-            if ((isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive) && msg.text) {
-              const liveText = msg.text.trim();
+            if (isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive) {
+              // Preview the recognizer's own script/casing, without backend display formatting.
+              const liveText = (msg.rawText ?? msg.text ?? '').trim();
+              fastLivePartial = liveText;
               if (liveText && liveText.length >= 1) {
+                // Repeating only the wake name is a request to listen again,
+                // not a tool command. Keep the same authorized session.
+                if (activeSessionId && !isSpeaking && isWakeOnlyString(liveText) && Date.now() - lastWakeTime >= DEBOUNCE_MS) {
+                  lastWakeTime = Date.now();
+                  var repeatedWake = matchWakeWord(liveText);
+                  if (repeatedWake) sendToMain('wake:detected', {
+                    wakePhrase: repeatedWake.wakePhrase, rawText: liveText,
+                    command: '', sessionId: activeSessionId, timestamp: lastWakeTime
+                  });
+                }
                 sendToMain('wake:partial-transcript', { text: liveText });
               }
             }
@@ -150,6 +221,7 @@
             log('★★★ MANUAL TEST OVERLAY TRIGGERED ★★★');
             sendToMain('wake:manual-test-overlay', {});
           } else if (msg.event === 'WAKE_ENGINE_READY') {
+            supportsFinal = msg.commandFinalization === true;
             log('Local Vosk engine confirmed READY: ' + (msg.data ? msg.data.model : 'OK'));
           }
         } catch (e) {
@@ -162,57 +234,117 @@
       };
 
       wakeWs.onclose = function() {
+        if (socket !== wakeWs) return;
+        pendingFinal?.complete(null);
+        supportsFinal = false;
         wsConnected = false;
         clearTimeout(wsReconnectTimer);
-        wsReconnectTimer = setTimeout(connectWakeWs, 2000);
+        wsReconnectTimer = setTimeout(connectWakeWs, 650);
       };
     } catch (e) {
       wsConnected = false;
       clearTimeout(wsReconnectTimer);
-      wsReconnectTimer = setTimeout(connectWakeWs, 2000);
+      wsReconnectTimer = setTimeout(connectWakeWs, 650);
     }
   }
+
+  // ── Wake Word Pattern Matcher ───────────────────────────────────
+  // Accept ALL phonetic Whisper STT aliases for "Nova" — including every
+  // Devanagari variant Whisper has been observed to produce in logs:
+  //   Latin:     nova, noah, novah, noba, nowa, noa, noha, nava, no va, lova, nuva
+  //   Devanagari: नोवा, नोआ, नौवा, नोभा, नवा, नोवाह, वोगा, लाओ, नोआ, हेवा, नोव
+  // Prefix: hey, hay, hi, hello, yo, okay, ok, wake up, wack up, woke up + Hindi
+  // Keep this contract aligned with backend/modules/wake_engine.py.
+
+  var NOVA_LATIN = 'nova|noah|novah|noba|nowa|noa|noha|nava|no\\s+va|know\\s+va|lova|nuva|noo\\s*va|no\\s*wa|novia|novae|novas';
+  var NOVA_DEVA  = '\u0928\u094b\u0935\u093e|\u0928\u094b\u0906|\u0928\u094c\u0935\u093e|\u0928\u094b\u092d\u093e|\u0928\u0935\u093e|\u0928\u094b\u0935\u093e\u0939|' +
+                   '\u0935\u094b\u0917\u093e|\u0932\u093e\u0913|\u0928\u094b\u0906|\u0939\u0947\u0935\u093e|\u0928\u094b\u0935|\u0928\u094b\u0935\u093e|\u0928\u094b\u0935\u093e|' +
+                   '\u0935\u094b\u0917\u093e|\u0932\u093e\u0913|\u0928\u094b\u0906|\u0928\u094b\u0935\u094b|\u0928\u094b\u0935\u0947|\u0928\u094b\u0935\u093e\u0902';
+  var WAKE_NAME_RE = '(?:' + NOVA_LATIN + '|' + NOVA_DEVA + ')';
+  var WAKE_PREFIX_WORDS = '(?:hey|hay|hi|hello|yo|okay|ok|okie|oh|ah|arre|are|mere|mera|meri|kuch|kuchh|sun|suno|bol|bolo|(?:wake|wack)\\s*up|wakeup|woke\\s*up|\u0939\u0947|\u0939\u093e\u092f|\u0939\u0947\u0932\u094b|\u0913\u0915\u0947|\u0935\u0947\u0915\\s*\u0905\u092a|\u0935\u0947\u0915\u092a|\u092e\u0947\u0930\u0947|\u092e\u0947\u0930\u093e|\u092e\u0947\u0930\u0940|\u0915\u0941\u091b|\u0938\u0941\u0928\u094b|\u0938\u0941\u0928|\u092c\u094b\u0932\u094b|\u092c\u094b\u0932|\u0905\u0930\u0947|\u0913\u0939|\u0913)';
+
+  var WAKE_PREFIX_RE = new RegExp(
+    '^(?:(?:' + WAKE_PREFIX_WORDS + '\\s+)*' + WAKE_NAME_RE + ')(?=$|[\\s,.!?:;])[\\s,.!?:;]*',
+    'i'
+  );
 
   function normalizeWakePhrase(text) {
     if (!text || typeof text !== 'string') return 'Hey Nova';
     var lower = text.toLowerCase().trim();
-    if (/\b(?:wake\s*up|wakeup)\b/i.test(lower) || lower.includes('वेकप')) {
+    if (/\b(?:wake\s*up|wakeup|wack\s*up|wackup|woke\s*up|walk\s*up|week\s*up|wait\s*up|make\s*up|pick\s*up|wake\s*of)\b/i.test(lower) || lower.includes('वेकप') || lower.includes('वेक अप') || lower.includes('उठ जाओ') || lower.includes('जाग जाओ')) {
       return 'Wake up Nova';
     }
-    if (/\b(?:ok|okay|okie)\b/i.test(lower)) {
+    if (/\b(?:ok|okay|okie)\b/i.test(lower) || lower.includes('ओके')) {
       return 'Okay Nova';
     }
-    if (/\b(?:hey|hay|hi|hello|oh|yo)\b/i.test(lower) || lower.includes('हे')) {
+    if (/\b(?:hey|hay|hi|hello|oh|yo)\b/i.test(lower) || lower.includes('हे') || lower.includes('हाय') || lower.includes('हेलो')) {
       return 'Hey Nova';
     }
     return 'Nova';
   }
 
+  function matchWakeWord(text) {
+    if (!text || typeof text !== 'string') return null;
+    var clean = text.trim();
+    var match = clean.match(WAKE_PREFIX_RE);
+    if (!match) return null;
+    return {
+      wakePhrase: normalizeWakePhrase(match[0]),
+      remainder: clean.slice(match[0].length).trim(),
+      fullText: clean
+    };
+  }
+
   function isWakeOnlyString(text) {
-    if (!text || typeof text !== 'string') return true;
-    var t = text.trim().toLowerCase().replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
-    if (t.length < 2) return true;
-    var pats = [
-      /^(?:hey|hay|hi|hello|oh|wake\s*up|yo|ok|okay|okie)?\s*(?:nova|noah|noba|nowa|novah|lova|नोवा|नौवा|नोभा)$/i,
-      /^(?:nova|noah|noba|nowa|novah|lova|नोवा)$/i,
-      /^(?:hey\s*nova|ok\s*nova|okay\s*nova|hi\s*nova|hello\s*nova|wake\s*up\s*nova|हे\s*नोवा)\b/i,
-    ];
-    return pats.some(function(p) { return p.test(t); });
+    if (!text || typeof text !== 'string' || !text.trim()) return true;
+    var trimmed = text.trim();
+    // Test if removing all wake words leaves nothing
+    var withoutWake = trimmed.replace(new RegExp('(?:(?:' + WAKE_PREFIX_WORDS + '\\s+)*' + WAKE_NAME_RE + ')[\\s,.!?:;]*', 'gi'), '').trim();
+    withoutWake = withoutWake.replace(/^[.,;:!?\\-_'"]+/, '').replace(/[.,;:!?\\-_'"]+$/, '').trim();
+    if (withoutWake.length === 0) return true;
+    var match = matchWakeWord(trimmed);
+    return !!match && !match.remainder;
   }
 
   function handleWakeDetected(wakeData) {
+    if (isPaused || isCommandCaptureActive || isLiveModeActive) return;
+    if (isSpeaking) {
+      if (wakeWs?.readyState === WebSocket.OPEN) wakeWs.send(JSON.stringify({type:'SET_MODE',mode:'STANDBY'}));
+      return;
+    }
+    // Validate raw recognition before trusting a canonicalized wake event.
+    var rawText = wakeData.rawText || wakeData.fullText || wakeData.wakePhrase || '';
+    var authorizedWake = matchWakeWord(rawText);
+    if (!authorizedWake) {
+      if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+        wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' }));
+      }
+      return;
+    }
     const now = Date.now();
     if (now - lastWakeTime < DEBOUNCE_MS) {
+      // The decoder changed mode before sending WAKE_DETECTED. Undo a rejected handoff.
+      if (wakeWs?.readyState === WebSocket.OPEN) wakeWs.send(JSON.stringify({type:'SET_MODE',mode:'STANDBY'}));
       log('Wake debounced — ignoring duplicate within ' + DEBOUNCE_MS + 'ms');
       return;
     }
     lastWakeTime = now;
 
-    var rawText = wakeData.rawText || wakeData.wakePhrase || 'hey nova';
-    var normPhrase = normalizeWakePhrase(rawText);
-    var rawCmd = (wakeData.command || '').trim();
+    var normPhrase = authorizedWake.wakePhrase;
+    var rawCmd = authorizedWake.remainder;
     var finalCmd = isWakeOnlyString(rawCmd) ? '' : rawCmd;
     activeSessionId = wakeData.sessionId || ('NOVA-WAKE-' + now);
+
+    // Present the preloaded desktop overlay on an accepted wake, before command capture setup.
+    sendToMain('wake:detected', {
+      wakePhrase: normPhrase,
+      rawText:    rawText,
+      command:    finalCmd,
+      confidence: wakeData.confidence || 0.98,
+      sessionId:  activeSessionId,
+      timestamp:  now,
+      engine:     wakeData.engine || 'VOSK_LOCAL_OFFLINE'
+    });
 
     console.log('[WAKE_AUDIO_RECEIVED] timestamp=' + now);
     console.log('[WAKE_DETECTOR_ACTIVE]');
@@ -225,12 +357,19 @@
     isCommandCaptureActive = true;
     waitingForPostWakeCommand = !finalCmd;
     isPaused = false;
-    isCapturing = false;
-    activePcm = [];
-    preRoll.length = 0;
+    // Local detection can arrive halfway through "Nova, open YouTube".
+    // Keep the current utterance so the command's first words survive.
+    if (wakeData.engine !== 'VOSK_LOCAL_OFFLINE') {
+      isCapturing = false;
+      activePcm = [];
+      preRoll.length = 0;
+    }
 
     if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
-      try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'COMMAND' })); } catch (_) {}
+      // Vosk has already recognized the beginning of this same utterance.
+      // Keep those display words across the existing command-mode reset.
+      try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'COMMAND',
+        preserveTranscript: wakeData.engine === 'VOSK_LOCAL_OFFLINE' })); } catch (_) {}
     }
 
     if (!finalCmd) {
@@ -252,22 +391,27 @@
         }
       }, 10000);
     } else {
-      // Same-breath command: user said e.g. "Hey Nova YouTube kholo"
+      // Same-breath command: user said e.g. "Wake up Nova YouTube kholo"
       log('Same-breath wake + command initial: "' + finalCmd + '"');
+      pendingWakeCommand = finalCmd;
+      const session = activeSessionId;
+      clearTimeout(postWakeTimeout);
+      postWakeTimeout = setTimeout(function() {
+        if (session !== activeSessionId || isPaused || isSpeaking || isCapturing || isTranscribing || !pendingWakeCommand) return;
+        const command = pendingWakeCommand;
+        pendingWakeCommand = '';
+        if (!isLiveModeActive) isCommandCaptureActive = false;
+        sendToMain('wake:command-captured', {command, rawText, sessionId: session, timestamp: Date.now()});
+      }, COMMAND_SILENCE_SHORT_MS);  // Same-breath commands use fast timeout
     }
 
-    sendToMain('wake:detected', {
-      wakePhrase: normPhrase,
-      rawText:    rawText,
-      command:    finalCmd,
-      confidence: wakeData.confidence || 0.98,
-      sessionId:  activeSessionId,
-      timestamp:  now,
-      engine:     wakeData.engine || 'VOSK_LOCAL_OFFLINE'
-    });
+
   }
 
   function sendToMain(channel, data) {
+    if (['wake:partial-transcript', 'wake:vad-state', 'wake:timeout'].includes(channel)) {
+      data = { ...data, sessionId: activeSessionId };
+    }
     try {
       if (window.__novaWakeIPC && typeof window.__novaWakeIPC.send === 'function') {
         window.__novaWakeIPC.send(channel, data);
@@ -350,63 +494,7 @@
   }
 
   // ── Wake Word Pattern Matcher ───────────────────────────────────
-  // Strictly canonical wake phrases: Hey Nova, Nova, Okay Nova, Wake up Nova (and Devanagari equivalents)
-  var WAKE_EXACT = [
-    'nova', 'hey nova', 'ok nova', 'okay nova',
-    'wake up nova', 'wakeup nova', 'wake up, nova',
-    'हे नोवा', 'नोवा', 'ओके नोवा', 'वेक अप नोवा'
-  ];
-
-  // Regex: matches canonical wake phrase prefix
-  var WAKE_PREFIX_RE = /^(?:hey|ok|okay|wake\s*up)?\s*(?:nova|नोवा)[,.\s]*/i;
-  var WAKE_INLINE_RE = /(?:^|\b)(?:hey\s*nova|ok\s*nova|okay\s*nova|wake\s*up\s*nova|हे\s*नोवा)\b/i;
-
-  function matchWakeWord(text) {
-    if (!text || typeof text !== 'string') return null;
-    var clean = text.trim().replace(/[.!?]+$/, '').trim();
-    var lower = clean.toLowerCase();
-    var canonical = normalizeWakePhrase(lower);
-
-    // 1. Direct exact match (bare "Nova", "Hey Nova", etc.)
-    for (var ei = 0; ei < WAKE_EXACT.length; ei++) {
-      if (lower === WAKE_EXACT[ei] || lower === WAKE_EXACT[ei] + '.') {
-        log('Exact wake match: "' + lower + '" → "' + canonical + '"');
-        return { wakePhrase: canonical, remainder: '', fullText: clean };
-      }
-    }
-
-    // 2. Hindi/Devanagari strict match (requires "नोवा")
-    if (clean.includes('नोवा')) {
-      log('Hindi wake match in: "' + lower + '"');
-      var hindiRemainder = clean.replace(/^(?:हे|ओके|वेक\s*अप)?\s*नोवा[,.\s]*/g, '').trim();
-      return { wakePhrase: canonical, remainder: isWakeOnlyString(hindiRemainder) ? '' : hindiRemainder, fullText: clean };
-    }
-
-    // 3. Prefix match: "Hey Nova, open chrome" → phrase="Hey Nova", remainder="open chrome"
-    var prefixMatch = clean.match(WAKE_PREFIX_RE);
-    if (prefixMatch && prefixMatch[0].length > 0) {
-      var remainder1 = clean.slice(prefixMatch[0].length).trim().replace(/^[,.\s]+/, '');
-      log('Prefix wake match in: "' + lower + '" → "' + canonical + '"');
-      return { wakePhrase: canonical, remainder: isWakeOnlyString(remainder1) ? '' : remainder1, fullText: clean };
-    }
-
-    // 4. Inline substring match
-    var inlineMatch = clean.match(WAKE_INLINE_RE);
-    if (inlineMatch) {
-      var remainder2 = clean.replace(inlineMatch[0], '').trim().replace(/^[,.\s]+/, '');
-      log('Inline wake match in: "' + lower + '" → "' + canonical + '"');
-      return { wakePhrase: canonical, remainder: isWakeOnlyString(remainder2) ? '' : remainder2, fullText: clean };
-    }
-
-    // 5. Distinct keyword presence: strictly requires standalone "nova"
-    if (/\b(?:nova)\b/i.test(clean)) {
-      log('Keyword wake match in: "' + lower + '" → "' + canonical + '"');
-      var kwRemainder = clean.replace(/.*?\b(?:hey\s*nova|ok\s*nova|okay\s*nova|wake\s*up\s*nova|nova)[,.\s]*/i, '').trim();
-      return { wakePhrase: canonical, remainder: isWakeOnlyString(kwRemainder) ? '' : kwRemainder, fullText: clean };
-    }
-
-    return null;
-  }
+  // (Wake Word Pattern Matcher and regexes moved above handleWakeDetected)
 
   // ── Anti-Hallucination Filter ─────────────────────────────────────
   // Whisper commonly hallucinates these when given silence/noise
@@ -419,11 +507,17 @@
     /^you$/i, /^so$/i, /^and$/i, /^the$/i, /^i$/i, /^a$/i,
     /^um$/i, /^uh$/i, /^hmm$/i, /^huh$/i,
     /^\.+$/i, /^,+$/i, /^\s*$/,
-    // Vietnamese/Chinese/other language hallucinations
+    // Vietnamese/Chinese/Korean/Japanese hallucinations
     /subscribe.*kênh/i, /cho\s*kênh/i, /không\s*bỏ/i,
     /請訂閱/i, /感謝/i, /謝謝/i,
-    // Any text that's obviously not English or Hindi
+    // Any text that's obviously not English or Hindi (CJK, Korean, Arabic etc.)
     /^[\u3000-\u9FFF\uAC00-\uD7AF]+$/,
+    // Spanish/Portuguese/French hallucinations (Whisper in auto-mode picks these up as room noise)
+    /^[¿¡]/, /^gracias/i, /^apoio/i, /^merci/i, /^bonjour/i,
+    /^qué/i, /^más\s+te/i, /^lo\s+que/i, /^first,\s*first\s*blood/i,
+    /^energy,\s*energy/i, /^ameel/i, /^deheganfand/i,
+    // Short single foreign words that are clearly not wake phrases
+    /^[a-z]{2,8}\.$/ // Short ending-with-period hallucination (e.g. "Apoio.", "Gracias.")
   ];
 
   function isHallucination(text) {
@@ -437,53 +531,11 @@
   }
 
   // ── STT Transcriber ─────────────────────────────────────────────
-  async function transcribeAudio(wavBlob) {
+  async function transcribeAudio(wavBlob, isCommandMode) {
     sttCallCount++;
     log('STT attempt #' + sttCallCount + ' (blob size: ' + wavBlob.size + ' bytes)');
 
-    // Try Groq with English first, then Hindi
-    var languages = ['en', 'hi'];
-    for (var li = 0; li < languages.length; li++) {
-      var lang = languages[li];
-      try {
-        var formData = new FormData();
-        formData.append('file', wavBlob, 'wake.wav');
-        formData.append('model', 'whisper-large-v3-turbo');
-        formData.append('temperature', '0');
-        formData.append('language', lang);
-        formData.append('prompt', 'Hey Nova, Nova, Okay Nova, Wake up Nova, Hi Nova, Hello Nova, हे नोवा, नोवा');
-
-        var resp = await fetch(GROQ_STT_URL, {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + GROQ_API_KEY },
-          body: formData,
-          signal: AbortSignal.timeout(12000),
-        });
-
-        if (resp.ok) {
-          var data = await resp.json();
-          var text = (data.text || '').trim();
-          log('Groq STT [' + lang + '] result: "' + text + '"');
-
-          if (text && !isHallucination(text)) {
-            sttSuccessCount++;
-            return text;
-          }
-          if (text) {
-            log('Groq [' + lang + '] result filtered as hallucination');
-          }
-        } else {
-          var errText = await resp.text().catch(function() { return ''; });
-          warn('Groq STT [' + lang + '] HTTP ' + resp.status + ': ' + errText.slice(0, 200));
-          break; // Don't retry on HTTP errors (rate limit, auth, etc.)
-        }
-      } catch (err) {
-        warn('Groq [' + lang + '] failed: ' + err.message);
-        break; // Don't retry on network errors
-      }
-    }
-
-    // 2. Local Python Backend STT Fallback
+    // Local backend owns provider credentials and offline recognition.
     try {
       var arrayBuffer = await wavBlob.arrayBuffer();
       var bytes = new Uint8Array(arrayBuffer);
@@ -493,18 +545,30 @@
       }
       var base64 = btoa(binary);
 
-      var resp2 = await fetch(BACKEND_STT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      var data2 = null;
+      if (window.__novaWakeIPC && typeof window.__novaWakeIPC.sttTranscribe === 'function') {
+        data2 = await window.__novaWakeIPC.sttTranscribe({
           audio_base64: 'data:audio/wav;base64,' + base64,
-          filename: 'wake.wav',
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+          filename: 'wake.wav', preferLocal: !isCommandMode, language: isCommandMode ? null : 'en',
+        });
+      } else {
+        var resp2 = await fetch(BACKEND_STT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audio_base64: 'data:audio/wav;base64,' + base64,
+            filename: 'wake.wav', preferLocal: !isCommandMode, language: isCommandMode ? null : 'en',
+          }),
+          signal: AbortSignal.timeout(isCommandMode ? 15000 : 4000),
+        });
+        if (resp2.ok) {
+          data2 = await resp2.json();
+        } else {
+          warn('Backend STT HTTP ' + resp2.status);
+        }
+      }
 
-      if (resp2.ok) {
-        var data2 = await resp2.json();
+      if (data2 && data2.success !== false) {
         // Backend returns: { text: "raw", clean_text: "normalized", success: true }
         // Use raw text for wake matching — clean_text may filter out "Nova"
         var text2 = (data2.text || data2.clean_text || data2.transcription || '').trim();
@@ -513,8 +577,6 @@
           sttSuccessCount++;
           return text2;
         }
-      } else {
-        warn('Backend STT HTTP ' + resp2.status);
       }
     } catch (backendErr) {
       warn('Backend fallback failed: ' + backendErr.message);
@@ -525,17 +587,27 @@
   }
 
   // ── Utterance Processing ────────────────────────────────────────
-  async function processUtterance(pcmChunks, sampleRate) {
-    if (!pcmChunks || pcmChunks.length === 0) return;
-
-    if (isTranscribing) {
-      log('Transcription already in progress — skipping concurrent utterance');
-      return;
+  function hasSustainedSpeech(pcmChunks, sampleRate) {
+    // Silence padding must not dilute a short name. Require at least 120ms
+    // above the existing voice threshold so a single click is insufficient.
+    let voicedSamples = 0;
+    for (const chunk of pcmChunks) {
+      if (computeAverageRMS([chunk]) >= BASE_RMS_THRESHOLD) voicedSamples += chunk.length;
     }
+    return voicedSamples / sampleRate >= 0.12;
+  }
 
-    // Check minimum average energy — if too quiet, it's noise
+  async function processUtterance(pcmChunks, sampleRate) {
+    if (isSpeaking || isPaused) return;
+    const isCommandMode = !!(isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive);
+    const generation = captureGeneration;
+    if (!pcmChunks || pcmChunks.length === 0) return;
+    // Never send ambient recordings twice or run a second decoder over standby.
+    if (!isCommandMode && wsConnected) return;
+
+    // Check actual speech energy independently of pre-roll and trailing silence.
     const avgRms = computeAverageRMS(pcmChunks);
-    if (avgRms < MIN_UTTERANCE_RMS) {
+    if (avgRms < MIN_UTTERANCE_RMS && !hasSustainedSpeech(pcmChunks, sampleRate)) {
       log('Utterance too quiet (avgRMS=' + avgRms.toFixed(4) + ' < ' + MIN_UTTERANCE_RMS + ') — skipping STT');
       if (isCommandCaptureActive && !isLiveModeActive) {
         sendToMain('wake:vad-state', { state: 'LISTENING' });
@@ -543,27 +615,63 @@
       return;
     }
 
+    if (isTranscribing) {
+      pendingUtterance = { pcmChunks, sampleRate, generation, isCommandMode, at: Date.now() };
+      log('Recognition busy — retaining latest speech attempt');
+      return;
+    }
+
     isTranscribing = true;
     lastSttTime = Date.now();
 
     try {
-      const totalLen = pcmChunks.reduce((acc, c) => acc + c.length, 0);
-      const combined = new Float32Array(totalLen);
-      let offset = 0;
-      for (const chunk of pcmChunks) {
-        combined.set(chunk, offset);
-        offset += chunk.length;
+      // Commit the same bilingual stream that produced the captions; fall back to REST STT if WS timed out or returned empty on sustained speech.
+      let text = isCommandMode && wsConnected ? await finishStream() : null;
+      if (generation !== captureGeneration || isPaused) return;
+      if (text === null || (!text && isCommandMode && hasSustainedSpeech(pcmChunks, sampleRate))) {
+        const combined = new Float32Array(pcmChunks.reduce((acc, c) => acc + c.length, 0));
+        let offset = 0;
+        for (const chunk of pcmChunks) {
+          combined.set(chunk, offset);
+          offset += chunk.length;
+        }
+        const downsampled = downsampleBuffer(combined, sampleRate, 16000);
+        const restText = await transcribeAudio(encodeWAV(downsampled, 16000), isCommandMode);
+        if (restText) text = restText;
       }
-
-      const downsampled = downsampleBuffer(combined, sampleRate, 16000);
-      const wavBlob = encodeWAV(downsampled, 16000);
-
-      log('Processing utterance: ' + pcmChunks.length + ' chunks, ' + totalLen + ' samples, avgRMS=' + avgRms.toFixed(4) + ', duration=' + (totalLen / sampleRate * 1000).toFixed(0) + 'ms');
-
-      const text = await transcribeAudio(wavBlob);
+      if (generation !== captureGeneration || isPaused || (!isCommandMode && isCommandCaptureActive)) return;
       if (!text) {
         log('No text from STT');
+        if (isCommandMode && pendingWakeCommand) {
+          const command = pendingWakeCommand;
+          pendingWakeCommand = '';
+          clearTimeout(postWakeTimeout);
+          waitingForPostWakeCommand = false;
+          if (!isLiveModeActive) isCommandCaptureActive = false;
+          sendToMain('wake:command-captured', {
+            command,
+            rawText: command,
+            isLiveMode: isLiveModeActive,
+            sessionId: activeSessionId || ('CMD-' + Date.now()),
+            timestamp: Date.now()
+          });
+          return;
+        }
         if (isCommandCaptureActive && !isLiveModeActive) {
+          waitingForPostWakeCommand = true;
+          clearTimeout(postWakeTimeout);
+          postWakeTimeout = setTimeout(function() {
+            if (waitingForPostWakeCommand && !isLiveModeActive) {
+              waitingForPostWakeCommand = false;
+              isCommandCaptureActive = false;
+              isCapturing = false;
+              activePcm = [];
+              sendToMain('wake:timeout', {});
+              if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+                try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' })); } catch (_) {}
+              }
+            }
+          }, 10000);
           sendToMain('wake:vad-state', { state: 'LISTENING' });
         }
         return;
@@ -572,10 +680,23 @@
       log('Transcribed: "' + text + '"');
 
       // ── Path A: User Command Capture (Post-Wake or Live Mode) ─────
-      if (isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive) {
+      if (isCommandMode) {
         // Clean any accidental wake word repetition at start ("Hey Nova YouTube kholo" -> "YouTube kholo")
         var cleanCmd = text.replace(WAKE_PREFIX_RE, '').trim();
         cleanCmd = cleanCmd.replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
+        if (pendingWakeCommand) {
+          // The final recording can include the same words as the early wake partial.
+          // Prefer that complete transcription; otherwise join overlapping fragments once.
+          const prefix = pendingWakeCommand.trim().split(/\s+/);
+          const tail = isWakeOnlyString(cleanCmd) ? [] : cleanCmd.split(/\s+/).filter(Boolean);
+          let overlap = Math.min(prefix.length, tail.length);
+          while (overlap && prefix.slice(-overlap).join(' ').toLowerCase() !== tail.slice(0, overlap).join(' ').toLowerCase()) overlap--;
+          if (!WAKE_PREFIX_RE.test(text) || !tail.length) {
+            cleanCmd = prefix.concat(tail.slice(overlap)).join(' ');
+          }
+          pendingWakeCommand = '';
+          clearTimeout(postWakeTimeout);
+        }
 
         // If after stripping, nothing is left or only wake phrase, do NOT send as task
         if (isWakeOnlyString(cleanCmd) || cleanCmd.length < 2) {
@@ -626,11 +747,27 @@
       }
     } finally {
       isTranscribing = false;
+      const pending = pendingUtterance;
+      pendingUtterance = null;
+      const commandModeNow = !!(isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive);
+      if (pending && pending.generation === captureGeneration &&
+          pending.isCommandMode === commandModeNow && Date.now() - pending.at < 10000 &&
+          !isSpeaking && !isPaused) {
+        void processUtterance(pending.pcmChunks, pending.sampleRate);
+      }
     }
   }
 
   function releaseMicrophoneHardware() {
     log('Releasing microphone hardware...');
+    if (processorNode) {
+      try { processorNode.onaudioprocess = null; processorNode.disconnect(); } catch (_) {}
+      processorNode = null;
+    }
+    if (sourceNode) {
+      try { sourceNode.disconnect(); } catch (_) {}
+      sourceNode = null;
+    }
     if (audioStream) {
       try {
         audioStream.getTracks().forEach(function(t) { t.stop(); });
@@ -641,9 +778,19 @@
 
   // ── Audio Engine Setup ──────────────────────────────────────────
   async function initAudioEngine() {
+    if (audioInitInProgress || isPaused) return;
+    audioInitInProgress = true;
     try {
       log('Initializing audio hardware & Web Audio VAD with 4s endpointing...');
 
+      if (processorNode) {
+        try { processorNode.onaudioprocess = null; processorNode.disconnect(); } catch (_) {}
+        processorNode = null;
+      }
+      if (sourceNode) {
+        try { sourceNode.disconnect(); } catch (_) {}
+        sourceNode = null;
+      }
       if (audioStream) {
         try { audioStream.getTracks().forEach(function(t) { t.stop(); }); } catch (_) {}
       }
@@ -660,6 +807,7 @@
         }
       });
 
+      if (isPaused) { releaseMicrophoneHardware(); return; }
       const tracks = audioStream.getAudioTracks();
       log('Microphone acquired: ' + tracks.length + ' track(s)');
       if (tracks[0]) {
@@ -674,9 +822,10 @@
       log('AudioContext: sampleRate=' + audioContext.sampleRate + ', state=' + audioContext.state);
 
       sourceNode = audioContext.createMediaStreamSource(audioStream);
-      processorNode = audioContext.createScriptProcessor(4096, 1, 1);
+      processorNode = audioContext.createScriptProcessor(2048, 1, 1);
 
       processorNode.onaudioprocess = function(e) {
+        lastAudioFrameAt = Date.now();
         const input = e.inputBuffer.getChannelData(0);
         frameCount++;
 
@@ -689,30 +838,18 @@
 
         // AEC Guard: Nova TTS is currently speaking output
         if (isSpeaking) {
-          // Barge-in detection: if user speaks firmly/loudly over Nova
-          if (rms >= BARGE_IN_THRESHOLD) {
+          // Allow sustained loud user speech during active interaction to trigger acoustic barge-in
+          if ((isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive) && (Date.now() - speakingStartedAt > 300) && rms >= Math.max(BARGE_IN_THRESHOLD, 0.095)) {
             bargeInCandidateFrames++;
-            if (bargeInCandidateFrames >= 3) {
-              log('[Barge-In] User voice interrupted Nova TTS (rms=' + rms.toFixed(4) + ')');
-              isSpeaking = false;
+            if (bargeInCandidateFrames >= 4) {
+              log('Acoustic barge-in triggered (rms=' + rms.toFixed(4) + ')');
               bargeInCandidateFrames = 0;
-              sendToMain('wake:barge-in', {});
-              // Transition immediately to command capture
-              isCommandCaptureActive = true;
-              isCapturing = true;
-              speechStartMs = Date.now();
-              lastSpeechMs = Date.now();
-              activePcm = [new Float32Array(input)];
-              sendToMain('wake:vad-state', { state: 'USER_SPEAKING' });
-              return;
+              stopAllSpeechAudioRef();
+              sendToMain('wake:barge-in', { sessionId: activeSessionId });
             }
           } else {
-            bargeInCandidateFrames = Math.max(0, bargeInCandidateFrames - 1);
+            bargeInCandidateFrames = 0;
           }
-
-          // While Nova is speaking, maintain circular pre-roll only
-          preRoll.push(new Float32Array(input));
-          if (preRoll.length > PRE_ROLL_MAX) preRoll.shift();
           return;
         }
 
@@ -724,16 +861,16 @@
         }
 
         // Adaptive noise floor calibration (tracks ambient quiet vs noisy environments ONLY during silence/user speech)
-        runningNoiseFloor = runningNoiseFloor * 0.98 + Math.min(rms, 0.04) * 0.02;
+        if (!isCapturing) runningNoiseFloor = runningNoiseFloor * 0.98 + Math.min(rms, 0.04) * 0.02;
         // Soft speech detection: threshold adapts down to 0.020 in quiet room, scales up if background noise is high
         const dynamicThreshold = Math.max(BASE_RMS_THRESHOLD, Math.min(0.045, runningNoiseFloor * 2.2));
 
         // Real-time visualizer reactivity during command capture or listening
-        if ((isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive || isCapturing) && frameCount % 2 === 0) {
-          sendToMain('wake:audio-level', { volume: Math.min(1.0, rms * 7.5) });
+        if ((isCommandCaptureActive || waitingForPostWakeCommand || isLiveModeActive || isCapturing)) {
+          sendToMain('wake:audio-level', { volume: Math.min(1, Math.sqrt(Math.max(0, rms - runningNoiseFloor * .55) * 5)) });
         }
 
-        // ── Stream to Local Offline Vosk Engine (<10ms latency) ──
+        // ── Stream to local wake and command decoders ──
         if (wsConnected && wakeWs && wakeWs.readyState === WebSocket.OPEN) {
           try {
             const downsampled = downsampleBuffer(input, audioContext.sampleRate, 16000);
@@ -749,12 +886,14 @@
         }
 
         const now = Date.now();
-        const isVoiceActive = rms >= dynamicThreshold;
+        const isVoiceActive = rms >= dynamicThreshold && (!isCapturing || now - speechStartMs < MAX_COMMAND_UTTERANCE_MS);
 
         // Select endpoint timeout based on mode:
         // Command mode requires explicit ~4000ms of true silence before finalizing.
         // Standby wake word isolation uses ~600ms silence.
-        const currentSilenceTimeout = isCommandCaptureActive ? COMMAND_SILENCE_TIMEOUT_MS : WAKE_SILENCE_TIMEOUT_MS;
+        const currentSilenceTimeout = isCommandCaptureActive
+          ? (isQuickTask(fastLivePartial) ? 750 : COMMAND_SILENCE_LONG_MS)
+          : WAKE_SILENCE_TIMEOUT_MS;
         const currentMaxDuration    = isCommandCaptureActive ? MAX_COMMAND_UTTERANCE_MS    : MAX_WAKE_UTTERANCE_MS;
         const currentMinDuration    = isCommandCaptureActive ? MIN_COMMAND_UTTERANCE_MS    : MIN_WAKE_UTTERANCE_MS;
 
@@ -774,7 +913,9 @@
 
           if (!isCapturing) {
             isCapturing = true;
+            captureSocket = wsConnected ? wakeWs : null;
             speechStartMs = now;
+            fastLivePartial = "";
             activePcm = [];
             // Prepend pre-roll buffer to preserve the first consonant
             for (var bi = 0; bi < preRoll.length; bi++) {
@@ -807,7 +948,7 @@
               sendToMain('wake:vad-state', {
                 state: 'WAITING_FOR_ENDPOINT',
                 silenceElapsedMs: silenceDuration,
-                remainingMs: Math.max(0, COMMAND_SILENCE_TIMEOUT_MS - silenceDuration)
+                remainingMs: Math.max(0, currentSilenceTimeout - silenceDuration)
               });
             }
 
@@ -821,7 +962,7 @@
 
               if (totalUtteranceDuration >= currentMinDuration && pcmToProcess.length > 0) {
                 if (isCommandCaptureActive) {
-                  sendToMain('wake:vad-state', { state: 'PROCESSING' });
+                  sendToMain('wake:vad-state', { state: 'FINALIZING' });
                 }
                 processUtterance(pcmToProcess, audioContext.sampleRate);
               } else {
@@ -849,8 +990,45 @@
       warn('Failed to initialize audio engine: ' + err.message);
       sendToMain('wake:error', { reason: 'MIC_INITIALIZATION_FAILED', message: err.message });
       setTimeout(initAudioEngine, 3000);
+    } finally {
+      audioInitInProgress = false;
     }
   }
+
+  // A non-null MediaStream may contain ended tracks after device/sleep changes.
+  // Recover hardware without creating parallel microphone initialization calls.
+  function checkAudioHealth() {
+    if (isPaused) return;
+    if (wakeWs && Date.now() - socketActivity > 10000) {
+      const stale = wakeWs;
+      wakeWs = null;
+      wsConnected = supportsFinal = false;
+      pendingFinal?.complete(null);
+      try { stale.close(); } catch {}
+      connectWakeWs();
+    } else if (wsConnected && wakeWs?.readyState === WebSocket.OPEN) {
+      try { wakeWs.send(JSON.stringify({type:'ping'})); } catch {}
+    }
+    if (audioInitInProgress) return;
+    const tracks = audioStream ? audioStream.getAudioTracks() : [];
+    const hasLiveTrack = tracks.some(track => track.readyState === 'live' && track.enabled);
+    if (!hasLiveTrack || !audioContext || audioContext.state === 'closed') {
+      initAudioEngine();
+    } else if (lastAudioFrameAt && Date.now() - lastAudioFrameAt > 8000) {
+      log('Audio pipeline stalled >8s — reinitializing audio engine');
+      initAudioEngine();
+    } else if (audioContext.state === 'suspended') {
+      audioContext.resume().catch(function() {});
+    }
+  }
+
+  window.__novaWakeDiagnostics = function() {
+    return { sessionId:activeSessionId, listening:isCommandCaptureActive, live:isLiveModeActive,
+      paused:isPaused, speaking:isSpeaking, transcribing:isTranscribing, wsConnected:wsConnected,
+      audioState:audioContext ? audioContext.state : null, frames:frameCount,
+      frameAgeMs:lastAudioFrameAt ? Date.now()-lastAudioFrameAt : null,
+      tracks:audioStream ? audioStream.getAudioTracks().map(t=>({state:t.readyState,muted:t.muted,enabled:t.enabled})) : [] };
+  };
 
   // ── IPC Listeners (from main process) ───────────────────────────
   function setupIPCListeners() {
@@ -866,7 +1044,8 @@
       log('Wake listener enabled / resumed to standby');
       console.log('[WAKE_ENGINE_RESET]');
       console.log('[WAKE_ENGINE_REARMING]');
-      isCommandCaptureActive = false;
+      const preserveLive = isLiveModeActive;
+      isCommandCaptureActive = preserveLive;
       waitingForPostWakeCommand = false;
       isPaused    = false;
       isSpeaking  = false;
@@ -879,8 +1058,8 @@
         connectWakeWs();
       } else {
         try {
-          wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' }));
-          wakeWs.send(JSON.stringify({ type: 'RESET' }));
+          wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: preserveLive ? 'COMMAND' : 'STANDBY' }));
+
         } catch (_) {}
       }
       setTimeout(function() {
@@ -898,6 +1077,11 @@
     window.__novaWakeIPC.on('wake:reset-to-standby', function() {
       log('Authoritative reset to standby received');
       clearTimeout(postWakeTimeout);
+      captureGeneration++;
+      pendingFinal?.complete(null);
+      pendingWakeCommand = '';
+      pendingUtterance = null;
+      activeSessionId = null;
       isCommandCaptureActive = false;
       waitingForPostWakeCommand = false;
       isLiveModeActive = false;
@@ -908,6 +1092,10 @@
       preRoll.length = 0;
       bargeInCandidateFrames = 0;
       runningNoiseFloor = 0.012;
+      if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+        wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' }));
+
+      }
       if (audioContext && audioContext.state === 'suspended') {
         audioContext.resume().catch(function() {});
       }
@@ -917,6 +1105,16 @@
     window.__novaWakeIPC.on('wake:disable', function() {
       log('Wake listener paused / disabled');
       isPaused    = true;
+      clearTimeout(postWakeTimeout);
+      captureGeneration++;
+      pendingFinal?.complete(null);
+      pendingUtterance = null;
+      pendingWakeCommand = '';
+      isCommandCaptureActive = waitingForPostWakeCommand = isLiveModeActive = false;
+      activeSessionId = null;
+      preRoll.length = 0;
+      releaseMicrophoneHardware();
+      if (audioContext && audioContext.state !== 'closed') audioContext.close().catch(() => {});
       isCapturing = false;
       activePcm   = [];
       sendToMain('wake:disabled', {});
@@ -924,7 +1122,10 @@
 
     // AEC Guard — Nova TTS started speaking
     var aecWatchdog = null;
+    var speechEpoch = 0;
     window.__novaWakeIPC.on('wake:nova-speaking-start', function() {
+      speechEpoch++;
+      speakingStartedAt = Date.now();
       log('AEC guard ON (Nova speaking)');
       isSpeaking  = true;
       isCapturing = false;
@@ -933,7 +1134,7 @@
       clearTimeout(aecWatchdog);
       // Safety watchdog: reset after 20s max if speaking-done event is dropped
       aecWatchdog = setTimeout(function() {
-        if (isSpeaking) {
+        if (isSpeaking && !activePuterAudio && !activeMp3Audio) {
           log('AEC guard watchdog expired — resetting isSpeaking to false');
           isSpeaking = false;
           runningNoiseFloor = 0.012;
@@ -943,10 +1144,12 @@
 
     // AEC Guard — Nova TTS finished speaking
     window.__novaWakeIPC.on('wake:nova-speaking-done', function() {
-      log('AEC guard OFF (Nova done speaking, settling 350ms)');
+      const generation = captureGeneration;
+      const epoch = speechEpoch;
+      log('AEC guard OFF (Nova done speaking, settling 120ms)');
       clearTimeout(aecWatchdog);
-      // 350ms acoustic settling period to clear room reverberation
       setTimeout(function() {
+        if (generation !== captureGeneration || epoch !== speechEpoch || activeMp3Audio || activePuterAudio) return;
         isSpeaking = false;
         preRoll.length = 0;
         bargeInCandidateFrames = 0;
@@ -957,9 +1160,21 @@
           isPaused = false;
           isCapturing = false;
           activePcm = [];
-          sendToMain('wake:vad-state', { state: 'LISTENING' });
+          if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+            try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'COMMAND' })); } catch (_) {}
+          }
+          sendToMain('wake:vad-state', { state: 'LIVE_LISTENING' });
         }
-      }, 350);
+      }, 120);
+    });
+
+    window.__novaWakeIPC.on('wake:system-resume', function() {
+      log('System resume event received — verifying wake audio & WebSocket');
+      lastAudioFrameAt = Date.now() - 9000;
+      if (!isPaused) {
+        if (!wakeWs || wakeWs.readyState !== WebSocket.OPEN) connectWakeWs();
+        checkAudioHealth();
+      }
     });
 
     // Live Mode state synchronization
@@ -970,15 +1185,22 @@
         waitingForPostWakeCommand = false;
         isCommandCaptureActive = true;
         isPaused = false;
+        if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+          try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'COMMAND' })); } catch (_) {}
+        }
       } else {
         if (!isCapturing) {
           isCommandCaptureActive = false;
+          if (wakeWs && wakeWs.readyState === WebSocket.OPEN) {
+            try { wakeWs.send(JSON.stringify({ type: 'SET_MODE', mode: 'STANDBY' })); } catch (_) {}
+          }
         }
       }
     });
 
     // ── Canonical Puter.js TTS Playback Manager & Audio Host ───────────
     var activePuterAudio = null;
+    var playbackGeneration = 0;
     var puterAmpInterval = null;
     var puterLoadPromise = null;
 
@@ -1003,40 +1225,11 @@
       return approved.some(function(a) { return low.indexOf(a) !== -1; });
     }
 
-    function ensurePuterLoaded() {
-      if (typeof window.puter !== 'undefined' && window.puter.ai && typeof window.puter.ai.txt2speech === 'function') {
-        return Promise.resolve(true);
-      }
-      if (puterLoadPromise) return puterLoadPromise;
-
-      puterLoadPromise = new Promise(function(resolve) {
-        var existingScript = document.getElementById('puter-js-sdk');
-        if (!existingScript) {
-          existingScript = document.createElement('script');
-          existingScript.id = 'puter-js-sdk';
-          existingScript.src = 'https://js.puter.com/v2/';
-          document.head.appendChild(existingScript);
-        }
-
-        var checkCount = 0;
-        var checkInterval = setInterval(function() {
-          checkCount++;
-          if (typeof window.puter !== 'undefined' && window.puter.ai && typeof window.puter.ai.txt2speech === 'function') {
-            clearInterval(checkInterval);
-            log('[PUTER_TTS] Puter.js SDK confirmed ready');
-            resolve(true);
-          } else if (checkCount > 50) { // 5s timeout cap
-            clearInterval(checkInterval);
-            warn('[PUTER_TTS] Puter.js SDK load timed out');
-            resolve(false);
-          }
-        }, 100);
-      });
-      return puterLoadPromise;
-    }
+    function ensurePuterLoaded() { return Promise.resolve(false); }
 
     // Handle Puter TTS speak request from NovaVoiceManager
     window.__novaWakeIPC.on('tts:puter-speak', async function(data) {
+      const playbackToken = playbackGeneration;
       log('[PUTER_TTS] Synthesis requested (id=' + (data?.id || 'none') + ', len=' + (data?.text || '').length + ')');
       data = data || {};
       var text = data.text || '';
@@ -1058,6 +1251,7 @@
 
       // Check Puter library availability with automatic recovery
       var isReady = await ensurePuterLoaded();
+      if (playbackToken !== playbackGeneration) return;
       if (!isReady) {
         log('[PUTER_TTS ERROR] window.puter.ai.txt2speech not loaded or unavailable');
         sendToMain('tts:puter-speak-error', {
@@ -1096,6 +1290,7 @@
         });
 
         var audio = await Promise.race([synthPromise, timeoutPromise]);
+        if (playbackToken !== playbackGeneration) return;
 
         if (!audio || typeof audio.play !== 'function') {
           throw new Error('Puter txt2speech did not return a valid HTMLAudioElement');
@@ -1160,23 +1355,49 @@
     let activeMp3Audio = null;
     let mp3AmpInterval = null;
 
+    async function meterPlayingReply(audio, encoded) {
+      try {
+        const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+        const decoder = new OfflineAudioContext(1, 1, 24000);
+        const buffer = await decoder.decodeAudioData(bytes.buffer);
+        if (activeMp3Audio !== audio) return;
+        const samples = buffer.getChannelData(0);
+        mp3AmpInterval = setInterval(() => {
+          if (activeMp3Audio !== audio || audio.paused) return;
+          const from = Math.floor(audio.currentTime * buffer.sampleRate);
+          const end = Math.min(from + Math.ceil(buffer.sampleRate * .025), samples.length);
+          let sum = 0;
+          for (let i = from; i < end; i++) sum += samples[i] * samples[i];
+          const rms = Math.sqrt(sum / Math.max(1, end - from));
+          sendToMain('tts:audio-amplitude', { volume: audio.muted ? 0 : Math.min(1, rms * audio.volume * 4.5) });
+        }, 32);
+      } catch (_) { /* Metering is optional when the decoder is unavailable. */ }
+    }
+
     function stopAllSpeechAudio() {
+      playbackGeneration++;
       clearInterval(puterAmpInterval);
       clearInterval(mp3AmpInterval);
       if (activePuterAudio) {
+        activePuterAudio.onended = null;
+        activePuterAudio.onerror = null;
         try { activePuterAudio.pause(); } catch (_) {}
         activePuterAudio = null;
       }
       if (activeMp3Audio) {
+        activeMp3Audio.onended = null;
+        activeMp3Audio.onerror = null;
         try { activeMp3Audio.pause(); } catch (_) {}
         activeMp3Audio = null;
       }
       isSpeaking = false;
       sendToMain('tts:audio-amplitude', { volume: 0 });
     }
+    stopAllSpeechAudioRef = stopAllSpeechAudio;
 
     // Handle native MP3 audio playback from BackendTTSAdapter
     window.__novaWakeIPC.on('tts:play-mp3', async function(data) {
+      if (data?.sessionId && data.sessionId !== activeSessionId) return;
       log('[NATIVE_MP3_TTS] Audio playback requested (id=' + (data?.id || 'none') + ', base64Len=' + (data?.base64 || '').length + ')');
       data = data || {};
       var base64 = data.base64 || '';
@@ -1191,29 +1412,23 @@
       stopAllSpeechAudio();
 
       try {
-        var audio = new Audio('data:audio/mp3;base64,' + base64);
+        var audioMime = data.mimeType === 'audio/wav' ? 'audio/wav' : 'audio/mpeg';
+        var audio = new Audio('data:' + audioMime + ';base64,' + base64);
         activeMp3Audio = audio;
+        audio.onplaying = function() {
+          if (activeMp3Audio === audio) sendToMain('tts:mp3-playback-started', { id: id });
+        };
 
         // Activate AEC guard before audio begins
         isSpeaking = true;
         isCapturing = false;
         activePcm = [];
-        sendToMain('wake:nova-speaking-start', { id: id });
-
-        // Audio-reactive amplitude telemetry for HUD / overlay orb (pulsing every 50ms)
-        mp3AmpInterval = setInterval(function() {
-          if (!activeMp3Audio || activeMp3Audio.paused) return;
-          var volume = 0.32 + Math.random() * 0.44;
-          sendToMain('tts:audio-amplitude', { volume: volume });
-        }, 50);
 
         audio.onended = function() {
           log('[NATIVE_MP3_TTS] HTMLAudioElement playback complete (.onended) ✅ duration=' + audio.duration + 's');
           clearInterval(mp3AmpInterval);
           sendToMain('tts:audio-amplitude', { volume: 0 });
           activeMp3Audio = null;
-          isSpeaking = false;
-          sendToMain('wake:nova-speaking-done', { id: id });
           sendToMain('tts:mp3-playback-done', { id: id, duration: audio.duration });
         };
 
@@ -1222,12 +1437,12 @@
           clearInterval(mp3AmpInterval);
           sendToMain('tts:audio-amplitude', { volume: 0 });
           activeMp3Audio = null;
-          isSpeaking = false;
-          sendToMain('wake:nova-speaking-done', { id: id });
           sendToMain('tts:mp3-playback-error', { id: id, error: audio.error?.message || 'HTMLAudioElement playback error' });
         };
 
         await audio.play();
+        // Decode a separate copy for metering. The audible element keeps its original output.
+        void meterPlayingReply(audio, base64);
         log('[NATIVE_MP3_TTS] ▶ Native MP3 audio playback started successfully');
 
       } catch (err) {
@@ -1238,8 +1453,6 @@
           try { activeMp3Audio.pause(); } catch (_) {}
           activeMp3Audio = null;
         }
-        isSpeaking = false;
-        sendToMain('wake:nova-speaking-done', { id: id });
         sendToMain('tts:mp3-playback-error', { id: id, error: err.message || String(err) });
       }
     });
@@ -1248,7 +1461,6 @@
     window.__novaWakeIPC.on('tts:stop', function() {
       log('[TTS] Speech stop requested (barge-in)');
       stopAllSpeechAudio();
-      sendToMain('wake:nova-speaking-done', {});
     });
 
     // Voice Discovery
@@ -1279,9 +1491,19 @@
   });
 
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    let deviceChangeTimer = null;
     navigator.mediaDevices.addEventListener('devicechange', function() {
-      log('Audio device change detected — reinitializing...');
-      setTimeout(initAudioEngine, 800);
+      log('Audio device change detected — scheduling debounced refresh');
+      clearTimeout(deviceChangeTimer);
+      deviceChangeTimer = setTimeout(function() {
+        if (isPaused || audioInitInProgress) return;
+        if (isCapturing) {
+          // Avoid cutting off an active utterance unless the current stream ended
+          const live = audioStream && audioStream.getAudioTracks().some(t => t.readyState === 'live');
+          if (live) return;
+        }
+        initAudioEngine();
+      }, 800);
     });
   }
 
@@ -1291,6 +1513,7 @@
     setupIPCListeners();
     connectWakeWs();
     initAudioEngine();
+    setInterval(checkAudioHealth, 3000);
   }
 
   if (document.readyState === 'loading') {

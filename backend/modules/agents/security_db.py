@@ -25,6 +25,8 @@ logger = logging.getLogger("nova.security_db")
 
 # Default database file in backend root or custom path
 DEFAULT_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "nova_security_agent.db"))
+if os.environ.get("NOVA_USER_DATA"):
+    DEFAULT_DB_PATH = os.path.join(os.environ["NOVA_USER_DATA"], os.path.basename(DEFAULT_DB_PATH))
 
 _SECRET_PATTERNS = [
     re.compile(r"""(?i)["']?(password|passwd|pwd|secret|api_?key|token|bearer|auth|private_?key)["']?\s*[:=]\s*['"]?([^\s'"]{4,})['"]?"""),

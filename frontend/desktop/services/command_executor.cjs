@@ -15,7 +15,7 @@
 const http = require('http');
 const { exec, spawn } = require('child_process');
 
-const BACKEND_URL = 'http://127.0.0.1:8000';
+const backendOrigin = require('./local_endpoint.cjs').origin;
 
 /**
  * Normalizes user command text (Hinglish/English action keywords).
@@ -26,7 +26,7 @@ function cleanCommandText(text) {
   if (!text || typeof text !== 'string') return '';
   let t = text.trim();
   // Strip wake word prefixes
-  t = t.replace(/^(?:hey|hay|hi|hello|ok|okay|wake\s+up|yo|हे|अरे)?\s*(?:nova|noah|noba|nowa|novah|lova|नोवा)[,.\s]*/i, '');
+  t = t.replace(/^(?:hey|hay|hi|hello|ok|okay|wake\s+up|wack\s+up|wakeup|woke\s+up|yo|हे|अरे|वेक\s*अप)?\s*(?:novah|nova|noah|noba|nowa|lova|nava|नोवा)(?=$|[,!.?\s])[,!.?\s]*/i, '');
   t = t.replace(/^[.,;:!?\-_'"]+/, '').replace(/[.,;:!?\-_'"]+$/, '').trim();
   return t;
 }
@@ -78,12 +78,26 @@ function launchApp(appCmd) {
  * @param {object} options - { isLiveMode: boolean }
  */
 let _activeVoiceSessionId = null;
+let _voiceGeneration = 0;
+const _activeRequests = new Set();
 
 /**
  * Resets the voice session context (called when overlay is closed).
  */
 function resetVoiceSession() {
+  _voiceGeneration++;
+  const endedSession = _activeVoiceSessionId;
   _activeVoiceSessionId = null;
+  if (endedSession) {
+    const closeReq = http.request(`${backendOrigin()}/api/voice/interaction/${encodeURIComponent(endedSession)}/close`,
+      { method: 'POST', headers: {...(globalThis.process?.env?.NOVA_SESSION_TOKEN ? {'X-Nova-Session':globalThis.process.env.NOVA_SESSION_TOKEN} : {}),}, timeout: 3000 }, res => res.resume());
+    closeReq.on('error', err => console.warn('[CommandExecutor] Backend pause notification failed:', err.message));
+    closeReq.on('timeout', () => closeReq.destroy());
+    closeReq.end();
+  }
+  for (const req of _activeRequests) req.destroy();
+  _activeRequests.clear();
+  novaVoiceManager.stopCurrentSpeech();
   console.log('[CommandExecutor] Voice session context reset');
 }
 
@@ -96,8 +110,36 @@ function resetVoiceSession() {
  * @param {object} options - { isLiveMode: boolean, sessionId?: string }
  */
 async function executeCommand(rawCommand, overlayBridge, options = {}) {
+  const { wakeLifecycle } = require('./wake_lifecycle.cjs');
+  if (!options.sessionId || !wakeLifecycle.isSessionActive(options.sessionId)) return;
+  const generation = _voiceGeneration;
+  const isCurrent = () => generation === _voiceGeneration && wakeLifecycle.isSessionActive(options.sessionId);
+  const rawBridge = overlayBridge;
+  overlayBridge = {
+    ...rawBridge,
+    sendToOverlay: (...args) => { if (isCurrent()) rawBridge.sendToOverlay?.(...args); },
+    hideOverlay: (...args) => { if (isCurrent()) rawBridge.hideOverlay?.(...args); },
+    isCurrent,
+    sessionId: options.sessionId,
+  };
+  const { sendToOverlay, hideOverlay } = overlayBridge;
+  const isLive = !!options.isLiveMode;
   const cleaned = cleanCommandText(rawCommand);
   if (!cleaned || cleaned.length < 2) {
+    const isWakePhrase = /^(?:(?:hey|hay|hi|hello|ok|okay|wake\s*up|wack\s*up|wakeup|woke\s*up|yo|हे|अरे|वेक\s*अप)\s*)?(?:nova|noah|noba|nowa|novah|lova|nava|नोवा)?$/i.test(rawCommand.trim()) ||
+                         /^(?:wake\s*up|wack\s*up|wakeup|uth\s*jao|jaag\s*jao|jaago)$/i.test(rawCommand.trim());
+    if (isWakePhrase) {
+      console.log(`[CommandExecutor] Wake command detected: "${rawCommand}" — providing active verbal acknowledgement`);
+      const wakeGreeting = "Ji Boss! Main jaag gayi hoon aur sun rahi hoon. Boliye, kya help karoon?";
+      sendToOverlay('overlay:setTranscript', { text: "Listening: " + rawCommand });
+      sendToOverlay('overlay:setState', { state: 'THINKING', command: rawCommand });
+      speakResponse(wakeGreeting, () => {
+        if (wakeLifecycle && typeof wakeLifecycle.onSpeakingDone === 'function') {
+          wakeLifecycle.onSpeakingDone({ isLive: false });
+        }
+      }, overlayBridge, { isLiveMode: isLive });
+      return;
+    }
     console.log('[CommandExecutor] Empty or wake-only command — ignoring');
     return;
   }
@@ -110,9 +152,6 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
     }
   } catch (_) {}
 
-  const { sendToOverlay, hideOverlay } = overlayBridge;
-  const isLive = !!options.isLiveMode;
-
   // Session context management: preserve identical session ID across Live Mode turns
   if (isLive) {
     if (!_activeVoiceSessionId) {
@@ -122,12 +161,26 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
     _activeVoiceSessionId = options.sessionId || `wake_session_${Date.now()}`;
   }
   const currentSessionId = _activeVoiceSessionId;
+  const chatId = globalThis.novaConversationId || currentSessionId;
 
   console.log(`[CommandExecutor] Dispatching to Master Planner: "${cleaned}" (Session: ${currentSessionId}, LiveMode: ${isLive})`);
 
-  // Update overlay to show transcript and processing state ("Thinking...")
-  sendToOverlay('overlay:setTranscript', { text: cleaned });
-  sendToOverlay('overlay:setState', { state: 'PROCESSING', command: cleaned });
+  // Update overlay to show transcript and authoritative processing state
+  overlayBridge.commandToken = wakeLifecycle.beginCommand();
+  const simpleControl = /^(?:(?:please|zara)\s+)?(?:(?:turn |switch )?(?:on |off )?(?:blue\s*tooth|wi-?fi|ब्लूटूथ|वाईफाई)(?:\s+\S+){0,5}|(?:open|launch|start|खोलो)\s+\S+(?:\s+\S+)?|(?:\S+\s+){1,2}(?:kholo|open karo|खोलो)|(?:volume|awaaz)(?:\s+(?:up|down|badhao|kam(?:\s+karo)?|full|100(?:\s+percent)?))|battery(?:\s+(?:status|kitni hai|percent(?:age)?))?|full\s*screen|fullscreen|scroll(?: down| up| upar| neeche| niche)?|pause|resume|mute|unmute|(?:pehla|doosra|dusra|teesra|chautha|panchwa|first|second|third|fourth|fifth)\s+(?:wala|wali|video|result)(?:\s+(?:play|open|kholo|chalao))?)[.!?]*$/i.test(cleaned);
+  const thinkingState = simpleControl ? (isLive ? 'LIVE_EXECUTING' : 'EXECUTING')
+    : (isLive ? 'LIVE_THINKING' : 'THINKING');
+  let terminalHandled = false;
+  function reportInterrupted() {
+    if (terminalHandled || !isCurrent()) return;
+    terminalHandled = true;
+    const text = 'Task ka final result nahi mila. Nova ka connection aur task status check karna hoga.';
+    sendToOverlay('overlay:setTranscript', { text });
+    speakResponse(text, playback => handleTaskComplete(overlayBridge, isLive, playback), overlayBridge,
+      { isLiveMode: isLive, sessionId: options.sessionId, isCurrent });
+  }
+  sendToOverlay('overlay:setTranscript', { text: cleaned, newTurn: true });
+  sendToOverlay('overlay:setState', { state: thinkingState, command: cleaned });
 
   // Route through Nova Master Intelligence via backend /api/chat/stream (SSE)
   // This streaming endpoint feeds through the FULL pipeline:
@@ -136,24 +189,71 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
   try {
     const postData = JSON.stringify({
       message: cleaned,
-      session_id: currentSessionId,
+      session_id: chatId,
+      interaction_id: currentSessionId,
     });
 
     const req = http.request(
-      `${BACKEND_URL}/api/chat/stream`,
+      `${backendOrigin()}/api/chat/stream`,
       {
         method: 'POST',
-        headers: {
+        headers: {...(globalThis.process?.env?.NOVA_SESSION_TOKEN ? {'X-Nova-Session':globalThis.process.env.NOVA_SESSION_TOKEN} : {}),
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(postData),
         },
-        timeout: 45000,
+        timeout: 180000,
       },
       (res) => {
+        if (!isCurrent()) { res.destroy(); return; }
+        // Only an explicit unsupported endpoint is safe to replay. A broken
+        // stream may already have changed the computer.
+        if (res.statusCode === 404 || res.statusCode === 405) {
+          res.resume();
+          _fallbackToClassicChat(cleaned, currentSessionId, overlayBridge, isLive, chatId);
+          return;
+        }
+        if (res.statusCode >= 400) {
+          let errBody = '';
+          res.setEncoding?.('utf8');
+          res.on('data', (c) => { errBody += c; });
+          res.on('end', () => {
+            if (!isCurrent() || terminalHandled) return;
+            terminalHandled = true;
+            let detail = `Backend error (${res.statusCode})`;
+            try {
+              const parsed = JSON.parse(errBody);
+              detail = parsed.detail || parsed.message || parsed.error || detail;
+            } catch (_) {
+              if (errBody && errBody.trim().length < 240) detail = errBody.trim();
+            }
+            sendToOverlay('overlay:setTranscript', { text: detail, finalAnswer: true });
+            sendToOverlay('overlay:setState', { state: 'ERROR', command: detail });
+            speakResponse(detail, (playback) => handleTaskComplete(overlayBridge, isLive, { ...(playback || {}), taskSuccess: false }), overlayBridge,
+              { isLiveMode: isLive, sessionId: options.sessionId, isCurrent });
+          });
+          return;
+        }
         let lastReply = '';
+        let resultItems = [];
+        let receivedResult = false;
+        let resultSuccess = true;
+        let skipTts = false;
+        let progressTimer;
+        let progressStarted = false;
+        let streamEnded = false;
+        function finishProgress() {
+          streamEnded = true;
+          if (progressTimer) clearTimeout(progressTimer);
+          if (progressStarted && isCurrent()) novaVoiceManager.stopCurrentSpeech();
+          progressStarted = false;
+        }
+        res.once('close', finishProgress);
+
         let buffer = '';
+        res.setEncoding?.('utf8'); // Hindi characters can span SSE network chunks.
 
         res.on('data', (chunk) => {
+          if (!isCurrent()) return;
           buffer += chunk.toString();
 
           // Parse SSE lines from the stream
@@ -169,13 +269,26 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
               const event = JSON.parse(jsonStr);
               const etype = event.type;
 
-              if (etype === 'sentence') {
+              if (etype === 'task_progress' && event.text && !progressTimer) {
+                sendToOverlay('overlay:setTranscript', {text:event.text});
+                // Let quick commands finish silently. A long-running worker continues
+                // independently while the visible overlay speaks one progress update.
+                progressTimer = setTimeout(() => {
+                  if (streamEnded || !isCurrent()) return;
+                  progressStarted = true;
+                  speakResponse(event.text, () => {
+                    progressStarted = false;
+                    if (!streamEnded && isCurrent())
+                      sendToOverlay('overlay:setState', { state: isLive ? 'LIVE_EXECUTING' : 'EXECUTING' });
+                  }, overlayBridge, { isLiveMode:isLive, sessionId:options.sessionId, isCurrent, progressOnly:true });
+                }, 900);
+              } else if (etype === 'sentence') {
                 // Progressive text from Master Planner — show on overlay
                 const text = event.text || '';
                 if (text) {
                   lastReply = text;
                   sendToOverlay('overlay:setTranscript', { text });
-                  sendToOverlay('overlay:setState', { state: 'RESPONDING', command: text });
+                  sendToOverlay('overlay:setState', { state: thinkingState, command: text });
                 }
               } else if (etype === 'status') {
                 // Status update from planner (e.g., PLANNING, DISPATCHING, VERIFYING)
@@ -183,11 +296,13 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
                 if (statusText) {
                   const upper = statusText.toUpperCase();
                   if (upper.includes('VERIF') || upper.includes('CHECK')) {
-                    sendToOverlay('overlay:setState', { state: 'VERIFYING' });
-                  } else if (upper.includes('EXEC') || upper.includes('WORK') || upper.includes('RUN')) {
-                    sendToOverlay('overlay:setState', { state: 'EXECUTING' });
+                    sendToOverlay('overlay:setState', { state: isLive ? 'LIVE_VERIFYING' : 'VERIFYING' });
+                  } else if (upper.includes('PLAN') || upper.includes('GRAPH') || upper.includes('DAG')) {
+                    sendToOverlay('overlay:setState', { state: 'PLANNING' });
+                  } else if (upper.includes('EXEC') || upper.includes('WORK') || upper.includes('RUN') || upper.includes('AGENT')) {
+                    sendToOverlay('overlay:setState', { state: isLive ? 'LIVE_EXECUTING' : 'EXECUTING' });
                   } else {
-                    sendToOverlay('overlay:setState', { state: 'THINKING' });
+                    sendToOverlay('overlay:setState', { state: thinkingState });
                   }
                   sendToOverlay('overlay:setTranscript', { text: statusText });
                 }
@@ -195,14 +310,34 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
                 // Actions executed by agents
                 const actions = event.actions || [];
                 console.log(`[CommandExecutor] Agent actions received: ${JSON.stringify(actions).substring(0, 200)}`);
-                sendToOverlay('overlay:setState', { state: 'EXECUTING' });
+                sendToOverlay('overlay:setState', { state: isLive ? 'LIVE_EXECUTING' : 'EXECUTING' });
+              } else if (etype === 'progress' && event.text) {
+                sendToOverlay('overlay:setTranscript', { text: event.text });
+              } else if (etype === 'needs_user') {
+                const promptText = event.message || event.question || event.prompt || '';
+                if (promptText) {
+                  lastReply = promptText;
+                  sendToOverlay('overlay:setTranscript', { text: promptText });
+                  sendToOverlay('overlay:setState', { state: isLive ? 'LIVE_LISTENING' : 'LISTENING' });
+                }
+              } else if (etype === 'certificate' && event.certificate) {
+                overlayBridge.certificate = event.certificate;
+              } else if (etype === 'event' && (event.event === 'TASK_FAILED' || event.type_name === 'TASK_FAILED')) {
+                resultSuccess = false;
+              } else if (etype === 'result_card') {
+                resultItems = Array.isArray(event.items) ? event.items.slice(0, 5) : [];
               } else if (etype === 'done') {
+                receivedResult = true;
+                skipTts = event.skip_tts === true;
+                resultSuccess = event.success !== false;
                 // Final completion event
                 const fullText = event.full_text || lastReply || '';
                 if (fullText) lastReply = fullText;
               } else if (etype === 'error') {
+                receivedResult = true;
+                resultSuccess = false;
                 // Error from backend
-                const errMsg = event.message || 'Processing error';
+                const errMsg = event.message || event.error || 'Processing error';
                 console.warn(`[CommandExecutor] Stream error: ${errMsg}`);
                 lastReply = errMsg;
               }
@@ -213,51 +348,61 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
         });
 
         res.on('end', () => {
-          if (!isLive && _activeVoiceSessionId !== currentSessionId) {
+          finishProgress();
+          if (!isCurrent()) {
             console.warn(`[CommandExecutor] Session ${currentSessionId} expired before stream completion. Discarding stale response.`);
             return;
           }
           const reply = (lastReply || '').trim();
-          if (!reply) {
-            console.log('[CommandExecutor] Stream ended with no response text. Returning to standby silently.');
-            handleTaskComplete(overlayBridge, isLive);
+          if (!receivedResult || !reply || terminalHandled) {
+            reportInterrupted();
             return;
           }
+          terminalHandled = true;
           console.log(`[CommandExecutor] Master Intelligence response complete (len: ${reply.length})`);
 
-          sendToOverlay('overlay:setTranscript', { text: reply });
-          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
-
-          speakResponse(reply, () => {
-            handleTaskComplete(overlayBridge, isLive);
-          }, overlayBridge, { isLiveMode: isLive });
+          globalThis.novaTurn?.({sessionId:chatId, user:cleaned, assistant:reply, items:resultItems});
+          sendToOverlay('overlay:setTranscript', { text: reply, items: resultItems, finalAnswer:true });
+          overlayBridge.researchResult = resultItems.some(item => item.url);
+          if (skipTts && !overlayBridge.researchResult) {
+            handleTaskComplete(overlayBridge, isLive, { success: resultSuccess, taskSuccess: resultSuccess });
+            return;
+          }
+          sendToOverlay('overlay:setState', { state: resultSuccess ? thinkingState : 'ERROR', command: reply });
+          speakResponse(reply, (playback) => {
+            handleTaskComplete(overlayBridge, isLive, { ...(playback || {}), taskSuccess: resultSuccess });
+          }, overlayBridge, { isLiveMode: isLive, sessionId: options.sessionId, isCurrent });
         });
 
         // Handle stream errors gracefully — fall back to non-streaming endpoint
         res.on('error', (streamErr) => {
-          console.warn('[CommandExecutor] Stream read error, falling back to /api/chat:', streamErr.message);
-          _fallbackToClassicChat(cleaned, currentSessionId, overlayBridge, isLive);
+          finishProgress();
+          console.warn('[CommandExecutor] Stream interrupted; action will not be replayed:', streamErr.message);
+          reportInterrupted();
         });
       }
     );
 
     req.on('timeout', () => {
-      console.warn('[CommandExecutor] Backend /api/chat/stream request timed out after 45s');
+      console.warn('[CommandExecutor] Backend /api/chat/stream request timed out after 180s');
       req.destroy();
-      handleTaskComplete(overlayBridge, isLive);
+      reportInterrupted();
     });
 
     req.on('error', (err) => {
       console.warn('[CommandExecutor] Backend /api/chat/stream connection error:', err.message);
       // Fall back to non-streaming endpoint
-      _fallbackToClassicChat(cleaned, currentSessionId, overlayBridge, isLive);
+      reportInterrupted();
     });
+
+    _activeRequests.add(req);
+    req.on('close', () => _activeRequests.delete(req));
 
     req.write(postData);
     req.end();
   } catch (err) {
     console.warn('[CommandExecutor] Execution dispatch error:', err.message);
-    handleTaskComplete(overlayBridge, isLive);
+    reportInterrupted();
   }
 }
 
@@ -265,19 +410,20 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
  * Fallback to the classic non-streaming /api/chat endpoint.
  * Used when the streaming endpoint is unavailable or errors.
  */
-function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
+function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive, chatId=sessionId) {
+  if (!overlayBridge.isCurrent?.()) return;
   const { sendToOverlay } = overlayBridge;
 
   const postData = JSON.stringify({
     message: cleaned,
-    session_id: sessionId,
+    session_id: chatId,
   });
 
   const req = http.request(
-    `${BACKEND_URL}/api/chat`,
+    `${backendOrigin()}/api/chat`,
     {
       method: 'POST',
-      headers: {
+      headers: {...(globalThis.process?.env?.NOVA_SESSION_TOKEN ? {'X-Nova-Session':globalThis.process.env.NOVA_SESSION_TOKEN} : {}),
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(postData),
       },
@@ -287,7 +433,7 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
       let body = '';
       res.on('data', (c) => (body += c));
       res.on('end', () => {
-        if (!isLive && _activeVoiceSessionId !== sessionId) {
+        if (!overlayBridge.isCurrent()) {
           console.warn(`[CommandExecutor] Session ${sessionId} expired during fallback. Discarding.`);
           return;
         }
@@ -295,6 +441,8 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
           const data = JSON.parse(body);
           const reply = (data.reply || data.response || '').trim();
           const provider = data.provider || 'nova_router';
+          const fallbackItems = Array.isArray(data.items) ? data.items.slice(0, 5) : (Array.isArray(data.sources) ? data.sources.slice(0, 5).map(s => ({ title: s.title || s.domain, url: s.url })) : []);
+          const taskSuccess = data.success !== false;
           if (!reply) {
             console.log('[CommandExecutor] Classic chat returned empty reply. Returning silently.');
             handleTaskComplete(overlayBridge, isLive);
@@ -302,12 +450,14 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
           }
           console.log(`[CommandExecutor] Classic chat response (provider: ${provider}, len: ${reply.length})`);
 
-          sendToOverlay('overlay:setTranscript', { text: reply });
-          sendToOverlay('overlay:setState', { state: 'SPEAKING', command: reply });
+          globalThis.novaTurn?.({sessionId:chatId, user:cleaned, assistant:reply, items:fallbackItems});
+          sendToOverlay('overlay:setTranscript', { text: reply, items: fallbackItems, finalAnswer:true });
+          overlayBridge.researchResult = fallbackItems.some(item => item.url);
+          sendToOverlay('overlay:setState', { state: taskSuccess ? 'THINKING' : 'ERROR', command: reply });
 
-          speakResponse(reply, () => {
-            handleTaskComplete(overlayBridge, isLive);
-          }, overlayBridge, { isLiveMode: isLive });
+          speakResponse(reply, (playback) => {
+            handleTaskComplete(overlayBridge, isLive, { ...(playback || {}), taskSuccess });
+          }, overlayBridge, { isLiveMode: isLive, sessionId, isCurrent: overlayBridge.isCurrent });
         } catch (parseErr) {
           console.warn('[CommandExecutor] Classic response parse error:', parseErr.message);
           handleTaskComplete(overlayBridge, isLive);
@@ -323,11 +473,15 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
   });
 
   req.on('error', (err) => {
+    if (!overlayBridge.isCurrent()) return;
     console.warn('[CommandExecutor] Classic /api/chat fallback also failed:', err.message);
     const errReply = 'Server se connect nahi ho paya, please check kijiye.';
     sendToOverlay('overlay:setState', { state: 'ERROR', command: errReply });
-    speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive), overlayBridge, { isLiveMode: isLive });
+    speakResponse(errReply, () => handleTaskComplete(overlayBridge, isLive), overlayBridge, { isLiveMode: isLive, sessionId, isCurrent: overlayBridge.isCurrent });
   });
+
+  _activeRequests.add(req);
+  req.on('close', () => _activeRequests.delete(req));
 
   req.write(postData);
   req.end();
@@ -338,25 +492,47 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive) {
  * @param {object} overlayBridge
  * @param {boolean} isLive
  */
-function handleTaskComplete(overlayBridge, isLive) {
+function handleTaskComplete(overlayBridge, isLive, playback) {
+  if (!overlayBridge?.isCurrent?.()) return;
   const { sendToOverlay, hideOverlay } = overlayBridge || {};
+  const { wakeLifecycle } = require('./wake_lifecycle.cjs');
+  if (!wakeLifecycle.finishCommand(overlayBridge.commandToken)) return;
+  if (overlayBridge.researchResult && !wakeLifecycle.isLiveMode && playback?.success !== false) {
+    sendToOverlay?.('overlay:setState', {state:'READING'});
+    wakeLifecycle.resetSessionWatchdog(60000);
+    return;
+  }
+  if (playback?.cancelled && !wakeLifecycle.isLiveMode) {
+    sendToOverlay?.('overlay:setState', { state: 'LISTENING', command: '' });
+    wakeLifecycle.resetSessionWatchdog(10000);
+    return;
+  }
+  if ((playback?.success === false || playback?.taskSuccess === false) && !wakeLifecycle.isLiveMode) {
+    sendToOverlay?.('overlay:setState', { state: 'ERROR' });
+    // Keep the delivered transcript readable when synthesis or playback fails.
+    wakeLifecycle.resetSessionWatchdog(30000);
+    return;
+  }
+  isLive = wakeLifecycle.isLiveMode;
   if (isLive) {
-    console.log('[CommandExecutor] Task complete — Live Mode active, transitioning to LISTENING');
-    setTimeout(() => {
-      if (typeof sendToOverlay === 'function') {
-        sendToOverlay('overlay:setState', { state: 'LISTENING', command: '' });
-      }
-    }, 400);
+    console.log('[CommandExecutor] Task complete — Live Mode active, transitioning to LIVE_LISTENING');
+    sendToOverlay?.('overlay:setState', { state: 'LIVE_LISTENING', command: '' });
   } else {
-    console.log('[CommandExecutor] Task complete — Normal mode, delegating session end to lifecycle controller');
-    if (typeof hideOverlay === 'function') {
-      hideOverlay();
-    } else {
-      try {
-        const { wakeLifecycle } = require('./wake_lifecycle.cjs');
-        wakeLifecycle.endInteractionSession({ isLive: false, reason: 'SPEAKING_COMPLETE' });
-      } catch (_) {}
+    console.log('[CommandExecutor] Task complete — Normal mode, transitioning to RETURNING_TO_STANDBY');
+    if (typeof sendToOverlay === 'function') {
+      sendToOverlay('overlay:setState', { state: 'RETURNING_TO_STANDBY', command: '' });
     }
+    setTimeout(() => {
+      if (!overlayBridge.isCurrent() || wakeLifecycle.commandInFlight || wakeLifecycle.isLiveMode) return;
+      if (typeof hideOverlay === 'function') {
+        hideOverlay();
+      } else {
+        try {
+          const { wakeLifecycle } = require('./wake_lifecycle.cjs');
+          wakeLifecycle.endInteractionSession({ isLive: false, reason: 'SPEAKING_COMPLETE' });
+        } catch (_) {}
+      }
+    }, 550);
   }
 }
 

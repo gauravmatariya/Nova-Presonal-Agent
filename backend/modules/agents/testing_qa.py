@@ -207,6 +207,8 @@ class QATaskContract:
     timeout: float = 60.0
     retry_policy: Dict[str, Any] = field(default_factory=lambda: {"max_retries": 2, "flaky_threshold": 0.3})
     priority: str = "P1"
+    test_command: str = ""
+    test_cwd: str = ""
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "QATaskContract":
@@ -561,6 +563,8 @@ class TestExecutionEngine:
                 cwd=cwd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 shell=(platform.system() == "Windows"),
             )
@@ -892,6 +896,18 @@ class TestingQAAgent:
                 strategy=strategy,
                 mapped_reqs=mapped_reqs,
             )
+            if contract.test_command:
+                # Report one actually executed suite, not fabricated per-feature
+                # case results from repeatedly printing a success message.
+                test_cases = [TestCaseModel(
+                    test_id=f"tc_{task_id}_suite", title="Project test suite",
+                    category="INTEGRATION", priority="P0",
+                    inputs={"command": contract.test_command, "cwd": contract.test_cwd},
+                    expected_result="A real test suite passes with non-empty execution evidence",
+                )]
+            if not test_cases or any(not case.inputs.get("command") for case in test_cases):
+                return self._fail_task(task_id, result,
+                    "No executable tests supplied; requirements alone are not test evidence", start_time)
 
             counts = {
                 "total": len(test_cases),
@@ -936,8 +952,8 @@ class TestingQAAgent:
                 tc_start = time.time()
                 # Run deterministic simulation / command for the test
                 # If inputs specify a command, run it; otherwise execute target check
-                cmd = tc.inputs.get("command") or f"python -c \"import sys; sys.stdout.write('Test executed for {contract.system_under_test}'); sys.exit(0)\""
-                exec_res = TestExecutionEngine.execute_command(cmd, timeout=contract.timeout)
+                cmd = tc.inputs["command"]
+                exec_res = TestExecutionEngine.execute_command(cmd, cwd=tc.inputs.get("cwd") or None, timeout=contract.timeout)
                 tc.duration_ms = exec_res["duration_ms"]
 
                 # Record execution in DB
@@ -962,6 +978,12 @@ class TestingQAAgent:
                     exit_code=exec_res["exit_code"],
                     evidence_dict=tc.inputs.get("evidence"),
                 )
+                if contract.test_command:
+                    # A successful shell command with zero tests is not QA.
+                    counts = re.findall(r"(?:#|ℹ) pass (\d+)|(\d+)\s+passed", exec_res["stdout"])
+                    if not any(int(a or b) > 0 for a, b in counts):
+                        is_pass, conf = False, 0.0
+                        reasons.append("No passing tests observed in test-runner output")
 
                 # Check flakiness
                 sig = f"{tc.category}:{tc.title}"
@@ -990,7 +1012,7 @@ class TestingQAAgent:
                     tc.failure_classification = classification.value
 
                     # Reproduce failure
-                    repro = FailureReproducer.reproduce(lambda: TestExecutionEngine.execute_command(cmd, timeout=10.0), max_attempts=2)
+                    repro = FailureReproducer.reproduce(lambda: TestExecutionEngine.execute_command(cmd, cwd=tc.inputs.get("cwd") or None, timeout=10.0), max_attempts=2)
                     bug_report = BugReporter.create_report(
                         task_id=task_id,
                         test_case=tc,
@@ -1072,7 +1094,7 @@ class TestingQAAgent:
 
             self.db.update_task_state(
                 task_id=task_id,
-                status=QATaskState.SUCCEEDED.value,
+                status=QATaskState.SUCCEEDED.value if failed_count == 0 else QATaskState.FAILED.value,
                 current_step="QA evaluation complete",
                 progress=1.0,
                 final_verdict=final_verdict,
@@ -1080,7 +1102,7 @@ class TestingQAAgent:
                 counts={"total": total, "passed": passed_count, "failed": failed_count, "skipped": 0, "flaky": flaky_count},
             )
 
-            result.status = "SUCCEEDED"
+            result.status = "SUCCEEDED" if failed_count == 0 else "FAILED"
             result.current_step = "Completed"
             return result
 
@@ -1133,12 +1155,15 @@ def testing_qa_adapter(packet: Any) -> Dict[str, Any]:
     Consumes AgentAssignmentPacket or dict and returns standard dictionary result.
     """
     agent = TestingQAAgent()
+    def field(name, default):
+        value = packet.get(name) if isinstance(packet, dict) else getattr(packet, name, None)
+        return default if value is None else value
 
-    task_id = getattr(packet, "task_id", None) or packet.get("task_id", f"qa_{uuid.uuid4().hex[:8]}")
-    goal_id = getattr(packet, "goal_id", None) or packet.get("goal_id", "goal_qa")
-    goal    = getattr(packet, "goal", None) or packet.get("goal", "Run QA evaluation")
-    subgoal = getattr(packet, "subgoal", None) or packet.get("subgoal", "")
-    context = getattr(packet, "context", None) or packet.get("context", {})
+    task_id = field("task_id", f"qa_{uuid.uuid4().hex[:8]}")
+    goal_id = field("goal_id", "goal_qa")
+    goal    = field("goal", "Run QA evaluation")
+    subgoal = field("subgoal", "")
+    context = field("context", {})
 
     contract = QATaskContract(
         task_id=task_id,
@@ -1150,8 +1175,10 @@ def testing_qa_adapter(packet: Any) -> Dict[str, Any]:
         test_depth=context.get("test_depth", "standard"),
         requirements=context.get("requirements") or [goal],
         acceptance_criteria=context.get("acceptance_criteria") or [],
-        risk_level=getattr(packet, "risk_level", None) or packet.get("risk_level", "LOW"),
-        timeout=float(getattr(packet, "timeout", None) or packet.get("timeout", 60.0)),
+        test_command=context.get("test_command", ""),
+        test_cwd=context.get("test_cwd", ""),
+        risk_level=field("risk_level", "LOW"),
+        timeout=float(field("timeout", 60.0)),
     )
 
     result = agent.execute_contract(contract)

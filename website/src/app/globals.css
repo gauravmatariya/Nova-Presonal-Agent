@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+:root {
+  --bg-void: #030712;
+  --bg-deep: #050b1a;
+  --bg-panel: rgba(8, 17, 38, 0.72);
+  --bg-card: rgba(10, 21, 46, 0.6);
+  --cyan: #00e5ff;
+  --purple: #8b5cf6;
+  --emerald: #10ffaa;
+  --amber: #f59e0b;
+  --text-primary: #eef6ff;
+  --text-secondary: #9bb4d4;
+  --text-muted: #647b9c;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--bg-void);
+    color: var(--text-primary);
+    font-family: var(--font-space-grotesk), system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background: rgba(0, 229, 255, 0.25);
+    color: #ffffff;
+  }
+}
+
+.font-display {
+  font-family: var(--font-orbitron), var(--font-space-grotesk), sans-serif;
+}
+
+.font-mono-code {
+  font-family: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.nova-grid-bg {
+  background-image:
+    radial-gradient(ellipse 80% 55% at 50% -10%, rgba(0, 229, 255, 0.14), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 85% 20%, rgba(139, 92, 246, 0.14), transparent 65%),
+    radial-gradient(ellipse 45% 40% at 15% 40%, rgba(16, 255, 170, 0.08), transparent 65%),
+    linear-gradient(to right, rgba(0, 229, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 229, 255, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+}
+
+.nova-glass {
+  background: linear-gradient(145deg, rgba(11, 22, 49, 0.78), rgba(4, 10, 26, 0.86));
+  border: 1px solid rgba(0, 229, 255, 0.16);
+  backdrop-filter: blur(18px);
+  box-shadow:
+    0 20px 60px rgba(1, 3, 12, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.nova-glass-hover {
+  transition: border-color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.nova-glass-hover:hover {
+  border-color: rgba(0, 229, 255, 0.42);
+  transform: translateY(-2px);
+  box-shadow:
+    0 24px 70px rgba(0, 229, 255, 0.09),
+    0 18px 45px rgba(139, 92, 246, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.nova-gradient-text {
+  background: linear-gradient(120deg, #eef6ff 0%, #00e5ff 42%, #8b5cf6 78%, #10ffaa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.nova-btn-primary {
+  background: linear-gradient(120deg, #00e5ff 0%, #3b82f6 52%, #8b5cf6 100%);
+  color: #020612;
+  font-weight: 700;
+  box-shadow:
+    0 0 28px rgba(0, 229, 255, 0.28),
+    0 8px 24px rgba(59, 130, 246, 0.24);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
+}
+
+.nova-btn-primary:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    0 0 38px rgba(0, 229, 255, 0.42),
+    0 12px 30px rgba(139, 92, 246, 0.3);
+}
+
+@keyframes nova-pulse-slow {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.04);
+  }
+}
+
+.animate-nova-pulse {
+  animation: nova-pulse-slow 5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-nova-pulse {
+    animation: none;
+  }
+  .nova-glass-hover:hover,
+  .nova-btn-primary:hover {
+    transform: none;
+  }
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #030712;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(0, 229, 255, 0.6), rgba(139, 92, 246, 0.6));
+  border-radius: 9999px;
+}

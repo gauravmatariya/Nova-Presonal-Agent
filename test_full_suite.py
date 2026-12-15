@@ -144,7 +144,10 @@ async def test_whisper_stt():
     print("=" * 60)
     import edge_tts, requests
 
-    groq_key = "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"
+    groq_key = os.environ.get("GROQ_API_KEY", "")
+    if not groq_key:
+        print("Skipping live Whisper check (set GROQ_API_KEY in env to run).")
+        return
     url = "https://api.groq.com/openai/v1/audio/transcriptions"
     prompt = "Nova, open YouTube, open Chrome, open VS Code, open PowerShell, open CMD, open calculator, Google kholo, YouTube kholo, Chrome kholo, VS Code kholo, PowerShell kholo, folder banao, code run karo, calculate karo, ek folder banao. Python, JavaScript, TypeScript, GitHub, Git, Node.js, npm, localhost, API, React, MongoDB, Desktop, Windows, terminal."
 

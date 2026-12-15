@@ -150,13 +150,13 @@ async function runSuite() {
     function normalizeWakePhrase(text) {
       if (!text || typeof text !== 'string') return 'Hey Nova';
       var lower = text.toLowerCase().trim();
-      if (/\b(?:wake\s*up|wakeup)\b/i.test(lower) || lower.includes('वेकप')) {
+      if (/\b(?:wake\s*up|wakeup|wack\s*up|wackup|woke\s*up|walk\s*up|week\s*up|wait\s*up|make\s*up|pick\s*up|wake\s*of)\b/i.test(lower) || lower.includes('वेकप') || lower.includes('वेक अप') || lower.includes('उठ जाओ') || lower.includes('जाग जाओ')) {
         return 'Wake up Nova';
       }
-      if (/\b(?:ok|okay|okie)\b/i.test(lower)) {
+      if (/\b(?:ok|okay|okie)\b/i.test(lower) || lower.includes('ओके')) {
         return 'Okay Nova';
       }
-      if (/\b(?:hey|hay|hi|hello|oh|yo)\b/i.test(lower) || lower.includes('हे')) {
+      if (/\b(?:hey|hay|hi|hello|oh|yo)\b/i.test(lower) || lower.includes('हे') || lower.includes('हाय') || lower.includes('हेलो')) {
         return 'Hey Nova';
       }
       return 'Nova';
@@ -173,6 +173,10 @@ async function runSuite() {
     assert.strictEqual(normalizeWakePhrase('wake up nova'), 'Wake up Nova');
     assert.strictEqual(normalizeWakePhrase('WAKE UP NOVA'), 'Wake up Nova');
     assert.strictEqual(normalizeWakePhrase('wakeup nova'), 'Wake up Nova');
+    assert.strictEqual(normalizeWakePhrase('wack up nova'), 'Wake up Nova');
+    assert.strictEqual(normalizeWakePhrase('wack up'), 'Wake up Nova');
+    assert.strictEqual(normalizeWakePhrase('wake up'), 'Wake up Nova');
+    assert.strictEqual(normalizeWakePhrase('woke up nova'), 'Wake up Nova');
     assert.strictEqual(normalizeWakePhrase('हे नोवा'), 'Hey Nova');
   });
 

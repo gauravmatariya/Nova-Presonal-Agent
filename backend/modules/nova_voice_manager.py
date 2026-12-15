@@ -26,6 +26,7 @@ import os
 import re
 import json
 import logging
+import time
 import threading
 from pathlib import Path
 from dataclasses import dataclass
@@ -37,6 +38,140 @@ logger = logging.getLogger("nova.voice_manager")
 class VoiceGenderViolationError(Exception):
     """Raised when code tries to configure or speak with a non-female voice for Nova."""
     pass
+
+
+# ══════════════════════════════════════════════════════════════════
+# Speech Queue — Non-blocking priority TTS queue
+# ══════════════════════════════════════════════════════════════════
+
+import queue
+from enum import IntEnum
+
+
+class SpeechPriority(IntEnum):
+    """Priority levels for speech queue. Lower number = higher priority."""
+    IMMEDIATE = 0   # Wake-word response, error alerts
+    NORMAL = 5      # Task progress updates, completions
+    LOW = 10        # Background status, optional narration
+
+
+class SpeechQueueItem:
+    """A queued speech item with priority and metadata."""
+    __slots__ = ('text', 'priority', 'emotion', 'timestamp', 'task_id')
+
+    def __init__(self, text: str, priority: SpeechPriority = SpeechPriority.NORMAL,
+                 emotion: str = "neutral", task_id: str = ""):
+        self.text = text
+        self.priority = priority
+        self.emotion = emotion
+        self.timestamp = time.time()
+        self.task_id = task_id
+
+    def __lt__(self, other):
+        """For PriorityQueue ordering."""
+        return self.priority < other.priority
+
+
+class SpeechQueue:
+    """
+    Thread-safe priority speech queue for Nova voice output.
+    Prevents TTS from blocking task execution by queuing speech
+    and processing it asynchronously.
+    """
+
+    def __init__(self, max_size: int = 50):
+        self._queue: queue.PriorityQueue = queue.PriorityQueue(maxsize=max_size)
+        self._is_processing = False
+        self._lock = threading.Lock()
+        self._worker_thread: Optional[threading.Thread] = None
+        self._shutdown = threading.Event()
+        self._voice_fn = None  # Set by NovaVoiceManager
+        logger.info("[SPEECH_QUEUE] SpeechQueue initialized (max_size=%d)", max_size)
+
+    def set_voice_function(self, fn):
+        """Set the actual TTS function to call (from NovaVoiceManager)."""
+        self._voice_fn = fn
+
+    def enqueue(self, text: str, priority: SpeechPriority = SpeechPriority.NORMAL,
+                emotion: str = "neutral", task_id: str = "") -> bool:
+        """Add speech to queue. Returns False if queue is full."""
+        if not text or not text.strip():
+            return True
+        try:
+            item = SpeechQueueItem(text=text, priority=priority, emotion=emotion, task_id=task_id)
+            self._queue.put_nowait(item)
+            self._ensure_worker()
+            return True
+        except queue.Full:
+            logger.warning("[SPEECH_QUEUE] Queue full — dropping speech: %s...", text[:30])
+            return False
+
+    def enqueue_immediate(self, text: str, emotion: str = "neutral") -> bool:
+        """Shortcut for IMMEDIATE priority speech (wake-word, errors)."""
+        return self.enqueue(text, SpeechPriority.IMMEDIATE, emotion)
+
+    def enqueue_normal(self, text: str, emotion: str = "neutral", task_id: str = "") -> bool:
+        """Shortcut for NORMAL priority speech (progress, completion)."""
+        return self.enqueue(text, SpeechPriority.NORMAL, emotion, task_id)
+
+    def clear_for_task(self, task_id: str) -> int:
+        """Clear all pending speech for a cancelled/completed task."""
+        cleared = 0
+        remaining = []
+        try:
+            while not self._queue.empty():
+                item = self._queue.get_nowait()
+                if item.task_id == task_id:
+                    cleared += 1
+                else:
+                    remaining.append(item)
+            for item in remaining:
+                self._queue.put_nowait(item)
+        except Exception:
+            pass
+        if cleared:
+            logger.info("[SPEECH_QUEUE] Cleared %d queued items for task %s", cleared, task_id)
+        return cleared
+
+    def _ensure_worker(self):
+        """Start worker thread if not running."""
+        with self._lock:
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._shutdown.clear()
+                self._worker_thread = threading.Thread(
+                    target=self._worker_loop,
+                    daemon=True,
+                    name="nova-speech-queue-worker",
+                )
+                self._worker_thread.start()
+
+    def _worker_loop(self):
+        """Background worker that processes speech queue."""
+        while not self._shutdown.is_set():
+            try:
+                item = self._queue.get(timeout=2.0)
+                if item and self._voice_fn:
+                    try:
+                        self._voice_fn(item.text, emotion=item.emotion, blocking=True)
+                    except Exception as e:
+                        logger.debug("[SPEECH_QUEUE] TTS error: %s", e)
+                self._queue.task_done()
+            except queue.Empty:
+                # No more items — worker can exit
+                break
+            except Exception as e:
+                logger.debug("[SPEECH_QUEUE] Worker error: %s", e)
+
+    def shutdown(self):
+        """Graceful shutdown of worker thread."""
+        self._shutdown.set()
+        if self._worker_thread and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=5.0)
+
+    @property
+    def pending_count(self) -> int:
+        return self._queue.qsize()
+
 
 
 @dataclass
@@ -142,6 +277,11 @@ class NovaVoiceManager:
         self._current_voice_id = self.CANONICAL_VOICE_ID
         self._speak_count: int = 0
         self._voice_engine = None
+
+        # Speech Queue for non-blocking voice output
+        self._speech_queue = SpeechQueue()
+        self._speech_queue.set_voice_function(self._direct_speak)
+
 
         # Load canonical policy configuration if available
         policy_path = Path(__file__).resolve().parent.parent.parent / "config" / "novaVoicePolicy.json"
@@ -253,25 +393,16 @@ class NovaVoiceManager:
         with self._lock:
             prov_lower = (provider or "").lower()
             if "edge" in prov_lower:
-                if requested_voice and self.is_female_voice(requested_voice):
-                    return requested_voice
                 return self.PRIMARY_EDGE_TTS_VOICE
 
-            if requested_voice and self.is_female_voice(requested_voice):
-                return requested_voice
             return self._current_voice_id
 
     def get_fallback_candidates(self, provider: str = "elevenlabs") -> List[str]:
-        """Returns ordered list of verified female fallback candidates."""
-        prov_lower = (provider or "").lower()
-        if "edge" in prov_lower:
-            return [self.PRIMARY_EDGE_TTS_VOICE] + self.FALLBACK_EDGE_TTS_VOICES
-        return list(self.FEMALE_FALLBACK_CHAIN)
+        """No alternate identity is authorized for production speech."""
+        return []
 
     def resolve_edge_tts_voice(self, lang: str = "hi") -> str:
         """Returns verified female Edge-TTS voice based on language."""
-        if lang.startswith("en"):
-            return "en-IN-NeerjaNeural"
         return self.PRIMARY_EDGE_TTS_VOICE
 
     def speak(self, text: str, emotion: str = "neutral", blocking: bool = False) -> bool:
@@ -293,36 +424,47 @@ class NovaVoiceManager:
                 return result is not False
         except Exception as e:
             logger.warning("[VOICE_MANAGER] Primary TTS failed: %s", e)
-            return self._fallback_speak(text, emotion)
+            return False
         return False
 
-    def _fallback_speak(self, text: str, emotion: str) -> bool:
-        """Female-only fallback chain. Never male."""
-        for fallback_id in self.FEMALE_FALLBACK_CHAIN:
-            if fallback_id == self._current_voice_id:
-                continue
-            try:
-                self.log_voice_audit(provider="elevenlabs_fallback", voice_id=fallback_id)
-                engine = self._get_voice_engine()
-                if engine and hasattr(engine, "speak_with_voice_id"):
-                    return engine.speak_with_voice_id(text, fallback_id) is not False
-            except Exception as e:
-                logger.warning("[VOICE_MANAGER] Fallback %s failed: %s", fallback_id, e)
+    def speak_async(self, text: str, priority: str = "NORMAL", emotion: str = "neutral",
+                    task_id: str = "") -> bool:
+        """
+        Non-blocking speech: queues TTS for background processing.
+        Use this during task execution to prevent voice from blocking progress.
+        Priority: "IMMEDIATE" | "NORMAL" | "LOW"
+        """
+        prio_map = {
+            "IMMEDIATE": SpeechPriority.IMMEDIATE,
+            "NORMAL": SpeechPriority.NORMAL,
+            "LOW": SpeechPriority.LOW,
+        }
+        prio = prio_map.get(priority.upper(), SpeechPriority.NORMAL)
+        return self._speech_queue.enqueue(text, prio, emotion, task_id)
 
-        # Fallback to verified Edge-TTS female voice
+    def _direct_speak(self, text: str, emotion: str = "neutral", blocking: bool = True) -> bool:
+        """Internal direct TTS call used by speech queue worker."""
+        if not text or not text.strip():
+            return True
         try:
-            self.log_voice_audit(provider="edge_tts", voice_id=self.PRIMARY_EDGE_TTS_VOICE)
             engine = self._get_voice_engine()
-            if engine and hasattr(engine, "_speak_edge_tts"):
-                return engine._speak_edge_tts(text) is not None
+            if engine:
+                result = engine.speak(text, emotion=emotion, blocking=blocking)
+                with self._lock:
+                    self._speak_count += 1
+                return result is not False
         except Exception as e:
-            logger.warning("[VOICE_MANAGER] Edge-TTS female fallback failed: %s", e)
+            logger.warning("[VOICE_MANAGER] Direct TTS failed: %s", e)
+        return False
 
-        logger.error(
-            "[VOICE_MANAGER] All female fallbacks exhausted. "
-            "NO male fallback will be used. Reporting controlled voice error: "
-            "NO_VALID_FEMALE_VOICE_AVAILABLE."
-        )
+    @property
+    def speech_queue(self) -> SpeechQueue:
+        """Access the speech queue for advanced queue management."""
+        return self._speech_queue
+
+    def _fallback_speak(self, text: str, emotion: str) -> bool:
+        """Retained compatibility hook: fail without changing voice identity."""
+        logger.error("[VOICE_MANAGER] CANONICAL_VOICE_UNAVAILABLE; alternate identity suppressed")
         return False
 
     def _get_voice_engine(self):
@@ -382,6 +524,7 @@ class NovaVoiceManager:
             "forbidden_identifiers": self.FORBIDDEN_VOICE_IDENTIFIERS,
             "speak_count": self._speak_count,
             "current_voice_id": self._current_voice_id,
+            "speech_queue_pending": self._speech_queue.pending_count,
         }
 
     def get_voice_settings(self, emotion: str = "neutral") -> Dict[str, Any]:

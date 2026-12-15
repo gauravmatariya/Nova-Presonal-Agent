@@ -1,0 +1,22 @@
+.nv-history{width:clamp(230px,21vw,286px);background:#121317;color:#dadbe1;display:flex;flex-direction:column;border-right:1px solid var(--line);padding:0 12px 12px;flex-shrink:0}
+.nv-history .nh-toggle{height:54px;justify-content:flex-start;flex:none;font-size:15px;font-weight:600;color:#efeff4}
+.nv-history aside{min-height:0;display:flex;flex-direction:column;gap:9px}
+.nv-history .nh-new{justify-content:flex-start;background:#25272e;border:1px solid #ffffff0c;color:#f3f4fa;padding:9px 12px}
+.nv-history input{padding:9px 11px;min-width:0;border:1px solid #ffffff16;border-radius:9px;font-size:13px;user-select:text}
+.nv-history button{min-width:0;font-size:13px;text-align:left}
+.nh-tabs,.nh-options,.nh-row,.nh-card form{display:flex;align-items:center;gap:2px;border-radius:9px}
+.nh-tabs button{flex:1;color:var(--muted)}
+.nh-tabs button[aria-pressed=true]{color:#ededf0;background:#ffffff0c}
+.nh-list{overflow:auto;scrollbar-width:thin;scrollbar-color:#404148 transparent}
+.nh-list h3{color:#9497a2;font-size:12px;font-weight:500;margin:17px 10px 6px}
+.nh-list p{padding:12px;color:#9fa2ac;font-size:13px}
+.nh-row button:first-child{display:block;flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:400}
+.nh-row button:last-child{color:#999ea9;font-size:11px;padding:9px 7px}
+.nh-row[data-selected=true]{background:#283040}
+.nh-row[data-selected=true] button{color:var(--accent)}
+.nh-options,.nh-card form{background:#22242b;flex-wrap:wrap;padding:5px;font-size:12px}
+.nh-options button{padding:5px 7px}
+.nh-card form input{flex:1}
+.nh-options .nh-danger,.nv-history [role=alert],.nh-error{color:#ffaaaa}
+.nh-error{position:fixed;bottom:5px;left:10px}
+@media(max-width:959px){.nv-history{position:absolute;inset:0 auto 0 0;z-index:5;width:min(300px,75vw)}}

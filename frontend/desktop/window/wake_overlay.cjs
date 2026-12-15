@@ -31,6 +31,16 @@ let _overlayWindow     = null;
 let _crashCallback     = null;
 let _closedCallback    = null;
 let _overlayVisible    = false;
+let researchHeight = 0;
+let answerWidth = OVERLAY_WIDTH;
+
+function placeOverlay() {
+  const { workArea } = getOverlayPosition().display;
+  const width = Math.min(workArea.width, researchHeight ? answerWidth : OVERLAY_WIDTH);
+  const height = Math.min(workArea.height - 24, researchHeight || OVERLAY_HEIGHT);
+  const { x, y } = getOverlayPosition(width, height);
+  _overlayWindow.setBounds({x,y,width,height});
+}
 let _hideTimeout       = null;
 
 /**
@@ -81,7 +91,6 @@ function createWakeOverlayWindow(callbacks = {}) {
     show:                 false,            // Starts hidden — shown by IPC
     frame:                false,
     transparent:          true,
-    backgroundColor:      '#00000000',      // Explicit transparent hex required for Windows DWM DirectComposition
     hasShadow:            false,
     resizable:            false,
     movable:              false,
@@ -93,13 +102,10 @@ function createWakeOverlayWindow(callbacks = {}) {
       preload:              path.join(__dirname, '..', 'preload', 'index.cjs'),
       contextIsolation:     true,
       nodeIntegration:      false,
-      sandbox:              false,
+      sandbox:              true,
       backgroundThrottling: false,  // Keep canvas animation and audio alive
     },
   });
-
-  // Enable click-through for transparent backdrop by default (capsule area re-enables mouse)
-  win.setIgnoreMouseEvents(true, { forward: true });
 
   console.log(`[OVERLAY_CREATED ✓] id=${win.id} bounds=`, win.getBounds());
 
@@ -166,31 +172,26 @@ function showWakeOverlay() {
   }
 
   // Reposition to current active mouse monitor
-  const pos = getOverlayPosition(OVERLAY_WIDTH, OVERLAY_HEIGHT);
   try {
-    _overlayWindow.setBounds({
-      x:      pos.x,
-      y:      pos.y,
-      width:  OVERLAY_WIDTH,
-      height: OVERLAY_HEIGHT,
-    });
+    placeOverlay();
   } catch (err) {
     console.warn('[Nova Wake Overlay] setBounds error:', err.message);
   }
 
   try {
-    // Elevate on Windows using 'screen-saver' level and keep topmost
-    _overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    // Elevate on Windows: explicitly toggle topmost to force DWM compositor to bring above fullscreen/maximized apps
+    _overlayWindow.setAlwaysOnTop(false);
+    _overlayWindow.setAlwaysOnTop(true);
     _overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     _overlayWindow.setOpacity(1.0);
   } catch (err) {
     console.warn('[Nova Wake Overlay] setAlwaysOnTop error:', err.message);
   }
 
-  // Real window visibility call
-  _overlayWindow.show();
+  // Ensure window is visible without stealing focus from active user apps
+  _overlayWindow.setIgnoreMouseEvents(false);
+  _overlayWindow.showInactive();
   _overlayWindow.moveTop();
-  _overlayWindow.focus();
   _overlayVisible = true;
 
   // Verify real window state
@@ -212,34 +213,6 @@ function showWakeOverlay() {
   console.log(`[OVERLAY_VISIBLE ✓] isVisible=${isVis} opacity=${op}`);
   console.log('[RENDERER_READY ✓]');
   console.log('[ANIMATION_RUNNING ✓]');
-
-  // Capture screenshot to verify rendered pixels
-  setTimeout(() => {
-    if (_overlayWindow && !_overlayWindow.isDestroyed() && _overlayWindow.isVisible()) {
-      _overlayWindow.capturePage().then((img) => {
-        try {
-          const fs = require('fs');
-          const png = img.toPNG();
-          const targetPaths = [
-            path.join('G:\\Nova Presonal Agent\\scratch', 'overlay_capture.png'),
-            path.join(require('os').tmpdir(), 'nova_overlay_capture.png'),
-          ];
-          for (const p of targetPaths) {
-            try {
-              const dir = path.dirname(p);
-              if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-              fs.writeFileSync(p, png);
-            } catch (_) {}
-          }
-          console.log(`[OVERLAY_SCREENSHOT_CAPTURED] size=${img.getSize().width}x${img.getSize().height} bytes=${png.length}`);
-        } catch (e) {
-          console.warn('[Nova Wake Overlay] Screenshot write error:', e.message);
-        }
-      }).catch((e) => {
-        console.warn('[Nova Wake Overlay] capturePage error:', e.message);
-      });
-    }
-  }, 800);
 
   // Notify the renderer that the overlay is now visible
   try {
@@ -294,6 +267,13 @@ function hideWakeOverlay(force = false) {
     _overlayWindow.webContents.send('wake-overlay:hide', {});
   } catch (_) {}
 
+  if (force) {
+    _hideTimeout = null;
+    _overlayWindow.hide();
+    _overlayVisible = false;
+    return true;
+  }
+
   // Brief delay to allow collapse animation to play
   _hideTimeout = setTimeout(() => {
     if (!force) {
@@ -324,6 +304,15 @@ function hideWakeOverlay(force = false) {
 function sendToOverlay(channel, data) {
   try {
     if (_overlayWindow && !_overlayWindow.isDestroyed()) {
+      let next = researchHeight;
+      const previousWidth = answerWidth;
+      if (channel === 'overlay:setTranscript' && (data?.finalAnswer || data?.items?.some(item => item.url))) {
+        answerWidth = data.items?.length ? 720 : Math.min(720, Math.max(320, 280 + data.text.length * 2));
+        next = Math.min(760, 244 + Math.ceil(data.text.length / 62) * 25 + Math.min(data.items?.length || 0,5) * 45);
+      } else if (data?.newTurn || data?.clearResearch || ['COLLAPSING','WAKE_DETECTED'].includes(data?.state)) {
+        next = 0;
+      }
+      if (next !== researchHeight || previousWidth !== answerWidth) { researchHeight = next; placeOverlay(); }
       _overlayWindow.webContents.send(channel, data);
     }
   } catch (e) {

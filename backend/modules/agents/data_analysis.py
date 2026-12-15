@@ -449,12 +449,26 @@ class TabularEngine:
     @classmethod
     def profile_dataframe(cls, df: pd.DataFrame) -> Dict[str, Any]:
         cols_dict = {}
+        unique_counts = {}
         for k in df.columns:
+            try:
+                uniq = int(df[k].nunique())
+            except Exception:
+                try:
+                    uniq = len(set(str(x) for x in df[k]))
+                except Exception:
+                    uniq = 0
+            unique_counts[str(k)] = uniq
             cols_dict[str(k)] = {
                 "dtype": str(df[k].dtype),
                 "missing_count": int(df[k].isnull().sum()),
-                "unique_count": int(df[k].nunique()),
+                "unique_count": uniq,
             }
+        try:
+            dup_rows = int(df.duplicated().sum())
+        except Exception:
+            dup_rows = 0
+
         profile = {
             "row_count": int(len(df)),
             "column_count": int(len(df.columns)),
@@ -463,8 +477,8 @@ class TabularEngine:
             "dtypes": {str(k): str(v) for k, v in df.dtypes.items()},
             "null_counts": {str(k): int(v) for k, v in df.isnull().sum().items()},
             "null_rates": {str(k): round(float(v) / max(len(df), 1), 3) for k, v in df.isnull().sum().items()},
-            "duplicate_rows": int(df.duplicated().sum()),
-            "unique_counts": {str(k): int(df[k].nunique()) for k in df.columns},
+            "duplicate_rows": dup_rows,
+            "unique_counts": unique_counts,
             "numeric_stats": {},
         }
         # Compute numeric stats
@@ -739,10 +753,13 @@ class DataExcelAgent:
         op = contract.context.get("operation", "profile").lower()
         task_id = contract.task_id
 
-        # ── 1. Data Profiling Only ────────────────────────────────────
         if op == "profile":
             result.operations.append("Generated comprehensive data profile and quality audit")
-            result.final_result = f"Profiled {len(df)} rows across {len(df.columns)} columns. Duplicates: {df.duplicated().sum()}."
+            try:
+                dup_count = int(df.duplicated().sum())
+            except Exception:
+                dup_count = 0
+            result.final_result = f"Profiled {len(df)} rows across {len(df.columns)} columns. Duplicates: {dup_count}."
 
         # ── 2. Data Cleaning & Deduplication ──────────────────────────
         elif op == "clean":

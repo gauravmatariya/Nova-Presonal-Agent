@@ -1073,43 +1073,21 @@ def devops_deployment_adapter(packet: Any) -> Dict[str, Any]:
     """
     Standard Nova adapter bridging AgentAssignmentPacket to DevOpsAgent.
     """
-    agent = DevOpsAgent()
     context = getattr(packet, "context", {}) or {}
 
     task_id = getattr(packet, "task_id", f"devops-{uuid.uuid4().hex[:6]}")
-    goal_id = getattr(packet, "goal_id", "default_goal")
-    objective = getattr(packet, "objective", getattr(packet, "subgoal", "")) or "Execute deployment"
-
-    env = context.get("environment") or "LOCAL"
-    target = context.get("target") or "local_host"
-    version = context.get("release_version") or context.get("version") or "1.0.0"
-    commit = context.get("commit") or context.get("commit_hash") or "head"
-    branch = context.get("branch") or "main"
     art_path = context.get("artifact_path") or ""
-    cfg = context.get("config") or {}
-    req_vars = context.get("required_vars") or []
-    qa_stat = context.get("qa_status") or "PASS"
-    prod_auth = context.get("is_production_authorized", False)
-
     try:
-        return agent.run_deployment_pipeline(
-            task_id=task_id,
-            goal_id=goal_id,
-            objective=objective,
-            environment=env,
-            target=target,
-            version=version,
-            commit_hash=commit,
-            branch=branch,
-            artifact_path=art_path,
-            config=cfg,
-            required_vars=req_vars,
-            qa_status=qa_stat,
-            is_production_authorized=prod_auth,
-            services=context.get("services"),
-            smoke_tests=context.get("smoke_tests"),
-            health_timeout_seconds=context.get("health_timeout_seconds", 10.0),
-        )
+        valid, error, checksum, size = ArtifactEngine.verify_artifact(art_path, context.get("expected_sha256"))
+        if not valid:
+            return {"task_id": task_id, "status": "FAILED", "success": False, "error": error}
+        preflight = getattr(packet, "dry_run", False) or context.get("action") == "verify_artifact"
+        # The built-in pipeline models a release but has no deployment transport.
+        # A local checksum only proves that the requested artifact was read.
+        return {"task_id": task_id, "success": bool(preflight), "deployed": False,
+                "status": "ARTIFACT_VERIFIED" if preflight else "BLOCKED",
+                "evidence": {"sha256": checksum, "size_bytes": size},
+                "error": None if preflight else "Artifact verified. No deployment transport configured."}
     except Exception as exc:
         logger.error(f"[DEVOPS_AGENT] Pipeline error: {exc}", exc_info=True)
         return {

@@ -53,6 +53,9 @@ class WakeLifecycleController {
     this.isLiveMode = false;
     this.isSpeaking = false;
     this.interactionActive = false;
+    this.commandInFlight = false;
+    this.pendingCommands = new Set();
+    this.handedToMain = false;
   }
 
   /**
@@ -77,11 +80,30 @@ class WakeLifecycleController {
     return this.currentState;
   }
 
+  clearWorkspace() {
+    this._clearSessionWatchdog();
+    clearTimeout(this._collapseTimer);
+    clearTimeout(this._rearmTimer);
+    this._collapseTimer = this._rearmTimer = null;
+    this.currentSessionId = null;
+    this.lastWakeTimestamp = 0;
+    this.isLiveMode = this.isSpeaking = this.commandInFlight = this.interactionActive = false;
+    this.pendingCommands.clear();
+    this.handedToMain = false;
+    this.currentState = STATES.ARMED;
+  }
+
+  isSessionActive(sessionId = this.currentSessionId) {
+    return !!sessionId && sessionId === this.currentSessionId &&
+      (this.currentState === STATES.INTERACTION || this.currentState === STATES.DETECTED);
+  }
+
   /**
    * Sets the authoritative Live Mode flag.
    * @param {boolean} isLive
    */
   setLiveMode(isLive) {
+    if (isLive && !this.isSessionActive()) return false;
     this.isLiveMode = !!isLive;
     console.log(`[WakeLifecycle] Live mode set to: ${this.isLiveMode}`);
     if (this.isLiveMode) {
@@ -112,7 +134,26 @@ class WakeLifecycleController {
    * Explicitly clears the idle watchdog timer (e.g. when command is captured or speech begins).
    */
   clearSessionWatchdog() {
+    if (this.isSessionActive()) this.commandInFlight = true;
     this._clearSessionWatchdog();
+  }
+
+  beginCommand() {
+    const token = Symbol('wake command');
+    this.pendingCommands.add(token);
+    this.clearSessionWatchdog();
+    return token;
+  }
+
+  finishCommand(token) {
+    if (!this.pendingCommands.delete(token) || this.pendingCommands.size) return false;
+    this.commandInFlight = false;
+    this.isSpeaking = false;
+    if (this.handedToMain) {
+      this.endInteractionSession({reason:'MAIN_CHAT_COMPLETE', isLive:false});
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -120,6 +161,7 @@ class WakeLifecycleController {
    * Keeps overlay visible and prevents premature timeouts.
    */
   onSpeakingStart() {
+    if (!this.isSessionActive()) return;
     this.isSpeaking = true;
     this.interactionActive = true;
     this._clearSessionWatchdog();
@@ -131,27 +173,30 @@ class WakeLifecycleController {
       this.bridge.showOverlay();
     }
     if (this.bridge?.sendToOverlay) {
-      this.bridge.sendToOverlay('overlay:setState', { state: 'SPEAKING' });
+      this.bridge.sendToOverlay('overlay:setState', { state: this.isLiveMode ? 'LIVE_SPEAKING' : 'SPEAKING' });
     }
   }
 
   /**
    * Authoritative hook called when Nova TTS playback finishes.
-   * In Live Mode: keeps surface visible and returns to LISTENING.
+   * In Live Mode: keeps surface visible and returns to LIVE_LISTENING.
    * In Normal Mode: triggers authoritative end of interaction session.
    * @param {{ isLive?: boolean }} [options]
    */
   onSpeakingDone(options = {}) {
+    if (!this.isSessionActive()) return;
+    if (this.pendingCommands.size) return;
+    this.commandInFlight = false;
     this.isSpeaking = false;
     const isLive = options.isLive !== undefined ? !!options.isLive : this.isLiveMode;
     console.log(`[WakeLifecycle] TTS Speaking finished. isLive=${isLive}`);
 
     if (isLive || this.isLiveMode) {
-      console.log('[WakeLifecycle] Live Mode active after speaking — maintaining INTERACTION session & returning to LISTENING');
+      console.log('[WakeLifecycle] Live Mode active after speaking — maintaining INTERACTION session & returning to LIVE_LISTENING');
       this.currentState = STATES.INTERACTION;
       this.interactionActive = true;
       if (this.bridge?.sendToOverlay) {
-        this.bridge.sendToOverlay('overlay:setState', { state: 'LISTENING', command: '' });
+        this.bridge.sendToOverlay('overlay:setState', { state: 'LIVE_LISTENING', command: '' });
       }
       if (this.bridge?.showOverlay) {
         this.bridge.showOverlay();
@@ -166,23 +211,23 @@ class WakeLifecycleController {
    * Starts a safety session watchdog. If no speech or command completes within 15s,
    * authoritatively ends the session so Nova is never stuck in INTERACTION.
    */
-  _startSessionWatchdog() {
+  _startSessionWatchdog(timeoutMs = 15000) {
     this._clearSessionWatchdog();
     if (this.isLiveMode) return;
     this._sessionWatchdogTimer = setTimeout(() => {
-      if (this.currentState === STATES.INTERACTION && !this.isLiveMode && !this.isSpeaking && !this.interactionActive) {
+      if (this.currentState === STATES.INTERACTION && !this.isLiveMode && !this.isSpeaking && !this.commandInFlight) {
         console.warn('[WakeLifecycle] Session watchdog expired (15s idle in INTERACTION) — returning to ARMED');
         this.endInteractionSession({ isLive: false, reason: 'SESSION_WATCHDOG_TIMEOUT' });
       }
-    }, 15000);
+    }, timeoutMs);
   }
 
   /**
    * Resets the session watchdog timer when user activity or speech is observed.
    */
-  resetSessionWatchdog() {
+  resetSessionWatchdog(timeoutMs = 15000) {
     if (this.currentState === STATES.INTERACTION) {
-      this._startSessionWatchdog();
+      this._startSessionWatchdog(timeoutMs);
     }
   }
 
@@ -225,6 +270,17 @@ class WakeLifecycleController {
    * @returns {boolean} Whether the wake was accepted
    */
   onWakeDetected(data) {
+    // Accept all phonetic Whisper/Vosk STT aliases for Nova
+    const _WAKE_NAMES = '(?:nova|noah|novah|novia|novae|novas|noba|nowa|noa|noha|nava|no\\s+va|know\\s+va|lova|nuva|noo\\s*va|no\\s*wa|\u0928\u094b\u0935\u093e|\u0928\u094b\u0906|\u0928\u094c\u0935\u093e|\u0928\u094b\u092d\u093e|\u0928\u0935\u093e)';
+    const _WAKE_PREFIX_WORDS = '(?:hey|hay|hi|hello|yo|okay|ok|okie|oh|ah|arre|are|mere|mera|meri|kuch|kuchh|sun|suno|bol|bolo|(?:wake|wack)\\s*up|wakeup|woke\\s*up|\u0939\u0947|\u0939\u093e\u092f|\u0939\u0947\u0932\u094b|\u0913\u0915\u0947|\u0935\u0947\u0915\\s*\u0905\u092a|\u0935\u0947\u0915\u092a|\u092e\u0947\u0930\u0947|\u092e\u0947\u0930\u093e|\u092e\u0947\u0930\u0940|\u0915\u0941\u091b|\u0938\u0941\u0928\u094b|\u0938\u0941\u0928|\u092c\u094b\u0932\u094b|\u092c\u094b\u0932|\u0905\u0930\u0947|\u0913\u0939|\u0913)';
+    const _WAKE_RE = new RegExp(
+      '^(?:(?:' + _WAKE_PREFIX_WORDS + '\\s+)*' + _WAKE_NAMES + ')$', 'i'
+    );
+    const _WAKE_PREFIX_RE = new RegExp(
+      '^(?:(?:' + _WAKE_PREFIX_WORDS + '\\s+)*' + _WAKE_NAMES + ')(?=$|[\\s,.!?:;])', 'i'
+    );
+    if (this.isSpeaking || !data?.wakePhrase || !_WAKE_RE.test(data.wakePhrase.trim())) return false;
+    if (data.rawText && !_WAKE_PREFIX_RE.test(data.rawText.trim())) return false;
     const now = Date.now();
     this.wakeCount++;
     const isSecondOrLaterWake = this.wakeCount >= 2;
@@ -240,13 +296,17 @@ class WakeLifecycleController {
     }
 
     // Deduplication / Cooldown Guard
-    if (now - this.lastWakeTimestamp < this.debounceMs) {
+    if (this.isSessionActive() && now - this.lastWakeTimestamp < this.debounceMs) {
       console.log(`[WakeLifecycle] Debounced wake event within ${this.debounceMs}ms — ignored`);
       return false;
     }
 
     // If already in INTERACTION, refresh the session and overlay rather than locking out the user
     if (this.currentState === STATES.INTERACTION) {
+      if (data.sessionId && data.sessionId !== this.currentSessionId) {
+        if (this.commandInFlight || this.pendingCommands.size || this.isLiveMode) return false;
+        this.currentSessionId = data.sessionId;
+      }
       console.log(`[WakeLifecycle] Wake phrase re-detected during INTERACTION — refreshing interaction surface`);
       this.lastWakeTimestamp = now;
       this.resetSessionWatchdog();
@@ -259,7 +319,7 @@ class WakeLifecycleController {
       return true;
     }
 
-    if (this.currentState === STATES.DETECTED || this.currentState === STATES.ENDING) {
+    if (this.currentState === STATES.DETECTED) {
       console.log(`[WakeLifecycle] In transient state ${this.currentState} — ignoring duplicate wake trigger`);
       return false;
     }
@@ -276,6 +336,7 @@ class WakeLifecycleController {
 
     this.lastWakeTimestamp = now;
     this.currentSessionId = data?.sessionId || `session_${now}`;
+    this.handedToMain = false;
 
     this._transition(STATES.DETECTED, `phrase="${data?.wakePhrase}"`);
     console.log(`[WAKE_DETECTED] phrase="${data?.wakePhrase}" sessionId=${this.currentSessionId}`);
@@ -289,6 +350,7 @@ class WakeLifecycleController {
     console.log(`[WAKE_OVERLAY_SHOWN] success=${overlayShown}`);
 
     // Transition into active INTERACTION
+    this.commandInFlight = false;
     this.interactionActive = true;
     this._transition(STATES.INTERACTION, 'SESSION_START');
     this._startSessionWatchdog();
@@ -305,6 +367,9 @@ class WakeLifecycleController {
     const isLive = options.isLive !== undefined ? !!options.isLive : this.isLiveMode;
     const reason = options.reason || 'COMMAND_FINISHED';
     const isExplicitDismiss = reason === 'DISMISS_BTN' || reason === 'USER_CLOSE' || reason === 'HIDE_OVERLAY';
+    if (!isExplicitDismiss && this.pendingCommands.size) return;
+    if (isExplicitDismiss) this.pendingCommands.clear();
+    if (isExplicitDismiss || (!this.isSpeaking && !this.isLiveMode)) this.commandInFlight = false;
 
     if (!isExplicitDismiss) {
       // Guard 1: Never end interaction while Nova is actively speaking!
@@ -328,6 +393,15 @@ class WakeLifecycleController {
     this._clearSessionWatchdog();
 
     if (this.currentState !== STATES.INTERACTION && this.currentState !== STATES.DETECTED) {
+      if (isExplicitDismiss) {
+        this.currentSessionId = null;
+        this.isLiveMode = false;
+        this.isSpeaking = false;
+        this.interactionActive = false;
+        this.bridge?.resetVoiceSession?.();
+        this.bridge?.sendToBackground?.('wake:reset-to-standby', {});
+        this.bridge?.hideOverlay?.();
+      }
       console.log(`[WakeLifecycle] endInteractionSession called while in ${this.currentState} — ignoring redundant call`);
       return;
     }
@@ -335,8 +409,15 @@ class WakeLifecycleController {
     this.interactionActive = false;
     this.isSpeaking = false;
 
+    // Revoke authority immediately, before animation or any asynchronous callback.
+    const endedSessionId = this.currentSessionId;
+    this.currentSessionId = null;
+    this.isLiveMode = false;
+
     this._transition(STATES.ENDING, reason);
-    console.log(`[WAKE_SESSION_ENDED] id=${this.currentSessionId} reason=${reason}`);
+    console.log(`[WAKE_SESSION_ENDED] id=${endedSessionId} reason=${reason}`);
+    this.bridge?.resetVoiceSession?.();
+    this.bridge?.sendToBackground?.('wake:reset-to-standby', {});
 
     // 1. Tell overlay to start smooth collapse visual animation
     if (this.bridge?.sendToOverlay) {
@@ -367,11 +448,6 @@ class WakeLifecycleController {
       console.log('[WAKE_ENGINE_REARMING]');
 
       // Clean up command-level transient session context
-      if (this.bridge?.resetVoiceSession) {
-        try {
-          this.bridge.resetVoiceSession();
-        } catch (_) {}
-      }
 
       // Re-arm background wake detector
       if (this.bridge?.sendToBackground) {
@@ -399,12 +475,19 @@ class WakeLifecycleController {
    * @param {string} [reason]
    */
   forceRecovery(reason = 'ERROR_RECOVERY') {
+    if (reason === 'MIC_INITIALIZATION_FAILED' && this.pendingCommands.size) return;
+    this.pendingCommands.clear();
+    this.commandInFlight = false;
     console.warn(`[WakeLifecycle] Force recovery triggered: ${reason}`);
     this._clearSessionWatchdog();
     if (this._collapseTimer) clearTimeout(this._collapseTimer);
     if (this._rearmTimer) clearTimeout(this._rearmTimer);
     this._collapseTimer = null;
     this._rearmTimer = null;
+    this.currentSessionId = null;
+    this.isLiveMode = false;
+    this.isSpeaking = false;
+    this.interactionActive = false;
 
     this._transition(STATES.ERROR, reason);
 
@@ -424,7 +507,8 @@ class WakeLifecycleController {
     }
 
     this._transition(STATES.REARMING, 'RECOVERING');
-    setTimeout(() => {
+    this._rearmTimer = setTimeout(() => {
+      this._rearmTimer = null;
       this.currentSessionId = null;
       this.lastWakeTimestamp = 0;
       this._transition(STATES.ARMED, 'RECOVERY_COMPLETE');

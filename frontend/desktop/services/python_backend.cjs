@@ -1,5 +1,6 @@
 const { spawn } = require('child_process');
 const http = require('http');
+const endpoint = require('./local_endpoint.cjs');
 const { getBackendPath, getPythonExecutable } = require('../config/index.cjs');
 
 let pythonProcess = null;
@@ -8,18 +9,12 @@ const MAX_AUTO_RESTARTS = 3;
 let restartTimeout = null;
 let isStopping = false;
 
+const { managedEnvironment } = require('./managed_environment.cjs');
 const startPythonBackend = async () => {
   isStopping = false;
 
-  // If already running and healthy, reuse existing instance
-  try {
-    const alreadyUp = await checkHealth();
-    if (alreadyUp) {
-      console.log('[Nova Service] Python backend is already running and healthy on port 8000 — reusing instance');
-      return;
-    }
-  } catch (_) {}
-
+  // Never reuse a process from another account or an older installation.
+  if (pythonProcess) return;
   const backendPath = getBackendPath();
   const pythonExecutable = getPythonExecutable();
   
@@ -31,11 +26,12 @@ const startPythonBackend = async () => {
   try {
     pythonProcess = spawn(pythonExecutable, args, {
       cwd: backendPath,
-      detached: false,
-      env: { ...process.env, PYTHONUNBUFFERED: "1" }
+      detached: false, windowsHide: true,
+      env: managedEnvironment(process.env, endpoint.port())
     });
 
-    const currentPid = pythonProcess.pid;
+    const child = pythonProcess;
+    const currentPid = child.pid;
     console.log(`[Nova Service] Core backend spawned (PID: ${currentPid})`);
 
     pythonProcess.stdout.on('data', (data) => {
@@ -49,6 +45,7 @@ const startPythonBackend = async () => {
 
     pythonProcess.on('close', (code) => {
       console.log(`[Nova Service] Backend process ${currentPid} exited with code ${code}`);
+      if (pythonProcess !== child) return;
       pythonProcess = null;
 
       // Component Supervisor & Auto-Recovery:
@@ -85,6 +82,7 @@ const startPythonBackend = async () => {
 
 const stopPythonBackend = () => {
   isStopping = true;
+  restartCount = 0;
   clearTimeout(restartTimeout);
   if (pythonProcess) {
     const pid = pythonProcess.pid;
@@ -93,7 +91,7 @@ const stopPythonBackend = () => {
     if (process.platform === 'win32' && pid) {
       try {
         const { execSync } = require('child_process');
-        execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
+        execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore', timeout: 2500, windowsHide: true });
 
         console.log(`[Nova Service] Cleanly terminated Python process tree (PID ${pid})`);
       } catch (err) {
@@ -120,15 +118,16 @@ const restartPythonBackend = async () => {
 
 const checkHealth = () => {
   return new Promise((resolve) => {
-    const req = http.get('http://127.0.0.1:8000/api/nova/health', (res) => {
+    const req = http.get(endpoint.origin() + '/health', {headers:{...(globalThis.process?.env?.NOVA_SESSION_TOKEN ? {'X-Nova-Session':globalThis.process.env.NOVA_SESSION_TOKEN} : {}),}}, (res) => {
+      res.resume();
       resolve(res.statusCode === 200);
     });
+    req.setTimeout(2500, () => req.destroy());
     req.on('error', () => resolve(false));
-    req.end();
   });
 };
 
-const waitForBackendReady = async (retries = 20, delay = 500) => {
+const waitForBackendReady = async (retries = 50, delay = 500) => {
   console.log('[Nova Service] Checking backend health...');
   for (let i = 0; i < retries; i++) {
     const isHealthy = await checkHealth();

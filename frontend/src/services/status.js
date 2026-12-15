@@ -7,7 +7,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 
-const BACKEND = 'http://127.0.0.1:8000';
+const BACKEND = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}`;
 const POLL_INTERVAL_MS  = 10_000; // poll every 10s when online (stable)
 const RETRY_INTERVAL_MS = 2_500;  // retry every 2.5s when offline (fast reconnect)
 const TIMEOUT_MS        = 5_000;  // 5s timeout — tolerates slow backend startup or heavy AI calls

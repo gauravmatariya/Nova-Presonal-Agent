@@ -1,0 +1,6 @@
+{
+  "brain":{"provider":"hybrid","cloud_gateway_url":"https://nova-ai-blond-pi.vercel.app/api/ai/chat","max_history":24,"system_prompt":"You are Nova, a personal desktop assistant. Match the user's language, including natural Hinglish. Report only verified results."},
+  "memory":{"provider":"sqlite","db_path":"nova_memory.db","enabled":true},
+  "voice":{"tts":{"provider":"kokoro-local","speed":1.0},"stt":{"language":"hi-IN","wake_word":"Nova"}},
+  "browser":{"chrome_profile_name":""}
+}

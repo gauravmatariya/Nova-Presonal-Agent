@@ -1,390 +1,84 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' nova: blob: data:; media-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' nova: blob: data: http://localhost:8000 http://127.0.0.1:8000 ws://127.0.0.1:8000 ws://localhost:5173">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nova Wake Overlay</title>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-      user-select: none;
-    }
-
-    html, body {
-      background: transparent !important;
-      background-color: transparent !important;
-      overflow: hidden;
-      width: 100vw;
-      height: 100vh;
-      font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }
-
-    #overlay-root {
-      position: fixed;
-      inset: 0;
-      width: 100vw;
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: flex-end;
-      padding-bottom: 12px;
-      pointer-events: none;
-      opacity: 1;
-      transform: translateY(0);
-      transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-
-    #overlay-root.hidden {
-      opacity: 0;
-      transform: translateY(20px) scale(0.95);
-      pointer-events: none !important;
-    }
-
-    /* ── Compact Bixby-Style Nova Orb (82×82px — +20.6% size increase) ── */
-    #orb-container {
-      position: relative;
-      width: clamp(78px, 82px, 86px);
-      height: clamp(78px, 82px, 86px);
-      aspect-ratio: 1 / 1;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-bottom: -12px;
-      z-index: 2;
-      pointer-events: none;
-      filter: drop-shadow(0 0 18px rgba(0, 229, 255, 0.65));
-      transition: filter 0.35s ease, transform 0.3s ease;
-    }
-
-    #orb-canvas {
-      width: 100%;
-      height: 100%;
-      aspect-ratio: 1 / 1;
-      border-radius: 50%;
-      display: block;
-      pointer-events: none;
-    }
-
-    /* ── Compact Bixby-Style Glass Capsule ── */
-    #capsule-container {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      width: 470px;
-      max-width: 94%;
-      pointer-events: auto;
-      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease;
-    }
-
-    #voice-capsule {
-      position: relative;
-      width: 100%;
-      background: rgba(8, 14, 28, 0.88);
-      backdrop-filter: blur(28px) saturate(190%);
-      -webkit-backdrop-filter: blur(28px) saturate(190%);
-      border: 1.2px solid rgba(0, 229, 255, 0.40);
-      border-radius: 20px;
-      padding: 14px 18px 12px 18px;
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.75), 0 0 24px rgba(0, 229, 255, 0.22);
-      transition: border-color 0.25s ease, box-shadow 0.25s ease;
-      cursor: default;
-      -webkit-app-region: no-drag;
-      pointer-events: auto;
-      overflow: hidden;
-    }
-
-    /* ── Prominent Live Transcript Display ── */
-    #transcript-container {
-      min-height: 48px;
-      max-height: 76px;
-      overflow-y: auto;
-      overflow-x: hidden;
-      margin-bottom: 10px;
-      scroll-behavior: smooth;
-    }
-
-    #transcript-container::-webkit-scrollbar {
-      width: 3px;
-    }
-    #transcript-container::-webkit-scrollbar-thumb {
-      background: rgba(0, 229, 255, 0.4);
-      border-radius: 3px;
-    }
-
-    #transcript-text {
-      font-size: 0.94rem;
-      font-weight: 500;
-      color: #ffffff;
-      line-height: 1.42;
-      letter-spacing: 0.01em;
-      word-break: break-word;
-      transition: color 0.2s ease;
-      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
-    }
-
-    #transcript-text.placeholder {
-      color: rgba(0, 229, 255, 0.65);
-      font-style: italic;
-      font-size: 0.88rem;
-    }
-
-    /* ── Bottom Metadata & Control Row ── */
-    #bottom-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      width: 100%;
-    }
-
-    #status-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    /* Soundwave Equalizer Bars */
-    #equalizer-bars {
-      display: flex;
-      align-items: center;
-      gap: 2.5px;
-      height: 14px;
-    }
-
-    .eq-bar {
-      width: 2.5px;
-      border-radius: 99px;
-      background: #00e5ff;
-      box-shadow: 0 0 6px #00e5ff;
-      height: 35%;
-      transition: height 0.08s ease, transform 0.08s ease;
-    }
-
-    /* Status Label */
-    #status-label {
-      font-family: 'Orbitron', sans-serif;
-      font-size: 0.68rem;
-      font-weight: 700;
-      letter-spacing: 0.14em;
-      color: #00e5ff;
-      text-transform: uppercase;
-      text-shadow: 0 0 8px rgba(0, 229, 255, 0.6);
-    }
-
-    /* Controls Group (Live Badge + Dismiss) */
-    #controls-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    /* Compact [LIVE] Badge Button */
-    #live-mode-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 8px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid rgba(255, 255, 255, 0.20);
-      cursor: pointer;
-      outline: none;
-      transition: all 0.2s ease;
-      -webkit-app-region: no-drag;
-      pointer-events: auto;
-    }
-
-    #live-mode-toggle:hover {
-      background: rgba(255, 255, 255, 0.14);
-      border-color: rgba(0, 229, 255, 0.5);
-    }
-
-    #live-mode-toggle.active {
-      background: rgba(16, 255, 170, 0.18);
-      border-color: #10ffaa;
-      box-shadow: 0 0 10px rgba(16, 255, 170, 0.4);
-    }
-
-    #live-dot {
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: #777777;
-      transition: background-color 0.2s ease;
-    }
-
-    #live-mode-toggle.active #live-dot {
-      background: #10ffaa;
-      box-shadow: 0 0 6px #10ffaa;
-      animation: liveDotPulse 1.2s ease-in-out infinite;
-    }
-
-    @keyframes liveDotPulse {
-      0%, 100% { transform: scale(1); opacity: 1; }
-      50%      { transform: scale(1.3); opacity: 0.7; }
-    }
-
-    #live-text {
-      font-size: 0.64rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      color: rgba(255, 255, 255, 0.85);
-    }
-
-    #live-mode-toggle.active #live-text {
-      color: #10ffaa;
-    }
-
-    /* Dismiss Button */
-    #dismiss-btn {
-      background: transparent;
-      border: none;
-      color: rgba(255, 255, 255, 0.40);
-      font-size: 0.82rem;
-      cursor: pointer;
-      padding: 2px 4px;
-      line-height: 1;
-      display: flex;
-      align-items: center;
-      transition: color 0.2s ease;
-      outline: none;
-      -webkit-app-region: no-drag;
-      pointer-events: auto;
-    }
-
-    #dismiss-btn:hover {
-      color: #ff3366;
-    }
-
-    /* ── Subtle Silence Countdown Bar (4-Second Endpointing Indicator) ── */
-    #silence-progress-track {
-      position: absolute;
-      bottom: 0;
-      left: 0;
-      right: 0;
-      height: 2.5px;
-      background: rgba(255, 255, 255, 0.08);
-      overflow: hidden;
-    }
-
-    #silence-progress-bar {
-      height: 100%;
-      width: 100%;
-      background: linear-gradient(90deg, #00e5ff, #10ffaa);
-      box-shadow: 0 0 8px #00e5ff;
-      opacity: 0;
-      transition: width 0.12s linear, opacity 0.2s ease;
-      transform-origin: left center;
-    }
-
-    #silence-progress-bar.active {
-      opacity: 1;
-    }
-
-    /* ── Diagnostic Badge (Dev Mode) ── */
-    #debug-badge {
-      position: absolute;
-      top: 6px;
-      right: 10px;
-      font-size: 0.54rem;
-      font-family: monospace;
-      color: rgba(0, 229, 255, 0.70);
-      background: rgba(0, 0, 0, 0.60);
-      padding: 2px 5px;
-      border-radius: 3px;
-      pointer-events: none;
-      letter-spacing: 0.05em;
-    }
-  </style>
+  <link rel="stylesheet" href="./wake-surface.css">
+  <script src="./wake-orb.js"></script>
+  <style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}</style>
 </head>
 <body>
-
-  <div id="overlay-root">
-    <div id="debug-badge">NOVA NBR • COMPACT BIXBY</div>
-
-    <!-- Procedural Energy Core Orb (82×82px with Concentric Orbital Rings) -->
-    <div id="orb-container">
-      <canvas id="orb-canvas" width="164" height="164"></canvas>
-    </div>
-
-    <!-- Sleek Glassmorphic Voice Capsule -->
-    <div id="capsule-container">
-      <div id="voice-capsule">
-        <!-- Prominent Live Progressive Transcript -->
-        <div id="transcript-container">
-          <p id="transcript-text" class="placeholder">Listening for command...</p>
-        </div>
-
-        <!-- Status & Controls Row -->
-        <div id="bottom-row">
-          <!-- Left: Equalizer + Status Label -->
-          <div id="status-group">
-            <div id="equalizer-bars">
-              <div class="eq-bar"></div>
-              <div class="eq-bar"></div>
-              <div class="eq-bar"></div>
-              <div class="eq-bar"></div>
-              <div class="eq-bar"></div>
-              <div class="eq-bar"></div>
-            </div>
-            <span id="status-label">LISTENING</span>
-          </div>
-
-          <!-- Right: Compact [LIVE] Badge + Dismiss -->
-          <div id="controls-group">
-            <button id="live-mode-toggle" type="button" title="Toggle Live continuous voice mode">
-              <span id="live-dot"></span>
-              <span id="live-text">LIVE</span>
-            </button>
-            <button id="dismiss-btn" type="button" title="Close overlay">✕</button>
+  <div id="overlay-root" class="nova-stage">
+    <div class="nova-core" aria-hidden="true"><canvas id="orb-canvas"></canvas></div>
+    <div class="nova-panel" id="capsule-container">
+      <div class="nova-surface" id="voice-capsule">
+        <div class="nova-head">
+          <div class="nova-brand"><i class="nova-mark"></i>NOVA</div>
+          <div class="nova-actions">
+            <button id="live-mode-toggle" type="button" aria-pressed="false" title="Continuous conversation"><span id="live-text">Live mode</span></button>
+            <button data-close id="dismiss-btn" type="button" aria-label="Close overlay">&times;</button>
           </div>
         </div>
-
-        <!-- Subtle Silence Countdown Bar (4000ms endpointing) -->
-        <div id="silence-progress-track">
-          <div id="silence-progress-bar"></div>
-        </div>
+        <div id="transcript-container" class="nova-caption"><p id="transcript-text" class="placeholder">Listening for command...</p></div>
+        <article id="research-reader" hidden aria-label="Research answer">
+          <h2>Research</h2>
+          <div id="research-answer"></div>
+          <h3>Sources</h3>
+          <div id="research-sources"></div>
+        </article>
+        <div id="result-items" hidden style="grid-column:1/-1;max-height:72px;overflow:auto;font:12px/18px Segoe UI,sans-serif;user-select:text;pointer-events:auto"></div>
+        <div class="nova-state"><div class="nova-eq" aria-hidden="true"><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i></div><span id="status-label">LISTENING</span></div>
+        <div id="silence-progress-track"><div id="silence-progress-bar"></div></div>
       </div>
     </div>
   </div>
-
   <script>
   (function () {
     'use strict';
 
-    // ── Visual Themes ──
+    // ── Visual Themes (Canonical State Machine) ──
     const THEMES = {
-      STANDBY:              { primary: '#00e5ff', secondary: '#8b5cf6', label: 'STANDBY', glow: 'rgba(0, 229, 255, 0.20)' },
-      LISTENING:            { primary: '#00e5ff', secondary: '#10ffaa', label: 'LISTENING', glow: 'rgba(0, 229, 255, 0.45)' },
-      USER_SPEAKING:        { primary: '#10ffaa', secondary: '#00e5ff', label: 'HEARING...', glow: 'rgba(16, 255, 170, 0.55)' },
-      WAITING_FOR_ENDPOINT: { primary: '#00e5ff', secondary: '#10ffaa', label: 'PAUSED...', glow: 'rgba(0, 229, 255, 0.40)' },
-      THINKING:             { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
-      PROCESSING:           { primary: '#8b5cf6', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
-      EXECUTING:            { primary: '#00e5ff', secondary: '#8b5cf6', label: 'WORKING...', glow: 'rgba(0, 229, 255, 0.50)' },
-      VERIFYING:            { primary: '#10ffaa', secondary: '#00e5ff', label: 'CHECKING...', glow: 'rgba(16, 255, 170, 0.50)' },
-      RESPONDING:           { primary: '#00e5ff', secondary: '#10ffaa', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
-      SPEAKING:             { primary: '#00e5ff', secondary: '#10ffaa', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
+      STANDBY:              { primary: '#b8a6ed', secondary: '#c1a0ef', label: 'STANDBY', glow: 'rgba(0, 229, 255, 0.20)' },
+      WAKE_DETECTED:        { primary: '#b8a6ed', secondary: '#a3dacb', label: 'WAKE DETECTED', glow: 'rgba(0, 229, 255, 0.55)' },
+      LISTENING:            { primary: '#b8a6ed', secondary: '#a3dacb', label: 'LISTENING', glow: 'rgba(0, 229, 255, 0.45)' },
+      USER_SPEAKING:        { primary: '#a3dacb', secondary: '#b8a6ed', label: 'HEARING...', glow: 'rgba(16, 255, 170, 0.55)' },
+      WAITING_FOR_ENDPOINT: { primary: '#b8a6ed', secondary: '#a3dacb', label: 'PAUSED...', glow: 'rgba(0, 229, 255, 0.40)' },
+      FINALIZING:           { primary: '#b8a6ed', secondary: '#c1a0ef', label: 'LISTENING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      THINKING:             { primary: '#c1a0ef', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      PLANNING:             { primary: '#a855f7', secondary: '#b8a6ed', label: 'PLANNING...', glow: 'rgba(168, 85, 247, 0.50)' },
+      PROCESSING:           { primary: '#c1a0ef', secondary: '#ec4899', label: 'THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      EXECUTING:            { primary: '#b8a6ed', secondary: '#c1a0ef', label: 'EXECUTING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      VERIFYING:            { primary: '#a3dacb', secondary: '#b8a6ed', label: 'VERIFYING...', glow: 'rgba(16, 255, 170, 0.50)' },
+      RESPONDING:           { primary: '#b8a6ed', secondary: '#a3dacb', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
+      SPEAKING:             { primary: '#b8a6ed', secondary: '#a3dacb', label: 'SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
+      RETURNING_TO_STANDBY: { primary: '#b8a6ed', secondary: '#c1a0ef', label: 'RETURNING...', glow: 'rgba(0, 229, 255, 0.25)' },
+      LIVE_LISTENING:       { primary: '#a3dacb', secondary: '#b8a6ed', label: 'LIVE LISTENING', glow: 'rgba(16, 255, 170, 0.55)' },
+      LIVE_THINKING:        { primary: '#c1a0ef', secondary: '#ec4899', label: 'LIVE THINKING...', glow: 'rgba(139, 92, 246, 0.50)' },
+      LIVE_EXECUTING:       { primary: '#b8a6ed', secondary: '#c1a0ef', label: 'LIVE EXECUTING...', glow: 'rgba(0, 229, 255, 0.50)' },
+      LIVE_VERIFYING:       { primary: '#a3dacb', secondary: '#b8a6ed', label: 'LIVE VERIFYING...', glow: 'rgba(16, 255, 170, 0.50)' },
+      LIVE_SPEAKING:        { primary: '#b8a6ed', secondary: '#a3dacb', label: 'LIVE SPEAKING...', glow: 'rgba(0, 229, 255, 0.55)' },
       ERROR:                { primary: '#ff3366', secondary: '#f59e0b', label: 'TRY AGAIN', glow: 'rgba(255, 51, 102, 0.45)' },
+      READING:              { primary:'#b8a6ed', secondary:'#a3dacb', label:'ANSWER READY', glow:'transparent' },
     };
 
     // ── State Management ──
     let currentState   = 'LISTENING';
     let isLiveMode     = false;
-    let audioVolume    = 0;
-    let targetVolume   = 0;
+    const levels = { mic: 0, playback: 0 };
+    const levelTime = { mic: 0, playback: 0 };
     let currentRawText = '';
+    // Display-only state. Final commands still travel through wake:command-captured.
+    let partialTranscript = '';
+    let finalTranscript = '';
+    let transcriptScrollFrame = null;
+    const CAPTURE_STATES = new Set(['LISTENING', 'LIVE_LISTENING', 'USER_SPEAKING', 'WAITING_FOR_ENDPOINT', 'FINALIZING']);
     const FINAL_SILENCE_MS = 4000;
 
     // DOM Elements
     const rootEl            = document.getElementById('overlay-root');
     const canvas            = document.getElementById('orb-canvas');
-    const ctx               = canvas.getContext('2d', { alpha: true });
     const capsuleArea       = document.getElementById('capsule-container');
     const capsule           = document.getElementById('voice-capsule');
     const transcriptBox     = document.getElementById('transcript-container');
@@ -394,31 +88,49 @@
     const liveText          = document.getElementById('live-text');
     const dismissBtn        = document.getElementById('dismiss-btn');
     const silenceBar        = document.getElementById('silence-progress-bar');
-    const debugBadge        = document.getElementById('debug-badge');
+    const debugBadge        = { textContent: '' }; // debug-badge removed
     const eqBars            = document.querySelectorAll('.eq-bar');
 
     // ── Transcript Updates with Smooth Auto-Scroll ──
     function setTranscript(text) {
-      if (!text || !text.trim()) {
+      const nextText = typeof text === 'string' ? text.trim() : '';
+      if (nextText === currentRawText) return;
+      if (transcriptScrollFrame !== null) {
+        cancelAnimationFrame(transcriptScrollFrame);
+        transcriptScrollFrame = null;
+      }
+      if (!nextText) {
         transcriptText.textContent = 'Listening for command...';
         transcriptText.classList.add('placeholder');
         currentRawText = '';
+        transcriptBox.scrollTop = 0;
         return;
       }
-      currentRawText = text.trim();
+      currentRawText = nextText;
       transcriptText.textContent = currentRawText;
       transcriptText.classList.remove('placeholder');
 
-      // Smooth auto-scroll to the bottom of transcript box
-      requestAnimationFrame(() => {
-        transcriptBox.scrollTop = transcriptBox.scrollHeight;
+      // Only scroll when wrapped speech exceeds the existing text area.
+      transcriptScrollFrame = requestAnimationFrame(() => {
+        transcriptScrollFrame = null;
+        if (transcriptBox.scrollHeight > transcriptBox.clientHeight) {
+          transcriptBox.scrollTop = transcriptBox.scrollHeight;
+        }
       });
+    }
+
+    function clearTranscripts() {
+      const results = document.getElementById('result-items');
+      if (results?.replaceChildren) { results.replaceChildren(); results.hidden = true; }
+      partialTranscript = '';
+      finalTranscript = '';
+      setTranscript('');
     }
 
     // ── Silence Countdown Bar Management ──
     function updateSilenceCountdown(silenceElapsedMs, remainingMs) {
       if (currentState === 'WAITING_FOR_ENDPOINT' && remainingMs > 0) {
-        const pct = Math.max(0, Math.min(100, (remainingMs / FINAL_SILENCE_MS) * 100));
+        const pct = Math.max(0, Math.min(100, (remainingMs / (silenceElapsedMs + remainingMs || FINAL_SILENCE_MS)) * 100));
         silenceBar.style.width = pct + '%';
         silenceBar.classList.add('active');
       } else {
@@ -429,43 +141,41 @@
 
     // ── Visual State Transitions ──
     function setVisualState(state, text) {
+      const previousState = currentState;
       currentState = state || 'LISTENING';
       const theme = THEMES[currentState] || THEMES.LISTENING;
 
       if (currentState === 'COLLAPSING' || currentState === 'CLOSING' || currentState === 'RETURN_TO_STANDBY') {
         if (isLiveMode) {
           // Continuous Live Mode: do NOT collapse, remain visible in listening state
-          currentState = 'LISTENING';
+          currentState = 'LIVE_LISTENING';
           statusLabel.textContent = 'LIVE LISTENING';
-          debugBadge.textContent = `STATE: LISTENING • LIVE: ON`;
+          debugBadge.textContent = `STATE: LIVE_LISTENING • LIVE: ON`;
           return;
         }
         rootEl.classList.add('hidden');
+        const reader = document.getElementById('research-reader');
+        if (reader) reader.hidden = true;
         currentState = 'STANDBY';
-        setTranscript('');
+        clearTranscripts();
         silenceBar.classList.remove('active');
         debugBadge.textContent = `STATE: STANDBY • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
         return;
       }
 
-      statusLabel.textContent = isLiveMode && (currentState === 'LISTENING' || currentState === 'LIVE_MODE') ? 'LIVE LISTENING' : theme.label;
-      statusLabel.style.color = theme.primary;
-      statusLabel.style.textShadow = `0 0 8px ${theme.primary}aa`;
-
-      capsule.style.borderColor = `${theme.primary}55`;
-      capsule.style.boxShadow = `0 12px 36px rgba(0, 0, 0, 0.75), 0 0 20px ${theme.glow}`;
-
-      eqBars.forEach((bar) => {
-        bar.style.background = theme.primary;
-        bar.style.boxShadow = `0 0 6px ${theme.primary}`;
-      });
-
-      if (text !== undefined && text !== null) {
-        const isProcessingState = currentState === 'THINKING' || currentState === 'PROCESSING' || currentState === 'EXECUTING' || currentState === 'VERIFYING';
-        if (isProcessingState && !text.trim() && currentRawText) {
-          // Keep existing user speech transcript visible during thinking
+      statusLabel.textContent = theme.label;
+      statusLabel.style.color = /THINK|PROCESS|EXECUT|PLAN/.test(currentState) ? '#d4a8ff' : '#ffc49c';
+      const isListening = currentState === 'LISTENING' || currentState === 'LIVE_LISTENING';
+      if (isListening && (text === '' || !CAPTURE_STATES.has(previousState)) && previousState !== 'FINALIZING') {
+        clearTranscripts();
+      }
+      if (typeof text === 'string' && text.trim()) {
+        if (CAPTURE_STATES.has(currentState)) {
+          partialTranscript = text.trim();
+          setTranscript(partialTranscript);
         } else {
-          setTranscript(text);
+          finalTranscript = text.trim();
+          setTranscript(finalTranscript);
         }
       }
 
@@ -474,6 +184,7 @@
       }
 
       rootEl.classList.remove('hidden');
+        orb.resume();
       debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
     }
 
@@ -481,9 +192,11 @@
     function toggleLiveMode(forceVal) {
       isLiveMode = typeof forceVal === 'boolean' ? forceVal : !isLiveMode;
       liveToggle.classList.toggle('active', isLiveMode);
-      liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE';
+          liveToggle.setAttribute('aria-pressed', String(isLiveMode));
+      liveText.textContent = isLiveMode ? 'Live on' : 'Live mode';
       if (isLiveMode) {
         rootEl.classList.remove('hidden');
+        orb.resume();
       }
       if (currentState === 'LISTENING') {
         statusLabel.textContent = isLiveMode ? 'LIVE LISTENING' : 'LISTENING';
@@ -509,7 +222,8 @@
       rootEl.classList.add('hidden');
       isLiveMode = false;
       liveToggle.classList.remove('active');
-      liveText.textContent = 'LIVE';
+      liveText.textContent = 'Live mode';
+      liveToggle.setAttribute('aria-pressed','false');
       silenceBar.classList.remove('active');
       if (window.novaDesktop?.closeWakeSession) {
         window.novaDesktop.closeWakeSession();
@@ -518,282 +232,11 @@
       }
     }
 
-    // ── Procedural Nova Core Canvas (82×82px High-DPI Engine) ──
-    const dpr = Math.min(window.devicePixelRatio || 2, 2.5);
-    const displaySize = 82;
-    canvas.width = Math.round(displaySize * dpr);
-    canvas.height = Math.round(displaySize * dpr);
-    const cx = canvas.width / 2;
-    const cy = canvas.height / 2;
-    const scaleFactor = dpr;
-
-    let step = 0;
-
-    // Color Profiles for Smooth 200-350ms State Transitions
-    const COLOR_PROFILES = {
-      LISTENING: {
-        coreCenter: [255, 255, 255],
-        coreMid:    [0, 229, 255],      // Electric cyan
-        coreDeep:   [0, 75, 200],       // Deep electric blue
-        ringA:      [0, 229, 255],      // Cyan inner ring
-        ringB:      [16, 255, 170],     // Emerald dashed ring
-        ringC:      [0, 180, 255],      // Blue-cyan outer arc
-        aura:       [0, 229, 255],
-        shadow:     'rgba(0, 229, 255, 0.65)',
-      },
-      THINKING: {
-        coreCenter: [255, 255, 255],
-        coreMid:    [192, 132, 252],    // Violet
-        coreDeep:   [124, 58, 237],     // Deep purple
-        ringA:      [168, 85, 247],     // Violet inner ring
-        ringB:      [139, 92, 246],     // Blue-violet dashed ring
-        ringC:      [217, 70, 239],     // Pink-purple outer arc
-        aura:       [139, 92, 246],
-        shadow:     'rgba(139, 92, 246, 0.65)',
-      },
-      SPEAKING: {
-        coreCenter: [255, 255, 255],
-        coreMid:    [244, 63, 94],      // Warm rose-magenta
-        coreDeep:   [217, 70, 239],     // Pink-violet
-        ringA:      [236, 72, 153],     // Hot pink-violet
-        ringB:      [244, 63, 94],      // Warm magenta dashed ring
-        ringC:      [168, 85, 247],     // Violet electric outer arc
-        aura:       [236, 72, 153],
-        shadow:     'rgba(236, 72, 153, 0.65)',
-      },
-      ERROR: {
-        coreCenter: [255, 255, 255],
-        coreMid:    [255, 51, 102],
-        coreDeep:   [220, 38, 38],
-        ringA:      [255, 51, 102],
-        ringB:      [245, 158, 11],
-        ringC:      [239, 68, 68],
-        aura:       [255, 51, 102],
-        shadow:     'rgba(255, 51, 102, 0.65)',
-      }
-    };
-
-    // Interpolated Color State for continuous transitions
-    let curColors = {
-      coreCenter: [255, 255, 255],
-      coreMid:    [0, 229, 255],
-      coreDeep:   [0, 75, 200],
-      ringA:      [0, 229, 255],
-      ringB:      [16, 255, 170],
-      ringC:      [0, 180, 255],
-      aura:       [0, 229, 255],
-    };
-
-    let curGlowIntensity = 0.5;
-    let curPulseScale = 1.0;
-    let lastShadowColor = '';
-
-    function rgbStr(arr, alpha = 1) {
-      return `rgba(${Math.round(arr[0])}, ${Math.round(arr[1])}, ${Math.round(arr[2])}, ${alpha})`;
-    }
-
-    function renderOrb() {
-      step += 0.045;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      // Audio volume smoothing (zero jitter)
-      audioVolume += (targetVolume - audioVolume) * 0.22;
-
-      // Equalizer bars reactivity
-      if (currentState === 'LISTENING' || currentState === 'USER_SPEAKING' || currentState === 'RESPONDING' || currentState === 'SPEAKING') {
-        eqBars.forEach((bar, idx) => {
-          const factor = 0.28 + (audioVolume * 0.72) * (0.8 + Math.sin(step * 2.5 + idx) * 0.2);
-          bar.style.transform = `scaleY(${Math.max(0.20, Math.min(1.0, factor))})`;
-        });
-      }
-
-      // State classification
-      const isSpeaking  = currentState === 'RESPONDING' || currentState === 'SPEAKING';
-      const isThinking  = currentState === 'THINKING' || currentState === 'PROCESSING' || currentState === 'EXECUTING' || currentState === 'VERIFYING';
-      const isError     = currentState === 'ERROR';
-      const isListening = !isSpeaking && !isThinking && !isError;
-
-      // Select target color profile
-      let targetProfileKey = 'LISTENING';
-      if (isThinking) targetProfileKey = 'THINKING';
-      else if (isSpeaking) targetProfileKey = 'SPEAKING';
-      else if (isError) targetProfileKey = 'ERROR';
-      const targetProfile = COLOR_PROFILES[targetProfileKey];
-
-      // Smooth state transition lerp (200-350ms settling, zero color snapping)
-      const lerpSpeed = 0.085;
-      const lerpA = (c, t) => [
-        c[0] + (t[0] - c[0]) * lerpSpeed,
-        c[1] + (t[1] - c[1]) * lerpSpeed,
-        c[2] + (t[2] - c[2]) * lerpSpeed,
-      ];
-      curColors.coreCenter = lerpA(curColors.coreCenter, targetProfile.coreCenter);
-      curColors.coreMid    = lerpA(curColors.coreMid,    targetProfile.coreMid);
-      curColors.coreDeep   = lerpA(curColors.coreDeep,   targetProfile.coreDeep);
-      curColors.ringA      = lerpA(curColors.ringA,      targetProfile.ringA);
-      curColors.ringB      = lerpA(curColors.ringB,      targetProfile.ringB);
-      curColors.ringC      = lerpA(curColors.ringC,      targetProfile.ringC);
-      curColors.aura       = lerpA(curColors.aura,       targetProfile.aura);
-
-      // Smooth glow intensity transition
-      const targetGlow = isSpeaking ? (0.55 + audioVolume * 0.35) : (isThinking ? 0.50 : 0.45);
-      curGlowIntensity += (targetGlow - curGlowIntensity) * 0.1;
-
-      // Update drop-shadow filter smoothly on container
-      const shadowStr = targetProfile.shadow;
-      if (shadowStr !== lastShadowColor) {
-        const orbContainer = document.getElementById('orb-container');
-        if (orbContainer) orbContainer.style.filter = `drop-shadow(0 0 18px ${shadowStr})`;
-        lastShadowColor = shadowStr;
-      }
-
-      // Dynamic pulse calculation per state
-      let statePulse = 0;
-      if (isThinking) {
-        statePulse = Math.sin(step * 2.2) * 0.045; // deeper, intellectual rhythm
-      } else if (isSpeaking) {
-        statePulse = Math.sin(step * 3.0) * 0.04 + (audioVolume * 0.16); // expressive speech reactivity
-      } else {
-        statePulse = Math.sin(step * 1.5) * 0.035 + (audioVolume * 0.08); // calm, alive listening
-      }
-      curPulseScale += ((1.0 + statePulse) - curPulseScale) * 0.15;
-
-      const dynVol = isSpeaking ? audioVolume : (isListening ? Math.max(0.12, audioVolume * 1.5) : 0.15);
-      const baseRadius = (16.0 + dynVol * 7.5) * scaleFactor * curPulseScale;
-
-      // ── Layer 0: Ambient Soft Outer Glow / Bloom ──
-      const auraMaxR = (39.0 + dynVol * 1.5) * scaleFactor;
-      const auraGrad = ctx.createRadialGradient(cx, cy, baseRadius * 0.35, cx, cy, auraMaxR);
-      auraGrad.addColorStop(0, rgbStr(curColors.aura, 0.45 * curGlowIntensity));
-      auraGrad.addColorStop(0.55, rgbStr(curColors.aura, 0.18 * curGlowIntensity));
-      auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-
-      ctx.fillStyle = auraGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, auraMaxR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // ── Layer 1: Outer Ring (Ring C — subtle partial ring / energy arc, ~12.5s rotation) ──
-      const ringCAngle = step * 0.50;
-      const ringCRadius = (37.2 + dynVol * 1.5) * scaleFactor;
-      ctx.save();
-      ctx.lineWidth = 1.2 * scaleFactor;
-      ctx.strokeStyle = rgbStr(curColors.ringC, 0.45 + dynVol * 0.3);
-      ctx.shadowColor = rgbStr(curColors.ringC, 0.6);
-      ctx.shadowBlur = 6 * scaleFactor;
-
-      // Two symmetric energy arcs
-      const arcLen = 1.15;
-      ctx.beginPath();
-      ctx.arc(cx, cy, ringCRadius, ringCAngle, ringCAngle + arcLen);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, ringCRadius, ringCAngle + Math.PI, ringCAngle + Math.PI + arcLen);
-      ctx.stroke();
-
-      // Glowing endpoint micro-beads
-      const tipX1 = cx + Math.cos(ringCAngle + arcLen) * ringCRadius;
-      const tipY1 = cy + Math.sin(ringCAngle + arcLen) * ringCRadius;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(tipX1, tipY1, 1.3 * scaleFactor, 0, Math.PI * 2);
-      ctx.fill();
-
-      const tipX2 = cx + Math.cos(ringCAngle + Math.PI + arcLen) * ringCRadius;
-      const tipY2 = cy + Math.sin(ringCAngle + Math.PI + arcLen) * ringCRadius;
-      ctx.beginPath();
-      ctx.arc(tipX2, tipY2, 1.3 * scaleFactor, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // ── Layer 2: Middle Ring (Ring B — segmented/dashed, ~6s reverse rotation) ──
-      const ringBAngle = -step * 1.05;
-      const ringBRadius = (29.5 + dynVol * 2.0) * scaleFactor;
-      ctx.save();
-      ctx.lineWidth = 1.4 * scaleFactor;
-      ctx.strokeStyle = rgbStr(curColors.ringB, 0.65 + dynVol * 0.25);
-      ctx.shadowColor = rgbStr(curColors.ringB, 0.7);
-      ctx.shadowBlur = 7 * scaleFactor;
-
-      // Translate & rotate to achieve continuous dashed spin
-      ctx.translate(cx, cy);
-      ctx.rotate(ringBAngle);
-      ctx.setLineDash([5 * scaleFactor, 6 * scaleFactor]);
-      ctx.beginPath();
-      ctx.arc(0, 0, ringBRadius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-
-      // ── Layer 3: Inner Ring (Ring A — very thin continuous ring with 2 orbital nodes, ~8.7s rotation) ──
-      const ringAAngle = step * 0.72;
-      const ringARadius = (22.5 + dynVol * 1.6) * scaleFactor;
-      ctx.save();
-      ctx.lineWidth = 1.0 * scaleFactor;
-      ctx.strokeStyle = rgbStr(curColors.ringA, 0.55 + dynVol * 0.2);
-      ctx.shadowColor = rgbStr(curColors.ringA, 0.5);
-      ctx.shadowBlur = 5 * scaleFactor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, ringARadius, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // 2 orbiting energy nodes on Ring A
-      const nodeR = 1.6 * scaleFactor;
-      ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = rgbStr(curColors.ringA, 0.9);
-      ctx.shadowBlur = 8 * scaleFactor;
-      for (let k = 0; k < 2; k++) {
-        const thetaK = ringAAngle + (k * Math.PI);
-        const nx = cx + Math.cos(thetaK) * ringARadius;
-        const ny = cy + Math.sin(thetaK) * ringARadius;
-        ctx.beginPath();
-        ctx.arc(nx, ny, nodeR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // ── Layer 4: Concentric Inner Energy Corona (Strictly Circular) ──
-      ctx.save();
-      const coronaR = (14.5 + dynVol * 3.5) * scaleFactor;
-      ctx.lineWidth = 1.6 * scaleFactor;
-      ctx.strokeStyle = rgbStr(curColors.ringA, 0.75 + dynVol * 0.25);
-      ctx.shadowColor = rgbStr(curColors.ringA, 0.85);
-      ctx.shadowBlur = 10 * scaleFactor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, coronaR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-
-      // ── Layer 5: Luminous Core Gradient ──
-      ctx.save();
-      const coreR = baseRadius * 0.72;
-      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
-      coreGrad.addColorStop(0, '#ffffff');
-      coreGrad.addColorStop(0.35, rgbStr(curColors.coreMid, 1));
-      coreGrad.addColorStop(0.85, rgbStr(curColors.coreDeep, 1));
-      coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = coreGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // ── Layer 6: Bright Energetic Center Dot ──
-      ctx.save();
-      const dotR = (3.2 + dynVol * 1.5) * scaleFactor;
-      ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 10 * scaleFactor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      requestAnimationFrame(renderOrb);
-    }
-
-    requestAnimationFrame(renderOrb);
+    const orb = window.NovaOrb(canvas, () => {
+      const source = /^(?:LIVE_)?(?:SPEAKING|RESPONDING)$/.test(currentState) ? 'playback' : 'mic';
+      const volume = performance.now() - levelTime[source] < 240 ? levels[source] : 0;
+      return {state: currentState, volume, visible: !rootEl.classList.contains('hidden')};
+    }, eqBars);
 
     // ── Mouse Click-Through Handler ──
     capsuleArea.addEventListener('mouseenter', () => {
@@ -806,8 +249,12 @@
     // ── Electron Preload IPC Subscriptions ──
     if (window.novaDesktop) {
       window.novaDesktop.onWakeOverlayShow(() => {
+        const wasHidden = rootEl.classList.contains('hidden');
         rootEl.classList.remove('hidden');
-        setVisualState('LISTENING', '');
+        orb.resume();
+        // Visibility refreshes also occur during TTS. Only a new interaction
+        // (explicit LISTENING reset) or reopening a hidden surface clears text.
+        if (wasHidden) setVisualState('LISTENING', '');
       });
 
       window.novaDesktop.onWakeOverlayHide(() => {
@@ -830,7 +277,7 @@
         }
         rootEl.classList.add('hidden');
         currentState = 'STANDBY';
-        setTranscript('');
+        clearTranscripts();
         silenceBar.classList.remove('active');
         debugBadge.textContent = `STATE: STANDBY • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
       });
@@ -839,9 +286,11 @@
         if (typeof data?.isLive === 'boolean') {
           isLiveMode = data.isLive;
           liveToggle.classList.toggle('active', isLiveMode);
-          liveText.textContent = isLiveMode ? 'LIVE: ON' : 'LIVE';
+          liveToggle.setAttribute('aria-pressed', String(isLiveMode));
+          liveText.textContent = isLiveMode ? 'Live on' : 'Live mode';
           if (isLiveMode) {
             rootEl.classList.remove('hidden');
+        orb.resume();
           }
           debugBadge.textContent = `STATE: ${currentState} • LIVE: ${isLiveMode ? 'ON' : 'OFF'}`;
           if (currentState === 'LISTENING') {
@@ -852,19 +301,75 @@
 
       window.novaDesktop.onOverlayStateUpdate((data) => {
         if (data?.state) {
-          setVisualState(data.state, data.rawText || data.command);
+          setVisualState(data.state, data.rawText ?? data.command);
         }
       });
 
       window.novaDesktop.onOverlayTranscriptUpdate((data) => {
-        if (data?.text) {
+        const reader = document.getElementById('research-reader');
+        const sources = (data?.items || []).filter(item => /^https?:\/\//i.test(item.url || ''));
+        if (reader && (data?.newTurn || data?.finalAnswer || data?.clearResearch || Array.isArray(data?.items))) reader.hidden = !(sources.length || data.finalAnswer);
+        if ((sources.length || data?.finalAnswer) && reader?.querySelector) {
+          reader.querySelector('h2').textContent = sources.length ? 'Research' : 'Nova';
+          reader.querySelector('h3').hidden = !sources.length;
+          document.getElementById('research-answer').textContent = data.text || '';
+          const list = document.getElementById('research-sources');
+          list.replaceChildren();
+          for (const source of sources) {
+            let domain;
+            try { domain = new URL(source.url).hostname.replace(/^www\./,''); } catch { continue; }
+            const row = document.createElement('div');
+            const label = document.createElement('div');
+            const site = document.createElement('small');
+            site.textContent = domain;
+            label.append(site,document.createTextNode(source.title || domain));
+            const copy = document.createElement('button');
+            copy.textContent = 'Copy link';
+            copy.onclick = () => navigator.clipboard.writeText(source.url).then(() => copy.textContent='Copied').catch(() => copy.textContent=source.url);
+            row.append(label,copy); list.append(row);
+          }
+          reader.scrollTop = 0;
+        }
+        const results = document.getElementById('result-items');
+        if (results?.replaceChildren && (Array.isArray(data?.items) || data?.isPartial)) {
+          results.replaceChildren();
+          for (const item of (data.items || []).filter(item => !sources.includes(item)).slice(0,5)) {
+            const row = document.createElement('div');
+            if (typeof item.thumbnail === 'string' && item.thumbnail.length < 65536) {
+              const img = document.createElement('img');
+              img.src = 'data:image/jpeg;base64,' + item.thumbnail;
+              img.style.cssText = 'height:44px;vertical-align:middle;margin-right:6px';
+              row.append(img);
+            }
+            row.append(document.createTextNode(String(item.title || '')));
+            if (/^https?:\/\//i.test(item.url || '')) {
+              const copy = document.createElement('button');
+              copy.type = 'button';
+              copy.textContent = 'Copy link';
+              copy.title = item.url;
+              copy.onclick = () => navigator.clipboard.writeText(item.url).then(() => {copy.textContent='Copied';}).catch(() => {copy.textContent=item.url;});
+              row.append(copy);
+            }
+            results.append(row);
+          }
+          results.hidden = !results.childElementCount;
+        }
+        if (typeof data?.text !== 'string' || !data.text.trim()) return;
+        if (data.isPartial) {
+          if (CAPTURE_STATES.has(currentState)) {
+            partialTranscript = data.text.trim();
+            setTranscript(partialTranscript);
+          }
+        } else {
+          // Keep existing planner status/result display updates working as before.
           setTranscript(data.text);
         }
       });
 
       window.novaDesktop.onOverlayVadUpdate?.((data) => {
+        if (isLiveMode && /^(?:LIVE_)?(?:EXECUTING|VERIFYING|SPEAKING|RESPONDING)$/.test(currentState)) return;
         if (data?.state === 'USER_SPEAKING') {
-          if (currentState === 'LISTENING' || currentState === 'WAITING_FOR_ENDPOINT') {
+          if (CAPTURE_STATES.has(currentState) && currentState !== 'USER_SPEAKING') {
             setVisualState('USER_SPEAKING');
           }
           silenceBar.classList.remove('active');
@@ -883,7 +388,9 @@
 
       window.novaDesktop.onOverlayVolumeUpdate?.((data) => {
         if (typeof data?.volume === 'number') {
-          targetVolume = Math.min(1.0, Math.max(0, data.volume));
+          const source = data.source === 'playback' ? 'playback' : 'mic';
+          levels[source] = Math.min(1, Math.max(0, data.volume));
+          levelTime[source] = performance.now();
         }
       });
     }
@@ -892,6 +399,7 @@
     window.SHOW_NOVA_WAKE_UI = function (state = 'LISTENING', transcript = 'Nova Wake System Online') {
       setVisualState(state, transcript);
       rootEl.classList.remove('hidden');
+        orb.resume();
     };
     window.SHOW_NOVA_WAKE_OVERLAY = window.SHOW_NOVA_WAKE_UI;
 

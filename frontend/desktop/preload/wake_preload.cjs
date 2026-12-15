@@ -11,6 +11,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // Expose wake IPC to the background page's global scope
 contextBridge.exposeInMainWorld('__novaWakeIPC', {
+  localPort: ipcRenderer.sendSync('nova:local-port'),
   /**
    * Send a message from the wake renderer to the main process.
    * @param {string} channel
@@ -24,15 +25,18 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       'wake:disabled',
       'wake:manual-test-overlay',
       'wake:command-captured',
+      'wake:partial-transcript',
       'wake:audio-level',
       'wake:timeout',
       'wake:state-change',
       'wake:vad-state',
+      'wake:barge-in',
       'wake:nova-speaking-start',
       'wake:nova-speaking-done',
       'tts:puter-speak-done',
       'tts:puter-speak-error',
       'tts:mp3-playback-done',
+      'tts:mp3-playback-started',
       'tts:mp3-playback-error',
       'tts:list-voices-result',
       'tts:audio-amplitude',
@@ -51,6 +55,7 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
     const allowed = [
       'wake:disable',
       'wake:enable',
+      'wake:system-resume',
       'wake:nova-speaking-start',
       'wake:nova-speaking-done',
       'wake:set-live-mode',
@@ -64,4 +69,5 @@ contextBridge.exposeInMainWorld('__novaWakeIPC', {
       ipcRenderer.on(channel, (event, data) => callback(data));
     }
   },
+  sttTranscribe: (payload) => ipcRenderer.invoke('wake:stt-transcribe', payload),
 });

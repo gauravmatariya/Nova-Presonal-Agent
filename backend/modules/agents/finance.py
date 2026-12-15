@@ -1829,10 +1829,10 @@ class FinanceAgent:
         inputs = c.inputs or {}
 
         # 2. Financial Calculations (if inputs contain financial values)
-        rev = inputs.get("revenue") or inputs.get("current_rev")
-        prior_rev = inputs.get("prior_revenue") or inputs.get("prior_rev")
+        rev = inputs.get("revenue", inputs.get("current_rev"))
+        prior_rev = inputs.get("prior_revenue", inputs.get("prior_rev"))
         cogs = inputs.get("cogs")
-        op_inc = inputs.get("operating_income") or inputs.get("ebit")
+        op_inc = inputs.get("operating_income", inputs.get("ebit"))
         net_inc = inputs.get("net_income")
 
         if rev is not None and prior_rev is not None:
@@ -1943,7 +1943,9 @@ class FinanceAgent:
         )
         reports_list.append({"report_id": rep_id, "markdown": report_md})
 
-        status = "FAILED" if (errors and not metrics_list and not scenarios_list) else "SUCCESS"
+        errors.extend(metric["notes"] or "Invalid calculation" for metric in metrics_list
+                      if metric["validation"] == ValidationStatus.FAILED.value)
+        status = "FAILED" if errors else "SUCCESS"
         final_summary = " ".join(findings) if findings else "Financial task completed."
 
         result = FinanceTaskResult(
@@ -1994,9 +1996,18 @@ def finance_adapter(packet: Any) -> Dict[str, Any]:
         else:
             p_dict = {"objective": str(packet)}
 
+        context = p_dict.get("context") or {}
+        if isinstance(context.get("inputs"), dict) and "inputs" not in p_dict:
+            p_dict = {**p_dict, "inputs": context["inputs"]}
         contract = FinanceTaskContract.from_dict(p_dict)
         res = agent.execute(contract)
-        return res.to_dict()
+        result = res.to_dict()
+        result["success"] = (res.status == "SUCCESS" and not res.errors and
+                             bool(res.metrics or res.scenarios or res.findings or res.anomalies
+                                  or res.execution.get("status") == "SUCCEEDED"))
+        if not result["success"]:
+            result["error"] = "; ".join(res.errors) or "No verified financial result"
+        return result
     except Exception as exc:
         logger.error(f"[FINANCE_ADAPTER] Execution crashed: {exc}", exc_info=True)
         task_id = getattr(packet, "task_id", "unknown_task")
@@ -2004,6 +2015,8 @@ def finance_adapter(packet: Any) -> Dict[str, Any]:
             "task_id": task_id,
             "agent": "finance_agent",
             "status": "FAILED",
+            "success": False,
+            "error": str(exc),
             "summary": f"Finance worker crashed: {exc}",
             "findings": [],
             "metrics": [],

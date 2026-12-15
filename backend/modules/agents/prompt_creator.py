@@ -35,7 +35,7 @@ import hashlib
 import logging
 import threading
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
@@ -190,6 +190,9 @@ class TaskPacket:
         with Nova Master's dispatch engine and worker adapters.
         """
         enriched_context = dict(self.context)
+        if self.status != PacketStatus.APPROVED.value:
+            enriched_context["rejection_status"] = self.status
+            enriched_context["rejection_reason"] = self.validation_issues[0] if self.validation_issues else self.status
         enriched_context["task_packet"] = {
             "packet_hash": self.packet_hash,
             "status": self.status,
@@ -410,6 +413,14 @@ class ContextFilter:
     Never dumps entire conversation history; enforces token budget.
     """
 
+    # Mutable execution bookkeeping must not turn a retry into a new request.
+    HISTORY_KEYS = frozenset({
+        "task_packet", "rejection_status", "rejection_reason", "previous_attempts",
+        "attempt", "retry_count", "task_id", "interaction_id", "created_at", "timestamp",
+        "task_results", "completed_tasks", "failed_tasks", "checkpoints", "current_plan",
+        "last_result", "last_output", "last_stderr", "last_exit_code", "preferred_strategy",
+    })
+
     @classmethod
     def filter_and_prioritize(
         cls,
@@ -417,6 +428,7 @@ class ContextFilter:
         current_state: Dict[str, Any],
         constraints: List[str],
         max_chars: int = 12000,
+        execution_keys: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         filtered: Dict[str, Any] = {}
 
@@ -439,15 +451,14 @@ class ContextFilter:
         if constraints:
             filtered["active_constraints"] = [SecretScrubber.scrub_text(c) for c in constraints]
 
-        # Budget enforcement
-        serialized = json.dumps(filtered)
-        if len(serialized) > max_chars:
-            # Truncate lowest-priority items gracefully
-            if "previous_attempts" in filtered and len(serialized) > max_chars:
-                filtered["previous_attempts"] = "Summary: multiple attempts recorded; inspecting state."
-            serialized = json.dumps(filtered)
-            if len(serialized) > max_chars:
-                filtered = {"verified_state": filtered.get("verified_state", {}), "truncated": True}
+        # Never lose a database path, test command, recipient, etc. because a
+        # sibling returned a large result. Drop history before operational inputs.
+        if len(json.dumps(filtered, ensure_ascii=False)) > max_chars:
+            required = set(execution_keys) if execution_keys is not None else set(filtered) - cls.HISTORY_KEYS
+            required.update({"verified_state", "active_constraints", "dry_run", "completed_dependencies",
+                             "dependencies", "authorized", "user_confirmed"})
+            filtered = {key: value for key, value in filtered.items() if key in required}
+            filtered["truncated"] = True
 
         return filtered
 
@@ -1486,8 +1497,16 @@ class PromptCreatorAgent:
         self._registry = get_agent_registry()
         logger.info("[PROMPT_CREATOR] Initialized Prompt Creator Agent (v2.0.0)")
 
-    def _compute_hash(self, agent_id: str, goal: str, subgoal: str, constraints: List[str], expected: str) -> str:
-        content = f"{agent_id}|{goal.strip().lower()}|{subgoal.strip().lower()}|{sorted(constraints)}|{expected.strip().lower()}"
+    @staticmethod
+    def _compute_hash(goal_id: str, agent_id: str, goal: str, subgoal: str, constraints: List[str],
+                      expected: str, context: Dict[str, Any], execution_keys: Optional[List[str]]) -> str:
+        # Do not include unrelated sibling outputs or attempt IDs. Preserve case
+        # and list order in worker inputs (SQL, paths, message bodies, commands).
+        keys = context.keys() if execution_keys is None else execution_keys
+        inputs = {key: context[key] for key in keys if key in context and key not in ContextFilter.HISTORY_KEYS}
+        inputs["dry_run"] = bool(context.get("dry_run"))
+        content = json.dumps([goal_id, agent_id, goal.strip().lower(), subgoal.strip().lower(),
+                              sorted(constraints), expected.strip().lower(), inputs], sort_keys=True)
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def create_task_packet(
@@ -1518,6 +1537,9 @@ class PromptCreatorAgent:
             goal = input_data.goal or ""
             subgoal = input_data.subgoal or goal
             raw_context = dict(input_data.context or {})
+            execution_keys = getattr(input_data, "execution_keys", None)
+            if input_data.dry_run:
+                raw_context["dry_run"] = True
             current_state = dict(input_data.current_state or {})
             constraints = list(input_data.constraints or [])
             expected_result = input_data.expected_result or ""
@@ -1534,6 +1556,9 @@ class PromptCreatorAgent:
             subgoal = str(input_data.get("subgoal") or goal)
             _raw_ctx = input_data.get("context") or input_data.get("relevant_context") or {}
             raw_context = dict(_raw_ctx) if isinstance(_raw_ctx, dict) else {}
+            execution_keys = input_data.get("execution_keys")
+            if input_data.get("dry_run"):
+                raw_context["dry_run"] = True
             _state_val = input_data.get("current_state") or input_data.get("current_world_state") or {}
             current_state = dict(_state_val) if isinstance(_state_val, dict) else {}
             _constraints_val = input_data.get("constraints") or input_data.get("user_constraints") or []
@@ -1555,12 +1580,16 @@ class PromptCreatorAgent:
             raise ValueError(f"Unsupported input type to Prompt Creator: {type(input_data)}")
 
         agent_id = str(target_agent_id or raw_context.get("agent_id") or "os_system_agent")
+        force_dispatch = raw_context.pop("force_dispatch", False) is True
 
         # Secret Scrubbing
         goal = SecretScrubber.scrub_text(goal)
         subgoal = SecretScrubber.scrub_text(subgoal)
         constraints = [SecretScrubber.scrub_text(c) for c in constraints]
         raw_context = SecretScrubber.scrub_structure(raw_context)
+        current_state = SecretScrubber.scrub_structure(current_state)
+        expected_result = SecretScrubber.scrub_text(expected_result)
+        verification_reqs = SecretScrubber.scrub_structure(verification_reqs)
 
         # ── Step 2: Contradiction Detection ───────────────────────────
         corpus = f"{goal} {subgoal} {' '.join(constraints)} {json.dumps(raw_context)}"
@@ -1652,28 +1681,13 @@ class PromptCreatorAgent:
                 natural_language_summary=auth_error or "Authorization required",
             )
 
-        # ── Step 6: Deduplication Check ───────────────────────────────
-        packet_hash = self._compute_hash(agent_id, goal, subgoal, constraints, expected_result)
-        force_dispatch = raw_context.get("force_dispatch", False)
-        if not force_dispatch and self.db.check_duplicate_packet(packet_hash, self.config.dedup_window_seconds):
-            logger.warning(f"[PROMPT_CREATOR] Duplicate task detected for '{task_id}' (hash: {packet_hash[:8]})")
-            return TaskPacket(
-                task_id=task_id,
-                parent_task_id=parent_task_id,
-                goal_id=goal_id,
-                agent_id=agent_id,
-                agent_name=agent_descriptor.name,
-                objective=goal,
-                subgoal=subgoal,
-                packet_hash=packet_hash,
-                status=PacketStatus.DUPLICATE_DETECTED.value,
-                validation_issues=[f"Identical task packet dispatched within {self.config.dedup_window_seconds}s."],
-                natural_language_summary="Duplicate task packet detected.",
-            )
+        # Step 6: derive identity. Reserve only after validation in step 10.
+        packet_hash = self._compute_hash(goal_id, agent_id, goal, subgoal, constraints, expected_result,
+                                         raw_context, execution_keys)
 
         # ── Step 7: Context Filtering & Priority ──────────────────────
         filtered_context = ContextFilter.filter_and_prioritize(
-            raw_context, current_state, constraints, self.config.max_context_chars
+            raw_context, current_state, constraints, self.config.max_context_chars, execution_keys
         )
 
         # ── Step 8: Agent Personalization & Instructions ──────────────
@@ -1763,7 +1777,7 @@ class PromptCreatorAgent:
         total_latency_ms = (time.perf_counter() - start_time) * 1000.0
 
         # ── Step 10: Telemetry & Persistence ──────────────────────────
-        self.db.save_packet(
+        saved = self.db.save_packet(
             task_id=packet.task_id,
             parent_task_id=packet.parent_task_id,
             goal_id=packet.goal_id,
@@ -1774,7 +1788,18 @@ class PromptCreatorAgent:
             risk_level=packet.risk_level,
             latency_ms=total_latency_ms,
             packet_dict=packet.to_dict(),
+            dedup_window_seconds=0 if force_dispatch else self.config.dedup_window_seconds,
         )
+        if saved is None:
+            packet.status = PacketStatus.DUPLICATE_DETECTED.value
+            packet.validation_issues = [f"Identical task packet dispatched within {self.config.dedup_window_seconds}s."]
+            packet.natural_language_summary = "Duplicate task packet detected."
+            packet.execution_instructions = []
+        elif not saved and packet.status == PacketStatus.APPROVED.value:
+            packet.status = PacketStatus.REJECTED.value
+            packet.validation_issues = ["Unable to reserve task in prompt storage. No action taken."]
+            packet.natural_language_summary = packet.validation_issues[0]
+            packet.execution_instructions = []
 
         self.db.record_metric(
             task_id=packet.task_id,
@@ -1870,22 +1895,23 @@ class PromptCreatorBridge(PromptCreatorExtensionInterface):
 
     def transform_task_packet(self, packet: AgentAssignmentPacket, target_agent: str) -> AgentAssignmentPacket:
         try:
-            if isinstance(packet.context, dict) and "task_packet" in packet.context:
-                return packet
+            if isinstance(packet.context, dict):
+                if packet.context.get("rejection_status"):
+                    return packet
+                prepared = packet.context.get("task_packet")
+                if isinstance(prepared, dict) and prepared.get("status"):
+                    if prepared["status"] == PacketStatus.APPROVED.value:
+                        return packet
+                    return replace(packet, context={**packet.context, "rejection_status": prepared["status"],
+                                                    "rejection_reason": prepared["status"]})
             task_packet = self.agent.create_task_packet(packet, target_agent)
-
-            # If rejected due to contradiction, ambiguity, or unsupported capability,
-            # we preserve the status and error in the packet context so orchestrator can handle it cleanly.
-            transformed = task_packet.to_agent_assignment_packet()
-            if task_packet.status != PacketStatus.APPROVED.value:
-                transformed.context["rejection_status"] = task_packet.status
-                transformed.context["rejection_reason"] = (
-                    task_packet.validation_issues[0] if task_packet.validation_issues else task_packet.status
-                )
-            return transformed
+            return task_packet.to_agent_assignment_packet()
         except Exception as exc:
             logger.error(f"[PROMPT_CREATOR_BRIDGE] Transformation error: {exc}", exc_info=True)
-            return packet
+            return replace(packet, context={
+                "rejection_status": PacketStatus.REJECTED.value,
+                "rejection_reason": "Could not validate the agent assignment. No action taken.",
+            })
 
 
 # ─────────────────────────────────────────────────────────────────────

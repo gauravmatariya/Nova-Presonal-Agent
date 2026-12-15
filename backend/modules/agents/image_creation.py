@@ -819,7 +819,7 @@ class AssetManager:
 
         # Resolve directory
         if not requested_dir:
-            out_dir = Path(__file__).resolve().parent.parent.parent / "outputs" / "images"
+            out_dir = Path(os.environ.get("NOVA_USER_DATA", Path(__file__).resolve().parents[2])) / "outputs" / "images"
         else:
             p_req = Path(requested_dir)
             # Expand ~ or relative to user profile if Pictures mentioned
@@ -966,6 +966,12 @@ class ImageCreationAgent:
             self.db.record_incident(f"inc_{uuid.uuid4().hex[:6]}", task_id, ImageErrorCode.IMAGE_UNSUPPORTED.value, route_error)
             return self._build_error_result(task_id, ImageErrorCode.IMAGE_UNSUPPORTED, route_error)
 
+        if requested_provider and requested_provider.lower() not in self.adapters:
+            error = "Requested image provider is not connected"
+            self.db.update_task_status(task_id, "FAILED", error_message=error)
+            return self._build_error_result(task_id, ImageErrorCode.IMAGE_UNSUPPORTED, error)
+        if provider not in self.adapters:
+            provider, model = "local", "synthetic-pattern-engine"
         self.db.update_task_status(task_id, "RUNNING", provider=provider, model=model)
 
         # 4. Engineer prompts
@@ -1240,5 +1246,22 @@ def image_agent_adapter(packet: Any) -> Dict[str, Any]:
     else:
         payload = {"objective": str(packet)}
 
+    # Registry assignments carry the render options in context. Keep task IDs,
+    # overwrite policy and other execution controls on the trusted envelope.
+    context = payload.get("context") or {}
+    options = ("provider model filename aspect_ratio output_directory output_dir output_format "
+               "subject style color_palette generation_mode number_of_variations").split()
+    # JSON describes the assignment response, not the media file.
+    if str(payload.get("output_format", "")).lower() == "json":
+        payload = {key: value for key, value in payload.items() if key != "output_format"}
+    payload = {**{key: context[key] for key in options if key in context}, **payload}
+    if not payload.get("objective"):
+        payload["objective"] = payload.get("prompt") or payload.get("subgoal") or payload.get("goal")
     res = agent.execute(payload)
-    return res.to_dict()
+    result = res.to_dict()
+    expected = int(res.final_result.get("total_requested", 1))
+    result["success"] = (res.status == "SUCCESS" and len(res.artifacts) == expected > 0
+                         and all(item.get("is_verified") for item in res.artifacts))
+    if not result["success"]:
+        result["error"] = "; ".join(map(str, res.errors)) or "Requested artifacts were not all verified"
+    return result

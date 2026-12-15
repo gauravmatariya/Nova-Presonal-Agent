@@ -669,8 +669,9 @@ def test_agent_registry_integration():
         context={"channel": "EMAIL", "recipient": f"colleague_{uid}@corp.com", "message": f"Good morning team {uid}!"},
     )
     res = registry.dispatch_to_agent("communications_agent", packet)
-    assert res["success"] is True
-    assert res["status"] == "SUCCEEDED"
+    assert res["success"] is False
+    assert res["status"] == "BLOCKED"
+    assert res["delivery_state"] == "NOT_SENT"
     assert res["channel"] == "EMAIL"
 
 
