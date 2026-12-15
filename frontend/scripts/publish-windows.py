@@ -7,14 +7,18 @@ import urllib3
 
 
 class KeepAliveAdapter(HTTPAdapter):
-    """Enable TCP keepalives so multi-minute binary uploads survive NAT idle drops."""
+    """Enable 30s TCP keepalives so multi-minute binary uploads survive NAT idle drops."""
 
     def init_poolmanager(self, *args, **kwargs):
-        kwargs.setdefault(
-            'socket_options',
-            list(urllib3.connection.HTTPConnection.default_socket_options)
-            + [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)],
-        )
+        opts = list(urllib3.connection.HTTPConnection.default_socket_options) + [
+            (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+        ]
+        if hasattr(socket, 'TCP_KEEPIDLE'):
+            opts.append((socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30))
+        if hasattr(socket, 'TCP_KEEPINTVL'):
+            opts.append((socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10))
+        kwargs.setdefault('socket_options', opts)
+        kwargs.setdefault('blocksize', 131072)
         return super().init_poolmanager(*args, **kwargs)
 
 
@@ -101,8 +105,8 @@ for f in files:
                 sys.exit(f'Failed removing incomplete asset {f.name}: {del_res.status_code}')
         else:
             sys.exit('Different draft asset: '+f.name)
-    for attempt in range(1, 4):
-        print('Uploading',f.name,f.stat().st_size,f'(attempt {attempt}/3)' if attempt > 1 else '',flush=True)
+    for attempt in range(1, 6):
+        print('Uploading',f.name,f.stat().st_size,f'(attempt {attempt}/5)' if attempt > 1 else '',flush=True)
         try:
             with f.open('rb') as src:
                 total_size = f.stat().st_size
@@ -135,9 +139,9 @@ for f in files:
             stale = next((a for a in api(endpoint+'/releases/'+str(rid))['assets'] if a['name']==f.name), None)
             if stale and stale.get('state') != 'uploaded':
                 session.delete(base+endpoint+'/releases/assets/'+str(stale['id']), headers=auth, timeout=30, allow_redirects=False)
-            if attempt == 3:
+            if attempt == 5:
                 raise
-            time.sleep(5 * attempt)
+            time.sleep(min(30, 5 * attempt))
 assets=api(endpoint+'/releases/'+str(rid))['assets']
 if len(assets)!=len(files) or {a['name'] for a in assets}!=set(digests) or any(not hmac.compare_digest(a.get('digest') or '', 'sha256:'+digests[a['name']]) for a in assets):
     sys.exit('Release checksum verification failed')
