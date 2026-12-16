@@ -266,10 +266,35 @@ def explicit_project_name(message: str) -> str:
     return ""
 
 
+def _normalize_planner_text(message: str) -> str:
+    t = str(message or "")
+    for pat, repl in (
+        (r"\bbaano\b|\bbanaoo\b", "banao"),
+        (r"\bcomarce\b|\be-comarce\b|\becomarce\b", "ecommerce"),
+        (r"\bkardo\b", "kar do"),
+    ):
+        t = re.sub(pat, repl, t, flags=re.I)
+    return t
+
+
+def _detect_requested_stack(message: str) -> str:
+    msg = _normalize_planner_text(message).lower()
+    if re.search(r"\bnext\.?js\b", msg):
+        return "nextjs"
+    if re.search(r"\bvite\b|\breact\b", msg):
+        return "react"
+    if re.search(r"\bvue\b", msg):
+        return "vue"
+    if re.search(r"\bflask\b|\bdjango\b|\bfastapi\b", msg):
+        return "python_web"
+    return "static_html"
+
+
 def _extract_name(message: str) -> str:
     explicit = explicit_project_name(message)
     if explicit:
         return explicit
+    norm_msg = _normalize_planner_text(message)
     patterns = [
         r'([A-Za-z0-9_\-]{1,30})\s+naam\s+(?:ka|ki|ke|se)\b',
         r'(?:named?|called?)\s+["\']?([A-Za-z0-9_\-]{1,30})["\']?',
@@ -278,17 +303,24 @@ def _extract_name(message: str) -> str:
         r'([A-Za-z0-9_\-]{2,30})\s+(?:ka|ki|ke)\s+(?:website|site|app|project)\b',
         r'([A-Za-z0-9_\-]{2,30})\s+wali\s+(?:website|site|app)\b',
     ]
-    action_verbs = {"create", "make", "open", "new", "build", "banao", "kholo", "mera", "ek", "the", "a", "this", "bana", "banake", "banaao", "aur", "isme", "usme", "ki", "ka", "ke", "wali", "called", "named", "main_py", "python", "code", "zara", "please"}
+    action_verbs = {
+        "create", "make", "open", "new", "build", "banao", "kholo", "mera", "ek", "the", "a",
+        "this", "that", "bana", "banake", "banaao", "baano", "aur", "isme", "usme", "ki", "ka",
+        "ke", "wali", "wala", "called", "named", "main_py", "python", "code", "zara", "please",
+        "ready", "complete", "working", "responsive", "modern", "professional", "using", "with",
+        "for", "and", "from", "into", "to", "in", "on", "at", "of", "me", "mein", "par", "pe",
+        "se", "ko", "backend", "frontend", "integration", "setup", "storefront", "shop", "ecomarce",
+    }
     for pat in patterns:
-        m = re.search(pat, message, re.IGNORECASE)
+        m = re.search(pat, norm_msg, re.IGNORECASE)
         if m:
             name = re.sub(r"[^\w\-]", "_", m.group(1).strip()).strip("_")
-            if name and len(name) >= 1 and name.lower() not in action_verbs | {"liye","mere","mujhe","please"}:
+            if name and len(name) >= 1 and name.lower() not in action_verbs | {"liye", "mere", "mujhe"}:
                 return name
 
     # Keyword checks for common domains if no name extracted
-    msg_low = message.lower()
-    for kw, nm in [("e-commerce", "ECommerceApp"), ("ecommerce", "ECommerceApp"),
+    msg_low = norm_msg.lower()
+    for kw, nm in [("e-commerce", "ECommerceApp"), ("ecommerce", "ECommerceApp"), ("storefront", "ECommerceApp"),
                    ("portfolio", "PortfolioSite"), ("calculator", "CalculatorApp"),
                    ("weather", "WeatherApp"), ("todo", "TodoApp"),
                    ("blog", "BlogSite"), ("chat", "ChatApp"), ("quiz", "QuizApp")]:
@@ -296,8 +328,8 @@ def _extract_name(message: str) -> str:
             return nm
 
     # Fallback to general quotes if not code print
-    if "print(" not in message:
-        m_quote = re.search(r'["\']([A-Za-z0-9_\-]{2,30})["\']', message)
+    if "print(" not in norm_msg:
+        m_quote = re.search(r'["\']([A-Za-z0-9_\-]{2,30})["\']', norm_msg)
         if m_quote:
             return m_quote.group(1).strip()
 
@@ -326,11 +358,12 @@ def _is_research_notes(message: str) -> bool:
 
 
 def is_website_build(message: str) -> bool:
-    site = r'(?:website|web\s*site|web\s*app|landing\s+page|वेबसाइट|वेब\s*साइट)'
-    if re.search(r"\b(?:kaise|how)\b|कैसे|(?:banao|banana|बनाना)\s+(?:mat|nahi)|(?:mat|नहीं|मत)\s+(?:bana|बना)|(?:do not|don't|never)\s+(?:build|create|make|design)", message, re.I):
+    norm = _normalize_planner_text(message)
+    site = r'(?:website|web\s*site|web\s*app|storefront|landing\s+page|वेबसाइट|वेब\s*साइट)'
+    if re.search(r"\b(?:kaise|how)\b|कैसे|(?:banao|banana|बनाना)\s+(?:mat|nahi)|(?:mat|नहीं|मत)\s+(?:bana|बना)|(?:do not|don't|never)\s+(?:build|create|make|design)", norm, re.I):
         return False
-    return bool(re.search(site + r'\s+(?:ko\s+)?(?:banao|banaao|bana\s+(?:do|de|dena)|banado|banake\s+do|बनाओ|बना\s+दो|बनाकर\s+दो)', message, re.I)
-                or re.search(r'\b(?:build|create|make|design)\s+(?:[\w-]+\s+){0,5}' + site + r'(?!\w)', message, re.I))
+    return bool(re.search(site + r'\s+(?:ko\s+)?(?:banao|banaao|bana\s+(?:do|de|dena)|banado|banake\s+do|बनाओ|बना\s+दो|बनाकर\s+दो)', norm, re.I)
+                or re.search(r'\b(?:build|create|make|design)\s+(?:[\w,.-]+\s+){0,6}' + site + r'(?!\w)', norm, re.I))
 
 
 def _is_conditional_run(message: str) -> bool:
@@ -414,18 +447,19 @@ def _rule_based_plan(message: str, workspace_override=None) -> list:
 
     # ── Flow -1: Website / Web-App Creation (Hinglish + English) ──
     # Triggers: "e-commerce website banao", "portfolio site banao", "web app banao"
+    norm_msg = _normalize_planner_text(message).lower()
     _WEBSITE_TRIGGERS = [
-        "website", "web app", "webapp", "web-app", "site", "portal",
+        "website", "web app", "webapp", "web-app", "storefront", "site", "portal",
         "landing page", "homepage", "portfolio", "e-commerce", "ecommerce",
         "html page", "webpage", "frontend project"
     ]
     _CREATION_TRIGGERS_WEB = [
-        "banao", "bana", "banana", "bana do", "create", "build", "make",
+        "banao", "bana", "banana", "bana do", "baano", "create", "build", "make",
         "develop", "design", "generate", "likho"
     ]
     is_website_goal = (
-        any(kw in msg for kw in _WEBSITE_TRIGGERS)
-        and (any(kw in msg for kw in _CREATION_TRIGGERS_WEB) or "run existing" in msg or "verify existing" in msg)
+        any(kw in norm_msg for kw in _WEBSITE_TRIGGERS)
+        and (any(kw in norm_msg for kw in _CREATION_TRIGGERS_WEB) or "run existing" in norm_msg or "verify existing" in norm_msg)
     )
     if (is_website_goal or is_website_build(message)) and not _is_conditional_run(message):
         # Extract project name
@@ -433,11 +467,11 @@ def _rule_based_plan(message: str, workspace_override=None) -> list:
         if proj_name and (not re.fullmatch(r'[\w -]{1,80}', proj_name) or Path(proj_name).is_reserved()):
             raise ValueError("Invalid project folder name")
         if not proj_name:
-            for kw, nm in [("e-commerce", "ECommerceSite"), ("ecommerce", "ECommerceSite"),
+            for kw, nm in [("e-commerce", "ECommerceSite"), ("ecommerce", "ECommerceSite"), ("storefront", "ECommerceSite"),
                            ("portfolio", "PortfolioSite"), ("blog", "BlogSite"),
                            ("shop", "ShopSite"), ("todo", "TodoApp"), ("quiz", "QuizApp"),
                            ("dashboard", "Dashboard"), ("landing", "LandingPage")]:
-                if kw in msg:
+                if kw in norm_msg:
                     proj_name = nm
                     break
         if not proj_name:
@@ -446,25 +480,38 @@ def _rule_based_plan(message: str, workspace_override=None) -> list:
 
         from modules.nova_workspace_agent import resolve_path
         workspace = str(workspace_override or resolve_path(project_dir))
+        requested_stack = _detect_requested_stack(message)
+        stack_note = (
+            "Honor requested stack lock: nextjs. Build with Next.js, TypeScript, Tailwind CSS, local realistic demo data, working search/filters/details/cart/demo checkout and zero dead links."
+            if requested_stack == "nextjs"
+            else f"Honor requested stack lock: {requested_stack}. Use existing dependencies; for an empty static web project prefer dependency-free semantic HTML/CSS/JS and node:test."
+        )
+        verify_target = (
+            workspace + "/package.json" if requested_stack == "nextjs" else workspace + "/index.html"
+        )
         # Delegate implementation to the existing developer worker. The
         # planner describes outcomes; it must not substitute a starter page.
-        requirements = [message,
+        requirements = [
+            message,
+            stack_note,
             "For browser projects tested with node:test, isolate DOM startup from importable logic. Verify Node can import every module used by the tests.",
             "The assigned workspace already is the project root. Place the website here. Do not scaffold another copy or top-level project inside it.",
             "Inspect the existing project and preserve its stack and user work.",
             "Implement all requested behavior, with complete executable file contents.",
             "Provide package.json scripts: build (real asset/syntax validation), test (real assertions), and start (local preview).",
-            "Use existing dependencies; for an empty static web project prefer dependency-free JavaScript and node:test.",
             "Tests must exercise requested behavior and failure/boundary cases. Never use echo-only tests.",
-            "Do not deploy or connect real payment services."]
+            "Do not deploy or connect real payment services.",
+        ]
         tasks.extend([
             {"task_id": "t1", "tool": "create_directory",
              "description": "Resolve and prepare the requested project workspace",
              "params": {"path": workspace}, "dependencies": [], "critical": True},
             {"task_id": "t2", "tool": "develop_project", "agent_id": "developer_agent",
              "description": message,
-             "params": {"workspace": workspace, "task_type": "build" if ("run existing" in msg or "verify existing" in msg) else "feature", "requirements": requirements,
-                        "single_site_root": bool(re.search(r'\b(?:ek|one|single|1)\s+(?:hi\s+)?(?:folder|directory)\b', msg)),
+             "params": {"workspace": workspace, "preferred_stack": requested_stack,
+                        "task_type": "build" if ("run existing" in norm_msg or "verify existing" in norm_msg) else "feature",
+                        "requirements": requirements,
+                        "single_site_root": True,
                         "test_command": "npm test", "build_command": "npm run build"},
              "dependencies": ["t1"], "critical": True, "max_retries": 0,
              "required_locks": ["PROJECT:" + workspace], "checkpoint": "implementation_verified"},
@@ -475,12 +522,12 @@ def _rule_based_plan(message: str, workspace_override=None) -> list:
              "dependencies": ["t2"], "critical": True, "max_retries": 0,
              "required_locks": ["PROJECT:" + workspace], "checkpoint": "qa_verified"},
             {"task_id": "t4", "tool": "preview_project", "agent_id": "action_engine",
-             "description": "Open and observe the built static website in the real browser",
-             "params": {"workspace": workspace}, "dependencies": ["t3"], "critical": True,
+             "description": "Open and observe the built website in the real browser",
+             "params": {"workspace": workspace, "preferred_stack": requested_stack}, "dependencies": ["t3"], "critical": True,
              "required_locks": ["BROWSER"], "max_retries": 0},
             {"task_id": "t5", "tool": "verify_path",
              "description": "Verify the produced entry point after build and QA",
-             "params": {"path": workspace + "/index.html"}, "dependencies": ["t4"], "critical": True},
+             "params": {"path": verify_target}, "dependencies": ["t4"], "critical": True},
         ])
         preview_requested = re.search(
             r'\b(?:preview\s+(?:it|the site|the website|dikhao|kholo|karo)|(?:open|show|launch)\s+(?:(?:me|a|the|this|my|finished)\s+)*(?:preview|site|website|page|it|browser)|'

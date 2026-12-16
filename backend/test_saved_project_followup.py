@@ -104,3 +104,56 @@ def test_new_session_reuses_selected_project_for_later_style_edit(tmp_path):
         assert result['result']['success']
         assert (tmp_path / 'SiteA' / 'theme.css').read_text() == 'body {color:blue}'
         assert (tmp_path / 'SiteB' / 'theme.css').read_text() == 'body {color:red}'
+
+
+def test_kal_wali_css_improve_works_on_nextjs_and_isolates_users(tmp_path, monkeypatch):
+    root_a = tmp_path / 'UserA_NextStore'
+    (root_a / 'src' / 'app').mkdir(parents=True)
+    css_a = root_a / 'src' / 'app' / 'globals.css'
+    css_a.write_text('body { background: #fff; }')
+    (root_a / 'package.json').write_text('{"dependencies":{"next":"15.0.0"}}')
+
+    root_b = tmp_path / 'UserB_PrivateStore'
+    (root_b / 'src' / 'app').mkdir(parents=True)
+    css_b = root_b / 'src' / 'app' / 'globals.css'
+    css_b.write_text('body { background: #000; }')
+    (root_b / 'package.json').write_text('{"dependencies":{"next":"15.0.0"}}')
+
+    db = str(tmp_path / 'iso.db')
+    store = ProjectMemoryStore(db)
+    store.save(ProjectRecord(name='UserAStore', workspace_path=str(root_a), session_id='sa', owner_id='user_a'))
+    store.save(ProjectRecord(name='UserBStore', workspace_path=str(root_b), session_id='sb', owner_id='user_b'))
+
+    monkeypatch.setenv('NOVA_USER_ID', 'user_a')
+    with patch('modules.nova_project_memory.get_project_memory_store', return_value=store), patch(
+        'modules.agents.coding.DevModelRouter.complete', return_value='{"css":"body { background: #111; color: #f8fafc; }"}'
+    ):
+        res = stylesheet_request('kal wali website ki CSS improve karo', 'new-session-a', None)
+    assert res['result']['success'] is True
+    assert res['result']['path'] == str(css_a)
+    assert '#111' in css_a.read_text()
+    assert '#000' in css_b.read_text()
+
+
+def test_kal_wali_css_skips_empty_failed_project_folder(tmp_path):
+    valid_root = tmp_path / 'ecommerce'
+    valid_root.mkdir()
+    css = valid_root / 'styles.css'
+    css.write_text('body { background: #fff; }')
+    (valid_root / 'index.html').write_text('<link rel="stylesheet" href="styles.css">')
+
+    empty_root = tmp_path / 'ECommerceApp'
+    empty_root.mkdir()
+
+    db = str(tmp_path / 'skip_empty.db')
+    store = ProjectMemoryStore(db)
+    store.save(ProjectRecord(name='ecommerce', workspace_path=str(valid_root), session_id='s1'))
+    store.save(ProjectRecord(name='ECommerceApp', workspace_path=str(empty_root), session_id='s1'))
+
+    with patch('modules.nova_project_memory.get_project_memory_store', return_value=store), patch(
+        'modules.agents.coding.DevModelRouter.complete', return_value='{"css":"body { background: #222; }"}'
+    ):
+        res = stylesheet_request('kal wali website ki CSS improve karo', 's1', None)
+    assert res['result']['success'] is True
+    assert res['result']['path'] == str(css)
+    assert '#222' in css.read_text()

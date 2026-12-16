@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 from modules.desktop_plugins import reply
 
 _write_lock = threading.Lock()
-_NOISE = set("nova wo vo woh kal yesterday last tum tumne ne jo wo banai banayi banaya thi tha the mujhe muje meri mere uski uska usko iski iska isko ki ke ka ko me mein us wali wala website site project css file stylesheet dekho dekh dekhna aur karo kardo kar do rewrite edit update change badlo look at and of for the that you made please inspect its read phir fir uske baad is yes csss file".split())
+_NOISE = set("nova wo vo woh kal yesterday last tum tumne ne jo wo banai banayi banaya thi tha the mujhe muje meri mere uski uska usko iski iska isko ki ke ka ko me mein us wali wala website site project css file stylesheet dekho dekh dekhna aur karo kardo kar do rewrite edit update change badlo improve enhance polish behtar style layout theme look at and of for the that you made please inspect its read phir fir uske baad is yes csss file".split())
 
 
 def tokens(text):
@@ -39,7 +39,7 @@ def simple_folder(message, session_id):
                 get_target_memory().update_context(session_id=session_id,current_folder=result['path'],current_target=result['path'])
                 try:
                     from modules.nova_project_memory import get_project_memory_store, ProjectRecord
-                    get_project_memory_store().save_project(ProjectRecord(
+                    get_project_memory_store().save(ProjectRecord(
                         name=leaf,
                         workspace_path=result['path'],
                         project_type='folder',
@@ -73,7 +73,12 @@ def styles(root, record):
         links.feed(entry.read_text(encoding='utf-8-sig', errors='replace'))
     known = list(record.important_files or []) if record else []
     found = set()
-    for name in links.paths + known + [str(p) for p in root.glob('*.css')]:
+    skip_dirs = {'node_modules', '.next', '.git', 'dist', 'build', 'out', 'coverage'}
+    glob_css = [
+        p for p in root.rglob('*.css')
+        if not any(part.lower() in skip_dirs for part in p.relative_to(root).parts)
+    ]
+    for name in links.paths + known + [str(p) for p in glob_css]:
         path = (root / name).resolve()
         if path.is_relative_to(root) and path.is_file() and path.suffix.lower()=='.css':
             found.add(path)
@@ -83,7 +88,7 @@ def styles(root, record):
 def stylesheet_request(message, session_id, stop):
     if not re.search(r'\b(?:css|stylesheet|[\w.-]+\.css)\b',message,re.I):
         return None
-    edit = re.search(r'\b(?:rewrite|edit|update|badlo|change|add|jodo|hatao|remove)\b', message, re.I)
+    edit = re.search(r'\b(?:rewrite|edit|update|badlo|change|add|jodo|hatao|remove|improve|enhance|polish|fix|style)\b', message, re.I)
     if not edit and not re.search(r'\b(?:dekho|inspect|read)\b',message,re.I):
         return None
     # New builds mentioning a desired stylesheet stay with the website planner.
@@ -110,10 +115,26 @@ def stylesheet_request(message, session_id, stop):
     refers_to_style = re.search(r'\b(?:uski|iski|its|that|same)\s+(?:css|stylesheet)\b', message, re.I)
     if uses_current or (not matches and (not words or refers_to_style)):
         record = store.get_active_for_session(session_id)
+        if record:
+            rec_root = Path(record.workspace_path).resolve() if record.workspace_path else None
+            if not rec_root or not rec_root.is_dir() or not styles(rec_root, record):
+                record = None
         if not record:
-            web_records = [p for p in records if (Path(p.workspace_path) / 'index.html').is_file()]
+            web_records = [
+                p for p in records
+                if Path(p.workspace_path).is_dir() and (
+                    (Path(p.workspace_path) / 'index.html').is_file()
+                    or (Path(p.workspace_path) / 'package.json').is_file()
+                ) and styles(Path(p.workspace_path).resolve(), p)
+            ]
             if len(web_records) == 1:
                 record = web_records[0]
+            elif len(web_records) > 1 and not uses_current:
+                return reply(
+                    'recall_stylesheet',
+                    'Ek se zyada projects mile: ' + ', '.join(p.name for p in web_records[:4]) + '. Exact project naam batao.',
+                    False,
+                )
         if record and record.workspace_path and Path(record.workspace_path).is_absolute() and Path(record.workspace_path).is_dir():
             matches = {Path(record.workspace_path).resolve(): (1,record)}
     if not matches:

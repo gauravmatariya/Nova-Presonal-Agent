@@ -2577,10 +2577,22 @@ class TargetMemory:
                 break
 
         # 2. Sequential search in current target: "search X" when current target is YouTube or Chrome
-        # E.g., user says: "Jethalal search karo" while YouTube tab is open
+        # E.g., user says: "Jethalal search karo" while YouTube tab is open.
+        # Never rewrite explicit platform searches ("YouTube par ...", "Spotify on ...") or compound chains.
         if active_tab_tgt and "youtube" in (active_tab_tgt.tab_title.lower() + active_tab_tgt.page_url.lower() + active_tab_tgt.application.lower()):
-            m_search = re.search(r'^(?:nova\s+)?([a-zA-Z0-9_\-\s]+?)\s+(?:search|dhundho|dhundh|khojo)\s*(?:karo|kar)?$', resolved, flags=re.IGNORECASE)
-            if m_search and not any(kw in resolved.lower() for kw in ("google", "browser", "bing")):
+            explicit_platform = re.search(
+                r'\b(?:youtube|yt|google|browser|chrome|bing|spotify|amazon|flipkart|netflix|github|wikipedia|reddit|instagram|twitter|maps)\b'
+                r'|\b(?:par|pe|mein|me|on|in)\b.*\b(?:search|dhundho|dhundh|khojo|find)\b'
+                r'|\b(?:and|aur|phir|then|fullscreen|full\s+screen|play|chalao|video)\b',
+                resolved,
+                flags=re.IGNORECASE,
+            )
+            m_search = None if explicit_platform else re.search(
+                r'^(?:nova\s+)?([a-zA-Z0-9_\-\s]+?)\s+(?:search|dhundho|dhundh|khojo)\s*(?:karo|kar)?$',
+                resolved,
+                flags=re.IGNORECASE,
+            )
+            if m_search:
                 query = m_search.group(1).strip()
                 resolved = f"Search YouTube for '{query}' in current tab"
                 matched_target = active_tab_tgt

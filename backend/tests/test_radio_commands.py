@@ -5,6 +5,18 @@ from modules.nova_router import NovaRouter
 from modules.system.radio_commands import parse_radio, radio_command
 
 
+def test_radio_does_not_depend_on_shell_path(monkeypatch, tmp_path):
+    from modules.nova_router import _windows_radio_state
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("PATH", "")
+    with patch("subprocess.run") as run:
+        run.return_value.returncode = 0
+        run.return_value.stdout = '{"verified":true}'
+        assert _windows_radio_state("Bluetooth", None)["verified"]
+        assert run.call_args.args[0][0] == str(
+            tmp_path / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+
+
 @pytest.mark.parametrize("text,target", [
     ("Hey Noah, blutooth on kar do", "On"),
     ("हे नोवा, मेरे लैपटॉप का ब्लूटूथ चालू कर दो।", "On"),

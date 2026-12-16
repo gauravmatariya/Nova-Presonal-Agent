@@ -80,12 +80,50 @@ def developer_interaction_scope(stop_event):
 # ─── Constants ───────────────────────────────────────────────────────
 
 EXEC_TIMEOUT_DEFAULT   = 120    # seconds for individual subprocess calls
+EXEC_TIMEOUT_INSTALL   = 180    # seconds for package dependency installation
 MAX_FILE_READ_BYTES    = 200_000  # 200 KB max per file read for context
 MAX_SEARCH_RESULTS     = 40     # max file-level grep results
 MAX_RECOVERY_ATTEMPTS  = 3      # bounded debug loop
-MAX_CONTEXT_FILES      = 12     # max files to send to LLM at once
-LLM_TIMEOUT            = 45     # seconds for LLM call
+MAX_CONTEXT_FILES      = 48     # max files to send to LLM at once
+LLM_TIMEOUT            = 90     # seconds for LLM call
 BACKUP_SUFFIX          = ".nova_backup"
+
+
+def _with_windows_tool_paths(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Ensure Node/npm/Git tool directories are discoverable even from clean user Electron shells."""
+    merged = {**os.environ, **(env or {})}
+    if os.name != "nt":
+        return merged
+    candidates = [
+        r"C:\Program Files\nodejs",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs"),
+        os.path.expandvars(r"%APPDATA%\npm"),
+        r"C:\Program Files\Git\cmd",
+    ]
+    current_path = merged.get("PATH") or merged.get("Path") or ""
+    parts = [p for p in current_path.split(os.pathsep) if p]
+    lower_set = {p.lower() for p in parts}
+    for cand in reversed(candidates):
+        if cand and os.path.isdir(cand) and cand.lower() not in lower_set:
+            parts.insert(0, cand)
+            lower_set.add(cand.lower())
+    merged["PATH"] = os.pathsep.join(parts)
+    return merged
+
+
+def _extract_json_object(raw_text: str) -> str:
+    """Strip markdown fences or surrounding prose to locate the outermost JSON object."""
+    text = str(raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z0-9_-]*\n?", "", text)
+        text = re.sub(r"\n?```$", "", text.strip())
+    if text.startswith("{") and text.endswith("}"):
+        return text
+    first = text.find("{")
+    last = text.rfind("}")
+    if first != -1 and last > first:
+        return text[first:last + 1]
+    return text
 
 # Models routed from the shared brain.py pool
 CODING_MODEL_GROQ      = os.environ.get("DEV_MODEL_GROQ",     "qwen/qwen3.8-27b")
@@ -342,6 +380,8 @@ class ProjectDiscovery:
                             result["run_command"]  = "npm run dev"
                             result["build_command"]= "npm run build"
                             result["test_command"] = "npm test"
+                        elif "vite" in deps:
+                            result["framework"]    = "vite"
                         elif "react" in deps or "react-dom" in deps:
                             result["framework"]    = "react"
                         elif "vue" in deps:
@@ -359,6 +399,10 @@ class ProjectDiscovery:
                             result["build_command"]= result["build_command"] or "npm run build"
                     except Exception:
                         pass
+                for ep in ("src/app/page.tsx", "app/page.tsx", "pages/index.tsx", "index.html", "src/index.js", "server.js"):
+                    if (root / ep).is_file():
+                        result["entry_point"] = str(root / ep)
+                        break
 
             elif lang == "go":
                 result["package_manager"] = "go mod"
@@ -745,12 +789,11 @@ class CommandExecutor:
             env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         """
         Execute a command. Returns {success, stdout, stderr, returncode, duration_ms}.
-        Tries OS Agent first; falls back to subprocess.
+        Routes through CMDEngine with safe Windows tool PATH enrichment.
         """
-        # A developer already supplies an exact command and cwd. Use the
-        # existing guarded OS tool directly; replanning it loses stdout/cwd.
         from modules.os_command_engine import CMDEngine
-        result = CMDEngine().run(command, cwd=cwd or None, env=env,
+        run_env = _with_windows_tool_paths(env)
+        result = CMDEngine().run(command, cwd=cwd or None, env=run_env,
             timeout=timeout, task_id="dev_cmd_" + uuid.uuid4().hex[:8],
             purpose="Developer project build/test")
         return {"success": result.success, "stdout": result.stdout,
@@ -762,9 +805,10 @@ class CommandExecutor:
                         env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         t0 = time.perf_counter()
         try:
-            run_env = {**os.environ, **(env or {})}
+            run_env = _with_windows_tool_paths(env)
             proc = subprocess.run(
                 command, shell=True, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
                 timeout=timeout, cwd=cwd or None, env=run_env
             )
             duration_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -834,6 +878,18 @@ class TestRunner:
             if match:
                 if key == "passed": passed = int(match.group(1))
                 else: failed = int(match.group(1))
+
+        # Jest / Vitest summary lines (stdout or stderr).
+        combined_out = f"{stdout}\n{result.get('stderr', '')}"
+        m_jest_pass = re.search(r"Tests:\s+(?:\d+\s+failed,\s*)?(\d+)\s+passed", combined_out)
+        if m_jest_pass and passed == 0:
+            passed = int(m_jest_pass.group(1))
+        m_jest_fail = re.search(r"Tests:\s+(\d+)\s+failed", combined_out)
+        if m_jest_fail:
+            failed = max(failed, int(m_jest_fail.group(1)))
+        m_mocha = re.search(r"(\d+)\s+passing\b", combined_out)
+        if m_mocha and passed == 0:
+            passed = int(m_mocha.group(1))
 
         # Parse Go test output
         if "--- PASS:" in stdout:
@@ -1086,7 +1142,7 @@ class DevModelRouter:
         messages = [{"role": "user", "content": user_prompt}]
 
         def validate_plan(content):
-            parsed = json.loads(content)
+            parsed = json.loads(_extract_json_object(content))
             changes = parsed.get("changes") if isinstance(parsed, dict) else None
             if not isinstance(changes, list) or not changes:
                 raise ValueError("Provider returned no executable changes for a coding request")
@@ -1109,6 +1165,7 @@ class DevModelRouter:
                 require_tools=False,
                 require_structured_output=True,
                 max_tokens=max_tokens,
+                timeout=float(LLM_TIMEOUT),
                 response_validator=validate_plan if require_changes else None,
             )
             if resp and resp.content:
@@ -1243,6 +1300,9 @@ class DeveloperAgent:
             assigned_root = contract.repository or contract.workspace
             if not assigned_root or not Path(assigned_root).is_absolute() or not Path(assigned_root).is_dir():
                 return self._fail(result, "Explicit existing absolute project workspace is required", state)
+            preflight_err = self._preflight_workspace_and_runtime(assigned_root, contract)
+            if preflight_err:
+                return self._fail(result, preflight_err, state)
             result.progress = 0.05
 
             if self._is_cancelled(task_id):
@@ -1372,6 +1432,15 @@ class DeveloperAgent:
             if time.time() > deadline:
                 return self._fail(result, "Task timeout exceeded", state)
 
+            # ── DEPENDENCY INSTALL STAGE (when external packages declared) ──
+            dep_check = self._ensure_dependencies(contract, plan, project, task_id, root_path, result)
+            if self._is_cancelled(task_id):
+                return self._cancel(result)
+            if dep_check is False:
+                return self._fail(result, "; ".join(result.failures[:2]) or "Dependency setup failed", state)
+            project = self._discovery.discover(root_path)
+            result.project = project
+
             # ── RUNNING TESTS ──
             test_cmd = (
                 contract.current_state.get("test_command") or
@@ -1463,6 +1532,21 @@ class DeveloperAgent:
             if self._is_cancelled(task_id):
                 return self._cancel(result)
 
+            # ── LOCAL RUNTIME / PREVIEW VERIFICATION (NO BROWSER POPUP) ──
+            if (not result.failures and not contract.dry_run
+                    and contract.task_type in ("build", "feature", "fix")
+                    and (Path(root_path, "index.html").is_file() or project.get("framework") in ("nextjs", "vite", "react", "vue"))):
+                smoke = self._verify_local_preview_smoke(root_path, project, task_id)
+                if smoke.get("checked") and not smoke.get("success"):
+                    result.failures.append(smoke.get("error") or "Local preview verification failed")
+                elif smoke.get("checked"):
+                    self._db.log_evidence(
+                        f"ev_{uuid.uuid4().hex[:8]}", task_id, "preview_smoke_pass",
+                        evidence_source=smoke.get("url", "localhost"),
+                        evidence_data=smoke,
+                        confidence=0.92,
+                    )
+
             if result.tests_run:
                 latest = result.tests_run[-1]
                 if latest["success"]:
@@ -1511,6 +1595,7 @@ class DeveloperAgent:
                 confidence, error=result.error, evidence=result.evidence
             )
             self._db.release_all_locks_for_task(task_id)
+            self._sync_project_memory_snapshot(contract, root_path, project, result)
 
             logger.info(f"[DEV] Task {task_id} completed: {status} (confidence={confidence:.2f})")
             return result
@@ -1519,6 +1604,287 @@ class DeveloperAgent:
             logger.error(f"[DEV] Pipeline crashed: {task_id}: {exc}", exc_info=True)
             self._db.release_all_locks_for_task(task_id)
             return self._fail(result, str(exc), state)
+
+    def _preflight_workspace_and_runtime(self, root_path: str, contract: DevTaskContract) -> Optional[str]:
+        """Verify writable workspace (supporting spaces/non-ASCII paths) and required local runtimes."""
+        root = Path(root_path)
+        if not contract.dry_run:
+            try:
+                probe = root / f".nova_write_probe_{uuid.uuid4().hex[:6]}.tmp"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink(missing_ok=True)
+            except Exception as exc:
+                return f"Assigned project folder is not writable ({exc})"
+        pkg_file = root / "package.json"
+        preferred = str((contract.current_state or {}).get("preferred_stack") or "").lower()
+        needs_node = pkg_file.is_file() or preferred in ("nextjs", "react", "vue", "vite") or "node" in str(contract.current_state.get("test_command", "")).lower() or "npm" in str(contract.current_state.get("build_command", "")).lower()
+        if needs_node and not contract.dry_run and getattr(self, "_executor", None) is not None:
+            env = _with_windows_tool_paths()
+            if not (shutil.which("node", path=env.get("PATH")) and (shutil.which("npm.cmd", path=env.get("PATH")) or shutil.which("npm", path=env.get("PATH")))):
+                if pkg_file.is_file() or preferred in ("nextjs", "react", "vue"):
+                    return "Node.js and npm are required to install dependencies and build this project, but were not found on PATH or standard Program Files folders."
+        return None
+
+    def _run_install_check(self, install_cmd: str, root_path: str, task_id: str, _db: Optional[CodingDB] = None) -> Dict[str, Any]:
+        """Execute dependency installation with cancellation checks and return BuildRunner-shaped verdict."""
+        if getattr(self, "_executor", None) is None:
+            return {"success": True, "returncode": 0, "stdout": "", "stderr": "", "command": install_cmd}
+        env = _with_windows_tool_paths()
+        env["CI"] = "true"
+        t0 = time.perf_counter()
+        try:
+            proc = subprocess.Popen(
+                install_cmd,
+                shell=True,
+                cwd=root_path,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+            )
+            deadline = time.monotonic() + EXEC_TIMEOUT_INSTALL
+            while proc.poll() is None:
+                if self._is_cancelled(task_id):
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+                    else:
+                        proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except Exception:
+                        proc.kill()
+                    return {"success": False, "returncode": -2, "stdout": "", "stderr": "Dependency installation interrupted", "command": install_cmd}
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    return {"success": False, "returncode": -1, "stdout": "", "stderr": f"Dependency installation timed out after {EXEC_TIMEOUT_INSTALL}s", "command": install_cmd}
+                time.sleep(0.25)
+            out_txt, err_txt = proc.communicate(timeout=5)
+            return {
+                "success": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "stdout": (out_txt or "")[:16_000],
+                "stderr": (err_txt or "")[:16_000],
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "command": install_cmd,
+            }
+        except Exception as exc:
+            return {"success": False, "returncode": -1, "stdout": "", "stderr": str(exc), "command": install_cmd}
+
+    def _ensure_dependencies(self, contract: DevTaskContract, plan: Dict[str, Any], project: Dict[str, Any],
+                             task_id: str, root_path: str, result: DevTaskResult) -> bool:
+        """Install npm dependencies once when package.json declares packages and node_modules is missing/stale."""
+        if contract.dry_run or contract.task_type == "review" or getattr(self, "_executor", None) is None:
+            return True
+        pkg_path = Path(root_path) / "package.json"
+        if not pkg_path.is_file():
+            return True
+        try:
+            pkg_raw = pkg_path.read_text(encoding="utf-8", errors="replace")
+            pkg = json.loads(pkg_raw)
+        except Exception:
+            return True
+        deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+        if not deps:
+            return True
+        stamp_file = Path(root_path) / ".nova_deps_hash"
+        pkg_hash = hashlib.sha256(pkg_raw.encode("utf-8")).hexdigest()
+        node_modules = Path(root_path) / "node_modules"
+        if node_modules.is_dir() and stamp_file.is_file() and stamp_file.read_text(encoding="utf-8", errors="ignore").strip() == pkg_hash:
+            return True
+        install_cmd = "npm install --no-audit --no-fund"
+        result.current_step = "Installing project dependencies"
+        dep_res = self._run_install_check(install_cmd, root_path, task_id, self._db)
+        if self._is_cancelled(task_id):
+            return False
+        if not dep_res.get("success"):
+            recovery = self._debug_loop(contract, plan, project, dep_res, task_id, root_path, check_kind="install")
+            result.recovery.extend(recovery.get("steps", []))
+            if self._is_cancelled(task_id):
+                return False
+            if recovery.get("resolved"):
+                dep_res = recovery.get("last_check") or dep_res
+        if not dep_res.get("success"):
+            result.failures.append(self._check_failure("Dependency setup", dep_res))
+            return False
+        try:
+            new_pkg_raw = pkg_path.read_text(encoding="utf-8", errors="replace")
+            stamp_file.write_text(hashlib.sha256(new_pkg_raw.encode("utf-8")).hexdigest(), encoding="utf-8")
+        except Exception:
+            pass
+        self._db.log_evidence(
+            f"ev_{uuid.uuid4().hex[:8]}", task_id, "deps_installed",
+            evidence_source=install_cmd,
+            evidence_data={"packages": sorted(deps.keys())[:20]},
+            confidence=0.90,
+        )
+        return True
+
+    def _verify_local_preview_smoke(self, root_path: str, project: Dict[str, Any], task_id: str) -> Dict[str, Any]:
+        """Launch an isolated localhost preview (no visible browser popup) and verify assets/DOM/responsive checks."""
+        if getattr(self, "_executor", None) is None:
+            return {"checked": False}
+        root = Path(root_path)
+        entry_html = root / "index.html"
+        pkg_file = root / "package.json"
+        if not (entry_html.is_file() or pkg_file.is_file()):
+            return {"checked": False}
+        import http.server
+        import socket
+        import socketserver
+        import urllib.request
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        proc = None
+        httpd = None
+        url = f"http://127.0.0.1:{port}/"
+        try:
+            if pkg_file.is_file() and project.get("framework") in ("nextjs", "vite", "react", "vue"):
+                pkg = json.loads(pkg_file.read_text(encoding="utf-8", errors="replace"))
+                scripts = pkg.get("scripts") or {}
+                if not scripts.get("start"):
+                    return {"checked": False}
+                cmd = ["npm.cmd" if os.name == "nt" else "npm", "run", "start", "--", "-p", str(port), "-H", "127.0.0.1"] if project.get("framework") == "nextjs" else ["npm.cmd" if os.name == "nt" else "npm", "run", "start"]
+                env = {**_with_windows_tool_paths(), "PORT": str(port), "HOSTNAME": "127.0.0.1", "BROWSER": "none"}
+                proc = subprocess.Popen(cmd, cwd=root_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                deadline = time.monotonic() + 20.0
+                ready = False
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if self._is_cancelled(task_id):
+                        return {"checked": False}
+                    try:
+                        with urllib.request.urlopen(url, timeout=2) as resp:
+                            if resp.status < 500:
+                                ready = True
+                                html = resp.read().decode("utf-8", errors="replace")
+                                break
+                    except Exception:
+                        time.sleep(0.35)
+                if not ready:
+                    return {"checked": True, "success": False, "url": url, "error": "Local Next.js/preview server did not respond with HTTP < 500"}
+            elif entry_html.is_file():
+                class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, directory=root_path, **kwargs)
+                    def log_message(self, format, *args):
+                        return
+                socketserver.TCPServer.allow_reuse_address = True
+                httpd = socketserver.TCPServer(("127.0.0.1", port), _QuietHandler)
+                threading.Thread(target=httpd.serve_forever, daemon=True).start()
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    html = resp.read().decode("utf-8", errors="replace")
+            else:
+                return {"checked": False}
+
+            if not html or len(html.strip()) < 20:
+                return {"checked": True, "success": False, "url": url, "error": "Local preview returned empty HTML document"}
+
+            # Verify linked local resources return HTTP 200 (no missing assets)
+            page_refs = Page(html) if "<" in html else None
+            if page_refs:
+                for rel in page_refs.resources[:20]:
+                    asset_url = url + rel.lstrip("/")
+                    try:
+                        with urllib.request.urlopen(asset_url, timeout=3) as aresp:
+                            if aresp.status >= 400:
+                                return {"checked": True, "success": False, "url": url, "error": f"Preview asset {rel} returned HTTP {aresp.status}"}
+                    except Exception as aexc:
+                        return {"checked": True, "success": False, "url": url, "error": f"Preview asset {rel} failed: {aexc}"}
+
+            # Headless Playwright desktop + mobile DOM & console verification (only if installed; never pops Chrome)
+            pw_report = {}
+            try:
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(headless=True)
+                    try:
+                        errors = []
+                        context = browser.new_context(viewport={"width": 1280, "height": 800})
+                        pg = context.new_page()
+                        pg.on("pageerror", lambda err: errors.append(str(err)))
+                        pg.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+                        pg.goto(url, wait_until="domcontentloaded", timeout=12000)
+                        pg.wait_for_timeout(300)
+                        desktop_ok = pg.evaluate("() => ({textLen: (document.body?.innerText || '').trim().length, overflow: document.documentElement.scrollWidth > window.innerWidth + 2})")
+                        pg.set_viewport_size({"width": 390, "height": 844})
+                        pg.wait_for_timeout(150)
+                        mobile_ok = pg.evaluate("() => ({overflow: document.documentElement.scrollWidth > window.innerWidth + 2})")
+                        pw_report = {"desktop": desktop_ok, "mobile": mobile_ok, "console_errors": errors[:5]}
+                        if desktop_ok.get("textLen", 0) == 0:
+                            return {"checked": True, "success": False, "url": url, "error": "Rendered page body was blank in headless preview"}
+                        if errors:
+                            return {"checked": True, "success": False, "url": url, "error": f"Browser console/runtime error in preview: {errors[0][:180]}"}
+                    finally:
+                        browser.close()
+            except Exception:
+                pass
+            return {"checked": True, "success": True, "url": url, "playwright": pw_report}
+        except Exception as exc:
+            return {"checked": True, "success": False, "url": url, "error": f"Preview verification error: {exc}"}
+        finally:
+            if httpd is not None:
+                try:
+                    httpd.shutdown()
+                    httpd.server_close()
+                except Exception:
+                    pass
+            if proc is not None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+    def _sync_project_memory_snapshot(self, contract: DevTaskContract, root_path: str, project: Dict[str, Any], result: DevTaskResult) -> None:
+        """Persist latest file fingerprints, stack, brief and state into ProjectMemoryStore."""
+        try:
+            from modules.nova_project_memory import get_project_memory_store, ProjectRecord
+            root = Path(root_path)
+            if not root.is_dir():
+                return
+            skip = {"node_modules", ".next", ".git", "dist", "build", "__pycache__"}
+            fingerprints: Dict[str, str] = {}
+            important: List[str] = []
+            for p in sorted(root.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel_parts = p.relative_to(root).parts
+                if any(part in skip or part.startswith(".nova") for part in rel_parts):
+                    continue
+                rel = p.relative_to(root).as_posix()
+                important.append(rel)
+                if p.stat().st_size <= 256_000:
+                    try:
+                        fingerprints[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+                    except OSError:
+                        pass
+                if len(important) >= 40:
+                    break
+            pm = get_project_memory_store()
+            rec = pm.find_by_workspace(root_path) or ProjectRecord(
+                name=root.name,
+                project_type="website" if ("index.html" in important or "package.json" in important) else "project",
+                workspace_path=root_path,
+                root_goal_id=contract.goal_id,
+                created_by_task_id=contract.task_id,
+            )
+            rec.technology = project.get("language") or rec.technology
+            rec.framework = (contract.current_state or {}).get("preferred_stack") or project.get("framework") or rec.framework
+            rec.important_files = important
+            rec.file_fingerprints = fingerprints
+            rec.last_brief = rec.last_brief or contract.objective
+            rec.acceptance_criteria = list(dict.fromkeys([*(rec.acceptance_criteria or []), *(contract.requirements or [])]))[:20]
+            rec.current_state = "COMPLETED" if not result.failures else "INCOMPLETE"
+            rec.verification_status = "VERIFIED_SUCCESS" if not result.failures else "VERIFIED_FAILURE"
+            if project.get("entry_point"):
+                rec.entry_points = [project["entry_point"]]
+            pm.save(rec)
+        except Exception as exc:
+            logger.debug(f"[DEV] Project memory snapshot note: {exc}")
 
     # ── Sub-steps ───────────────────────────────────────────────────
 
@@ -1571,8 +1937,8 @@ class DeveloperAgent:
         site_task = any("Place the website here" in str(r) for r in contract.requirements)
         new_site = site_task and not (root / "index.html").exists() and not (root / "package.json").exists()
 
-        def inspect(name):
-            if len(file_contents) >= MAX_CONTEXT_FILES or not isinstance(name, str):
+        def inspect(name, force: bool = False):
+            if (not force and len(file_contents) >= MAX_CONTEXT_FILES) or not isinstance(name, str):
                 return
             try:
                 path = project_path(root, name)
@@ -1597,11 +1963,26 @@ class DeveloperAgent:
                         inspect(resource)
             except ValueError:
                 pass  # An invalid URL in the existing page should not prevent repair.
-        for name in ("package.json", "app.js", "script.js", "styles.css", "style.css", "server.js", "build.js"):
+        for name in (
+            "package.json", "next.config.mjs", "next.config.ts", "next.config.js",
+            "tsconfig.json", "tailwind.config.ts", "tailwind.config.js", "postcss.config.mjs",
+            "app.js", "script.js", "styles.css", "style.css", "server.js", "build.js",
+            "app/layout.tsx", "app/page.tsx", "app/globals.css",
+            "src/app/layout.tsx", "src/app/page.tsx", "src/app/globals.css",
+            "pages/index.tsx", "styles/globals.css",
+        ):
             inspect(name)
-        if (root / "tests").is_dir():
-            for path in sorted((root / "tests").glob("*.js"))[:MAX_CONTEXT_FILES]:
-                inspect(str(path))
+        skip_dirs = {"node_modules", ".next", "dist", "build", "out", ".git", ".venv", "venv", "__pycache__", ".cache"}
+        exts = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".html", ".json"}
+        for path in sorted(root.rglob("*")):
+            if len(file_contents) >= MAX_CONTEXT_FILES:
+                break
+            if not path.is_file() or path.suffix.lower() not in exts or BACKUP_SUFFIX in path.name:
+                continue
+            rel_parts = set(path.relative_to(root).parts[:-1])
+            if rel_parts & skip_dirs:
+                continue
+            inspect(str(path))
 
         # If no files provided, try to find relevant ones via search
         if not file_contents and (contract.objective or contract.subgoal):
@@ -1633,7 +2014,7 @@ Rules:
   exact unique snippet, and "new_code" containing only its replacement. Keep surrounding code intact.
 - Project discovery has already run. An empty workspace must be implemented now, not deferred for exploration.
 - Tests must import or execute the actual production modules. Never duplicate the implementation in tests.
-- Use node --test (automatic discovery), not node --test tests/. Import every node:test hook used.
+- Use node --test (automatic discovery), not node --test tests/. Import every node:test hook used. Node's built-in node --test cannot execute JSX (<Component />) or extensionless .ts imports. For Next.js/TS sites using node --test, put shared pure business logic (search, filters, cart, totals, checkout validation) in plain .mjs modules (with "allowJs": true in tsconfig.json) imported by BOTH .tsx UI pages and tests/*.test.mjs (so tests run directly under Node with zero TSX/TS extension errors).
 - If this is a review task (no edits), set "changes": []
 
 Return ONLY valid JSON. No markdown, no explanation outside JSON.
@@ -1652,14 +2033,35 @@ Schema:
   "confidence": 0.0
 }"""
 
-        if site_task or "index.html" in file_contents:
+        if site_task or "index.html" in file_contents or project.get("framework") == "nextjs":
             system_prompt += WEB_BRIEF
+        preferred_stack = str((contract.current_state or {}).get("preferred_stack") or "").lower()
+        stack_guard = ""
+        if new_site:
+            stack_guard += "\nThe project directory is currently EMPTY: do NOT return files_to_read or empty changes; generate all files in \"changes\" immediately.\n"
+        if preferred_stack in ("static_html", "static", "html"):
+            if (root / "index.html").exists():
+                stack_guard += "\nExisting project uses static HTML/CSS/JS. Keep static HTML/CSS/JS; NEVER migrate to Next.js unless explicitly requested.\n"
+            else:
+                stack_guard += (
+                    "\nUse a lightweight pure static HTML5 + CSS3 + vanilla JS architecture (index.html, styles.css, app.js, "
+                    "plus tests/site.test.mjs using node:test) and a minimal zero-dependency package.json "
+                    "(\"dependencies\": {}, \"scripts\": {\"build\": \"node -e \\\"require('fs').accessSync('index.html')\\\"\", "
+                    "\"test\": \"node --test\", \"start\": \"node server.mjs\"}) with ZERO external npm packages (STRICTLY NO jsdom, NO npm install inside scripts). "
+                    "Put testable pure logic in a JS module (guarding document usage with typeof document !== 'undefined') and verify HTML/CSS/logic in node:test using node:assert and node:fs.\n"
+                )
+        elif preferred_stack == "nextjs" or project.get("framework") == "nextjs" or "next.js" in contract.objective.lower():
+            stack_guard += (
+                "\nNext.js test requirement: Keep pure product/search/filter/cart/checkout functions in lib/store.mjs (plain ES module, allowJs:true in tsconfig.json) "
+                "and write node:test suites as tests/*.test.mjs importing ../lib/store.mjs. NEVER write .test.tsx/.test.ts with JSX or extensionless .ts imports when scripts.test uses node --test.\n"
+            )
         user_prompt = f"""Task: {contract.objective}
 Subgoal: {contract.subgoal}
 Expected result: {contract.expected_result}
 Task Type: {contract.task_type}
 Workspace root: {contract.repository or contract.workspace}
-File paths must be relative to this root, e.g. package.json and index.html.
+Requested stack lock: {preferred_stack or project.get('framework') or 'auto'}
+{stack_guard}File paths must be relative to this root, e.g. package.json and index.html.
 Project: language={project.get('language')}, framework={project.get('framework')}
 Repository: branch={repo_info.get('branch')}, dirty={repo_info.get('is_dirty')}
 Architecture components: {arch_context.get('components', [])}
@@ -1673,6 +2075,13 @@ Relevant files and their content:
         plan: Dict[str, Any] = {"summary": "", "changes": [], "files_to_read": [], "confidence": 0.0}
 
         needs_changes = contract.task_type not in ("review", "test", "build")
+        is_next_req = preferred_stack == "nextjs" or "next.js" in contract.objective.lower() or "nextjs" in contract.objective.lower()
+        if (new_site and needs_changes and is_next_req and os.getenv("NOVA_MANAGED_AI") == "1"
+                and not self._is_cancelled(contract.task_id)):
+            chunked = self._plan_chunked_new_site(contract, system_prompt, user_prompt, root)
+            if chunked and chunked.get("changes"):
+                return chunked
+        json_or_transport_failed = False
         for attempt in range(2):
             if self._is_cancelled(contract.task_id):
                 break
@@ -1687,17 +2096,13 @@ Relevant files and their content:
             llm_response = self._llm.complete(system_prompt, prompt, task_type="coding", max_tokens=8192,
                                             require_changes=needs_changes and attempt == 1)
             if not llm_response:
+                json_or_transport_failed = True
                 if needs_changes and attempt == 0:
                     user_prompt += "\nReturn the requested executable changes now, using complete files and the supplied workspace context."
                     continue
                 break
             try:
-                # Strip markdown fences if present
-                raw = llm_response.strip()
-                if raw.startswith("```"):
-                    raw = re.sub(r"^```[a-zA-Z]*\n?", "", raw)
-                    raw = re.sub(r"\n?```$", "", raw.strip())
-                parsed = json.loads(raw)
+                parsed = json.loads(_extract_json_object(llm_response))
                 if not isinstance(parsed, dict):
                     raise ValueError("Change plan must be an object")
                 requested_reads = parsed.get("files_to_read", [])
@@ -1715,7 +2120,7 @@ Relevant files and their content:
                     # Models may ask for more context. Read only project-local files,
                     # then require a concrete edit plan on the final bounded turn.
                     for name in requested_reads[:MAX_CONTEXT_FILES]:
-                        inspect(name)
+                        inspect(name, force=True)
                     raise ValueError("No executable changes supplied; inspection alone cannot complete this task")
                 proposed = {}
                 unseen = []
@@ -1724,8 +2129,10 @@ Relevant files and their content:
                     name = target.relative_to(root).as_posix()
                     if name in proposed:
                         raise ValueError(f"Return one complete change per file: {name}")
-                    if target.exists() and (name not in file_contents or (name in partial and "old_code" not in change)):
-                        inspect(name)
+                    file_size = target.stat().st_size if target.exists() else 0
+                    large_partial = name in partial and file_size > 6000 and "old_code" not in change
+                    if target.exists() and (name not in file_contents or (large_partial and attempt == 0)):
+                        inspect(name, force=True)
                         unseen.append(name)
                     elif "old_code" in change:
                         source, snippet = file_contents.get(name), change["old_code"]
@@ -1741,6 +2148,25 @@ Relevant files and their content:
                     raise ValueError(f"Inspect before editing these files and use old_code for partial files: {unseen[:6]}")
                 if new_site and needs_changes:
                     check_new_site(root, proposed, contract.objective, require_scripts=True)
+                    if preferred_stack in ("static_html", "static", "html") and isinstance(proposed.get("package.json"), str):
+                        pkg_meta = json.loads(proposed["package.json"])
+                        if pkg_meta.get("dependencies"):
+                            raise ValueError("Static site package.json must have empty dependencies: {} (no jsdom/external npm packages)")
+                        scripts_blob = " ".join(str(v) for v in (pkg_meta.get("scripts") or {}).values())
+                        if "npm install" in scripts_blob.lower():
+                            raise ValueError("Never put npm install inside package.json scripts")
+                    if (preferred_stack == "nextjs" or "next.js" in contract.objective.lower()) and isinstance(proposed.get("package.json"), str):
+                        pkg_meta = json.loads(proposed["package.json"])
+                        test_cmd_s = str((pkg_meta.get("scripts") or {}).get("test") or "")
+                        if "node --test" in test_cmd_s:
+                            bad_tests = [
+                                k for k, v in proposed.items()
+                                if isinstance(v, str) and ("test" in k.lower()) and (
+                                    k.endswith(".tsx") or (k.endswith(".ts") and ("<" in v and "/>" in v))
+                                )
+                            ]
+                            if bad_tests:
+                                raise ValueError(f"node --test cannot run JSX in TS tests ({bad_tests}); move pure logic to .mjs with allowJs:true and test via tests/*.test.mjs")
                 if needs_changes and proposed and all(file_contents.get(k) == v for k, v in proposed.items()):
                     raise ValueError("Plan leaves every requested file unchanged")
                 plan.update(parsed)
@@ -1750,11 +2176,78 @@ Relevant files and their content:
                 logger.info(f"[DEV] LLM plan: {parsed.get('summary', 'N/A')}")
                 return plan
             except Exception as e:
+                json_or_transport_failed = json_or_transport_failed or isinstance(e, json.JSONDecodeError)
                 logger.warning(f"[DEV] Change plan attempt {attempt + 1}/2 rejected: {e}")
                 plan["rejection"] = str(e)[:500]
                 feedback = f"\nPrevious plan rejected: {str(e)[:500]}. Return the complete executable JSON change plan now. Do not defer to another inspection step.\n"
 
+        if new_site and needs_changes and not plan.get("changes") and not self._is_cancelled(contract.task_id):
+            chunked = self._plan_chunked_new_site(contract, system_prompt, user_prompt, root)
+            if chunked and chunked.get("changes"):
+                return chunked
+
         return plan
+
+    def _plan_chunked_new_site(self, contract: DevTaskContract, system_prompt: str, user_prompt: str, root: Path) -> Optional[Dict[str, Any]]:
+        """Two-stage compact generation when single-shot large site JSON truncates or times out."""
+        try:
+            pref = str((contract.current_state or {}).get("preferred_stack") or "").lower()
+            is_next = pref == "nextjs" or "next.js" in contract.objective.lower() or "nextjs" in contract.objective.lower()
+            foundation_hint = (
+                "Include package.json (real next build / node --test / next start scripts), next.config.js, tsconfig.json (with allowJs:true), tailwind.config.js, postcss.config.js, and pure ES module lib/store.mjs (products, search, filter, cart, checkout logic) in foundation_changes; list pages, components, styles/globals.css, and tests/store.test.mjs (importing ../lib/store.mjs, zero JSX in tests) in remaining_files."
+                if is_next
+                else "Include zero-dependency package.json (dependencies:{}, real scripts build/test/start using built-in node) + index.html + local data JS in foundation_changes, and list styles.css + app.js + tests/site.test.mjs in remaining_files."
+            )
+            manifest_raw = self._llm.complete(
+                "Return concise JSON: {\"summary\":\"...\",\"foundation_changes\":[{\"file\":\"...\",\"action\":\"create\",\"new_code\":\"...\"}],\"remaining_files\":[\"...\"]}. " + foundation_hint,
+                f"Generate ONLY foundation files (including package.json with working build/test/start scripts) and list remaining_files for:\n{contract.objective}\nStack lock: {pref or 'static_html'}",
+                task_type="coding",
+                max_tokens=4096,
+                require_changes=False,
+            )
+            if not manifest_raw:
+                return None
+            manifest = json.loads(_extract_json_object(manifest_raw))
+            changes = list(manifest.get("foundation_changes") or [])
+            remaining = [str(x) for x in (manifest.get("remaining_files") or []) if isinstance(x, str)][:12]
+            for idx in range(0, len(remaining), 4):
+                if self._is_cancelled(contract.task_id):
+                    return None
+                if idx > 0:
+                    time.sleep(1.2)
+                batch = remaining[idx:idx + 4]
+                batch_raw = self._llm.complete(
+                    system_prompt,
+                    user_prompt + f"\nGenerate ONLY these specific files right now as complete JSON changes: {batch}\nPreviously planned files: {[c.get('file') for c in changes]}\nKeep imports and DOM selectors consistent.",
+                    task_type="coding",
+                    max_tokens=4096,
+                    require_changes=True,
+                )
+                if not batch_raw:
+                    return None
+                batch_parsed = json.loads(_extract_json_object(batch_raw))
+                changes.extend(batch_parsed.get("changes") or [])
+            proposed = {}
+            deduped = []
+            for ch in changes:
+                if not isinstance(ch, dict) or not ch.get("file") or not ch.get("new_code"):
+                    continue
+                target = project_path(root, ch["file"])
+                rel = target.relative_to(root).as_posix()
+                if rel not in proposed:
+                    proposed[rel] = ch["new_code"]
+                    deduped.append({"file": rel, "action": "create", "new_code": ch["new_code"], "description": ch.get("description", "chunked generate")})
+            check_new_site(root, proposed, contract.objective, require_scripts=True)
+            return {
+                "summary": manifest.get("summary") or "Chunked site implementation",
+                "changes": deduped,
+                "files_to_read": [],
+                "_base_hashes": {k: None for k in proposed},
+                "confidence": 0.8,
+            }
+        except Exception as exc:
+            logger.warning(f"[DEV] Chunked site generation fallback failed: {exc}")
+            return None
 
     def _risk_check(self, contract: DevTaskContract, plan: Dict[str, Any],
                     repo_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -1986,10 +2479,13 @@ Relevant files and their content:
         steps:   List[str] = []
         attempt  = 0
         resolved = False
-        run_check = self._build_runner.run_build if check_kind == "build" else self._test_runner.run_tests
+        run_check = (
+            self._run_install_check if check_kind == "install"
+            else (self._build_runner.run_build if check_kind == "build" else self._test_runner.run_tests)
+        )
 
         while attempt < MAX_RECOVERY_ATTEMPTS and not resolved:
-            if contract.dry_run or _developer_stop_requested():
+            if contract.dry_run or self._is_cancelled(task_id):
                 break
             attempt += 1
             steps.append(f"Recovery attempt {attempt}/{MAX_RECOVERY_ATTEMPTS}")
@@ -2039,6 +2535,13 @@ Relevant files and their content:
             repair_context = self._repair_context(root, stderr)
 
             # Ask LLM to diagnose
+            node_hint = ""
+            if "ERR_INVALID_TYPESCRIPT_SYNTAX" in stderr or "ERR_MODULE_NOT_FOUND" in stderr or "Cannot find module" in stderr:
+                node_hint = (
+                    "\nNode --test compatibility hint: Node cannot run JSX in .ts/.tsx tests or extensionless .ts ESM imports. "
+                    "Move shared pure logic to plain .mjs modules (set \"allowJs\": true in tsconfig.json), put tests in tests/*.test.mjs "
+                    "importing those .mjs modules cleanly, and delete incompatible .test.ts files.\n"
+                )
             diag_prompt = f"""Debug this {check_kind} failure:
 
 Command: {test_result.get('command','')}
@@ -2050,17 +2553,17 @@ Project: {project.get('language')}/{project.get('framework')}
 Objective: {contract.objective}
 Workspace root: {root_path}. All fix paths must be relative to this root.
 Current source and tests:
-{repair_context}
+{repair_context}{node_hint}
 Fix the production code or test harness as appropriate. Do not weaken assertions,
 copy production logic into tests, or replace execution with an echo command.
 For a null addEventListener target, verify selectors against HTML and initialize
 after the DOM is ready. Preserve real browser behavior and test assertions.
 
-Produce a JSON fix plan:
+Produce a JSON fix plan (you may return either "fix" for 1 file or "changes" for multiple files):
 {{
   "hypothesis": "what you think is wrong",
   "root_cause": "the actual root cause",
-  "fix": {{"file": "path", "action": "modify", "new_code": "...", "description": "..."}},
+  "changes": [{{"file": "path", "action": "modify|create|delete", "new_code": "...", "description": "..."}}],
   "confidence": 0.0
 }}
 Return ONLY JSON."""
@@ -2097,31 +2600,46 @@ Return ONLY JSON."""
                     error_sig[:1000], root_path, root_cause=root_cause
                 )
 
-                if fix and fix.get("file") and fix.get("new_code") and confidence >= 0.5:
-                    # Apply the fix
-                    root = Path(root_path)
-                    file_path = str(root / fix["file"]) if not os.path.isabs(fix.get("file", "")) else fix["file"]
-                    if not Path(file_path).resolve().is_relative_to(root.resolve()):
-                        steps.append("Rejected repair outside assigned project workspace")
-                        break
-                    _, base_hash = self._editor.read_file(file_path)
-                    write_result = self._editor.write_file(
-                        file_path, fix["new_code"], base_hash or "", task_id, self._db
-                    )
-                    if write_result["success"]:
-                        steps.append(f"Applied fix to {fix['file']}: {fix.get('description','')[:200]}")
-                        # Update known_failures with the fix
+                fix_list = fix_plan.get("changes") or fix_plan.get("fixes") or ([] if not isinstance(fix, dict) or not fix else [fix])
+                valid_fixes = [
+                    f for f in fix_list
+                    if isinstance(f, dict) and f.get("file") and (f.get("action") == "delete" or f.get("new_code"))
+                ]
+                if valid_fixes and confidence >= 0.5:
+                    root_resolved = Path(root_path).resolve()
+                    applied = []
+                    for item in valid_fixes:
+                        rel_f = item["file"]
+                        file_path = str(root_resolved / rel_f) if not os.path.isabs(rel_f) else rel_f
+                        target_p = Path(file_path).resolve()
+                        if not target_p.is_relative_to(root_resolved):
+                            steps.append("Rejected repair outside assigned project workspace")
+                            applied = []
+                            break
+                        if item.get("action") == "delete":
+                            if target_p.is_file():
+                                target_p.unlink()
+                                applied.append(f"deleted {rel_f}")
+                            continue
+                        _, base_hash = self._editor.read_file(str(target_p))
+                        write_result = self._editor.write_file(
+                            str(target_p), item["new_code"], base_hash or "", task_id, self._db
+                        )
+                        if write_result["success"]:
+                            applied.append(f"{rel_f}: {item.get('description','')[:120]}")
+                    if applied:
+                        steps.append("Applied fix(es): " + "; ".join(applied))
                         self._db.record_failure(
                             hashlib.md5(error_sig.encode()).hexdigest()[:12],
                             error_sig, root_path, root_cause=root_cause,
-                            fix_applied=fix.get("new_code", "")[:500]
+                            fix_applied="; ".join(applied)[:500]
                         )
                         test_result = run_check(
                             test_result['command'], root_path, task_id, self._db)
                         resolved = test_result['success']
                         steps.append(f"Repair verified by {check_kind}" if resolved else f"Repair did not resolve {check_kind}; continuing bounded recovery")
                     else:
-                        steps.append(f"Fix write failed: {write_result.get('error','')}")
+                        steps.append("No repair edits could be written")
                 else:
                     steps.append(f"Fix confidence too low ({confidence:.0%}) or no code — skipping auto-fix")
                     break
@@ -2198,8 +2716,14 @@ Return ONLY JSON."""
     def _is_cancelled(self, task_id: str) -> bool:
         if _developer_stop_requested():
             return True
-        with self._lock:
-            return self._cancel_flag.get(task_id, False)
+        flags = getattr(self, "_cancel_flag", None)
+        if not flags:
+            return False
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return flags.get(task_id, False)
+        with lock:
+            return flags.get(task_id, False)
 
     def _fail(self, result: DevTaskResult, error: str,
               state: DevTaskState) -> DevTaskResult:
@@ -2288,7 +2812,7 @@ Return ONLY JSON."""
             workspace = ctx.get("workspace", ""),
             project_type= ctx.get("project_type", "auto"),
             current_state= {**dict(packet.current_state or {}),
-                            **{k: ctx[k] for k in ("test_command", "build_command", "single_site_root") if k in ctx}},
+                            **{k: ctx[k] for k in ("test_command", "build_command", "single_site_root", "preferred_stack") if k in ctx}},
             relevant_files= ctx.get("relevant_files", []),
             constraints  = list(packet.constraints or []),
             requirements = ctx.get("requirements", []),

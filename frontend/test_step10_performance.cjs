@@ -100,29 +100,15 @@ function testIpcHandlerIdempotency() {
 
   check('IPC module defines _ipcHandlersRegistered guard', ipcSource.includes('_ipcHandlersRegistered = true'));
   check('registerIpcHandlers checks _ipcHandlersRegistered before registering', ipcSource.includes('if (_ipcHandlersRegistered)'));
-  check('avatar:syncMouth checks isHologramVisible before dispatching', ipcSource.includes('app.__novaHologram.getState()?.visible'));
-}
-
-function testHologramRenderLoopThrottling() {
-  console.log('\n--- 3. Testing Hologram Render Loop Suspension on Hidden ---');
-  const companionPath = path.join(__dirname, 'src', 'components', 'NovaCompanion.jsx');
-  const companionSource = fs.readFileSync(companionPath, 'utf-8');
-
-  check('NovaCompanion implements _isRenderingActive state', companionSource.includes('_isRenderingActive'));
-  check('NovaCompanion implements setVisibility handler', companionSource.includes('_setVisibility'));
-  check('NovaCompanion cancels animation frame when hidden', companionSource.includes('cancelAnimationFrame(ENG.rafId)'));
-
-  const hologramViewPath = path.join(__dirname, 'src', 'components', 'HologramView.jsx');
-  const hologramViewSource = fs.readFileSync(hologramViewPath, 'utf-8');
-  check('HologramView binds onHologramVisibilityChanged', hologramViewSource.includes('onHologramVisibilityChanged'));
+  check('No avatar IPC frame loop', !ipcSource.includes('avatar:syncMouth'));
 }
 
 function testHudRafDecoupledFromReactState() {
   console.log('\n--- 4. Testing HUD 60Hz React Re-render Elimination ---');
-  const hudPath = path.join(__dirname, 'src', 'components', 'NovaHUD.jsx');
+  const hudPath = path.join(__dirname, 'src', 'components', 'hud', 'NovaHUD.jsx');
   const hudSource = fs.readFileSync(hudPath, 'utf-8');
 
-  check('NovaHUD uses containerRef for direct transform writes', hudSource.includes('containerRef.current.style.transform'));
+  check('NovaHUD writes transforms directly to the orb', hudSource.includes('hudRef.current.style.transform'));
   check('NovaHUD does NOT call setState in audio RAF loop', !hudSource.includes('setScale(targetScale)'));
 }
 
@@ -144,7 +130,7 @@ function runSuite() {
 
   testPreloadListenerCleanups();
   testIpcHandlerIdempotency();
-  testHologramRenderLoopThrottling();
+
   testHudRafDecoupledFromReactState();
   testVoiceTelemetryMetrics();
 

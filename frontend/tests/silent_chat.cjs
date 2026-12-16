@@ -37,11 +37,16 @@ async function run() {
         if (id.endsWith('/src/App.jsx')) return code + `
           import {createRoot} from 'react-dom/client';
           import {createElement} from 'react';
+          import AccountGate from './AccountGate.jsx';
           window.controller = voiceController;
-          voiceController.verifyMicrophoneAccess = async () => ({available:true});
+          voiceController.verifyMicrophoneAccess = async () => {
+            window.micProbes++;
+            return {available:true};
+          };
           voiceController._ensureHardwareStream = async () => {};
           voiceController._startVADLoop = () => {};
-          createRoot(document.body.appendChild(document.createElement('div'))).render(createElement(App));
+          createRoot(document.body.appendChild(document.createElement('div'))).render(
+            createElement(AccountGate, null, createElement(App)));
         `;
       },
     }],
@@ -64,9 +69,19 @@ async function run() {
     await js(`
       if(!crypto.randomUUID) crypto.randomUUID=()=> '00000000-0000-4000-a000-'+String(Math.random()).slice(2,14);
       window.events=[];
+      window.micProbes=0;
+      window.account={role:'user',name:'Test',permissions:{microphone:!!location.search}};
       window.$=selector=>document.querySelector(selector);
       window.NovaOrb=()=>({destroy(){}});
       window.novaDesktop={
+        localPort:8000,
+        account:async(action,payload)=>{
+          if(action==='permissions') account.permissions=payload.permissions;
+          if(action==='permissions'||action==='session')return {...account};
+          if(!['conversation','historyLoad','historySave'].includes(action))events.push(action);
+        },
+        repairService:async()=>true,
+        deviceCheck:async()=>({version:'test',gateway:'Configured',mic:'granted'}),
         onOverlayStateUpdate:cb=>{ window.wake=cb },
         onStartLiveVoice:cb=>{ window.startLive=cb },
         notifyWakeSpeakingStart:()=>events.push('speaking'),
@@ -74,6 +89,10 @@ async function run() {
       };
       window.fetch=async(url,options)=>{
         if(url.endsWith('/health'))return new Response();
+        if(url.endsWith('/api/system/resource-mode'))return Response.json({
+          gateway_device:'f'.repeat(32),local_compute:{active_models:{text:'DmlExecutionProvider'}}
+        });
+        if(url.endsWith('/api/plugins/search-folders'))return new Response('',{status:403});
         if(url.endsWith('/api/tts')){ events.push('tts'); return new Response(new Uint8Array([1])); }
         const {message}=JSON.parse(options.body);
         events.push(message);
@@ -102,6 +121,20 @@ async function run() {
     await js(bundle+';void 0;');
   }
   await mount(false);
+  await until("window.startLive && $('textarea')");
+  await js('startLive()');
+  assert.equal(await js('controller.isLiveMode() || micProbes > 0'),false);
+  assert.equal(await js("$('[aria-label=\"Live voice\"]').disabled"),true);
+  await js("$('.na-avatar').click()");
+  assert.doesNotMatch(await js("$('dialog').innerText"),/Dashboard|Providers|API keys?/i);
+  await js("$('.na-dialog nav button:nth-child(4)').click()");
+  await until("$('.na-pane .na-mini-btn')!==null");
+  await js("$('.na-pane .na-mini-btn').click()");
+  await until("$('.na-pane code')?.textContent==='f'.repeat(32)");
+  assert.doesNotMatch(await js("$('.na-pane').innerText"),/DmlExecutionProvider|API keys?|Groq|OpenAI/i);
+  await js("$('.na-dialog nav button:nth-child(2)').click()");
+  await until("$('[name=microphone]')!==null");
+  await js("$('[name=microphone]').click();$('.na-pane .na-primary').click()");
   await until("window.startLive && $('textarea') && !$('[aria-label=\"Live voice\"]').disabled");
   await js("$('.nova-center-core').click();startLive()");
   await until("controller.isLiveMode()");
@@ -123,6 +156,13 @@ async function run() {
   await until("!$('.nw-activity') && controller._state==='LIVE_LISTENING'");
   assert.deepEqual(await js('events'), ['tray command','typed','error','mic command','wait']);
   console.log('PASS silent chat, tray, typed, errors, orb, Live Mode, stop and mic rearm');
+  await js("$('.na-avatar').click();$('.na-dialog nav button:nth-child(2)').click()");
+  await until("$('[name=microphone]')?.checked===true");
+  await js("$('[name=microphone]').click();$('.na-pane .na-primary').click()");
+  await until("!controller.isLiveMode() && $('[aria-label=\"Live voice\"]').disabled");
+  await js('startLive()');
+  assert.equal(await js('controller.isLiveMode()'),false);
+  console.log('PASS permission denial, grant, revocation, user settings and support ID');
   await mount(true);
   await until("typeof window.wake==='function'");
   await js("wake({state:'WAKING',sessionId:'test',wakePhrase:'Hey Nova',command:'hello there'})");

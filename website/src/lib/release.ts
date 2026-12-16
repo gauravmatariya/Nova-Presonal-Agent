@@ -56,10 +56,6 @@ interface GitHubReleaseResponse {
   assets?: GitHubReleaseAsset[];
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function emptyOnlineInstaller(repo: string, tag: string, version: string): OnlineInstallerInfo {
   const filename = `Nova-Online-${version}.exe`;
   return {
@@ -80,17 +76,6 @@ function parseBulletNotes(body: string | undefined, fallback: string[]): string[
     .map((line) => line.replace(/^[-*•]\s*/, "").trim())
     .filter((line) => line.length > 8 && !line.startsWith("#"));
   return lines.length > 0 ? lines.slice(0, 8) : fallback;
-}
-
-function extractSha256(asset: GitHubReleaseAsset | undefined, body: string | undefined, fallback: string): string {
-  if (asset?.digest && /^sha256:[a-fA-F0-9]{64}$/.test(asset.digest)) {
-    return asset.digest.replace(/^sha256:/i, "").toUpperCase();
-  }
-  if (body) {
-    const match = body.match(/\b([a-fA-F0-9]{64})\b/);
-    if (match) return match[1].toUpperCase();
-  }
-  return fallback;
 }
 
 export async function getReleaseInfo(): Promise<ReleasePayload> {
@@ -200,7 +185,7 @@ export async function getReleaseInfo(): Promise<ReleasePayload> {
     assetAvailable: false,
     onlineInstaller: emptyOnlineInstaller(repo, manifest.tag, manifest.version),
     source: "release-manifest",
-    statusMessage: `Local preview build ${manifest.version} is verified and checksummed; public GitHub Release asset upload for tag ${manifest.tag} is pending.`,
+    statusMessage: "The release service is unavailable. Check GitHub Releases for the latest published download.",
     summary: manifest.summary,
     releaseNotes: manifest.releaseNotes,
     pendingPublicLaunch: manifest.pendingPublicLaunch,
@@ -218,38 +203,31 @@ export function buildFromGitHubRelease(
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const tag = release.tag_name?.trim() || manifest.tag;
   const version = tag.replace(/^v/i, "") || manifest.version;
-  const verPattern = escapeRegExp(version);
-  const setupExact = new RegExp(`^nova-setup-${verPattern}\\.exe$`, "i");
-  const onlineExact = new RegExp(`^nova-online-${verPattern}\\.exe$`, "i");
-  const onlineJsonExact = new RegExp(`^nova-online-${verPattern}\\.json$`, "i");
-
-  const exeAssets = assets.filter((a) => (a.name ?? "").toLowerCase().endsWith(".exe"));
-  const offlineAsset =
-    exeAssets.find((a) => setupExact.test(a.name ?? "")) ??
-    exeAssets.find((a) => /^nova-setup-.*\.exe$/i.test(a.name ?? "")) ??
-    exeAssets.find((a) => !/^nova-online-/i.test(a.name ?? ""));
-  const onlineAsset =
-    exeAssets.find((a) => onlineExact.test(a.name ?? "")) ??
-    exeAssets.find((a) => /^nova-online-.*\.exe$/i.test(a.name ?? ""));
-  const onlineJsonAsset =
-    assets.find((a) => onlineJsonExact.test(a.name ?? "")) ??
-    assets.find((a) => /^nova-online-.*\.json$/i.test(a.name ?? ""));
-
-  const downloadUrl = isSafeHttpsUrl(offlineAsset?.browser_download_url) ? offlineAsset.browser_download_url : null;
-  const onlineUrl = isSafeHttpsUrl(onlineAsset?.browser_download_url) ? onlineAsset.browser_download_url : null;
-  const onlineManifestUrl = isSafeHttpsUrl(onlineJsonAsset?.browser_download_url) ? onlineJsonAsset.browser_download_url : null;
-  const onlineSha = onlineAsset ? extractSha256(onlineAsset, undefined, "") : "";
-  const onlineFilename = onlineAsset?.name || `Nova-Online-${version}.exe`;
-
-  const onlineInstaller: OnlineInstallerInfo = {
-    filename: onlineFilename,
-    sizeBytes: typeof onlineAsset?.size === "number" && onlineAsset.size > 0 ? onlineAsset.size : null,
-    sha256: onlineSha || null,
-    downloadUrl: onlineUrl,
-    expectedAssetUrl: onlineUrl ?? `https://github.com/${repo}/releases/download/${tag}/${onlineFilename}`,
-    available: Boolean(onlineUrl),
-    manifestUrl: onlineManifestUrl,
-  };
+  // Never pair a different build or a release-note hash with the requested binary.
+  const published = !release.draft && /^v?\d+\.\d+\.\d+$/.test(tag) && release.tag_name === tag;
+  const base = `https://github.com/${repo}/releases/download/${tag}/`;
+  function asset(filename: string, binary = true) {
+    const matches = assets.filter(a => a.name === filename);
+    if (!published || matches.length !== 1) return;
+    const a = matches[0];
+    if (a.browser_download_url !== base + filename || !Number.isSafeInteger(a.size) || !a.size || a.size <= 0) return;
+    if (binary && !/^sha256:[a-f0-9]{64}$/i.test(a.digest || "")) return;
+    return a;
+  }
+  const offlineName = `Nova-Setup-${version}.exe`;
+  const offlineAsset = asset(offlineName);
+  const downloadUrl = offlineAsset?.browser_download_url ?? null;
+  const onlineInstaller = emptyOnlineInstaller(repo, tag, version);
+  const onlineAsset = asset(onlineInstaller.filename);
+  const onlineJsonAsset = asset(`Nova-Online-${version}.json`, false);
+  if (downloadUrl && onlineAsset?.size && onlineAsset.size < 100_000_000 &&
+      onlineAsset.browser_download_url && onlineJsonAsset?.browser_download_url) {
+    onlineInstaller.sizeBytes = onlineAsset.size;
+    onlineInstaller.downloadUrl = onlineAsset.browser_download_url;
+    onlineInstaller.manifestUrl = onlineJsonAsset.browser_download_url;
+    onlineInstaller.sha256 = onlineAsset.digest!.slice(7).toUpperCase();
+    onlineInstaller.available = true;
+  }
 
   const releaseHtmlUrl = isSafeHttpsUrl(release.html_url) ? release.html_url : releasesPageUrl;
 
@@ -259,25 +237,25 @@ export function buildFromGitHubRelease(
     tag,
     channel: release.prerelease ? "Windows x64 Preview (GitHub Pre-release)" : manifest.channel,
     platform: manifest.platform,
-    installerFilename: offlineAsset?.name || manifest.installerFilename,
-    installerSizeBytes: typeof offlineAsset?.size === "number" && offlineAsset.size > 0 ? offlineAsset.size : manifest.installerSizeBytes,
+    installerFilename: offlineName,
+    installerSizeBytes: offlineAsset?.size ?? 0,
     installedFootprint: manifest.installedFootprint,
     recommendedFreeSpace: manifest.recommendedFreeSpace,
     releaseDate: release.published_at ? release.published_at.slice(0, 10) : manifest.releaseDate,
-    sha256: extractSha256(offlineAsset, release.body, version === manifest.version ? manifest.sha256 : ""),
+    sha256: offlineAsset?.digest?.slice(7).toUpperCase() ?? "",
     codeSigned: manifest.codeSigned,
     githubRepo: repo,
     releasesPageUrl: releaseHtmlUrl,
     downloadUrl,
-    expectedAssetUrl: downloadUrl ?? expectedAssetUrl,
+    expectedAssetUrl: published ? base + offlineName : expectedAssetUrl,
     assetAvailable: Boolean(downloadUrl),
     onlineInstaller,
     source: "github-releases",
     statusMessage: downloadUrl
       ? `Live Windows x64 installer published on GitHub Releases (${tag}).`
       : `GitHub release ${tag} found, but no offline Nova Setup .exe asset is attached yet.`,
-    summary: manifest.summary,
-    releaseNotes: parseBulletNotes(release.body, manifest.releaseNotes),
+    summary: version === manifest.version ? manifest.summary : `Nova ${version} for Windows x64.`,
+    releaseNotes: parseBulletNotes(release.body, version === manifest.version ? manifest.releaseNotes : []),
     pendingPublicLaunch: manifest.pendingPublicLaunch,
     checkedAt,
   };

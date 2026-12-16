@@ -6,15 +6,18 @@ from PyInstaller.utils.hooks import collect_submodules, collect_data_files, coll
 root = Path(SPECPATH)
 dml = os.environ.get('NOVA_BUILD_DML')
 sys.path.insert(0,str(root))
+from nova_bundle import can_share_node, compact_assets
+electron = root.parent / 'frontend' / 'node_modules' / 'electron' / 'dist' / 'electron.exe'
+share_node = os.environ.get('NOVA_STANDALONE_NODE') != '1' and can_share_node(electron)
 datas = [(str(root/'models'/'kokoro'), 'models/kokoro'),
          (str(root.parent/'models'/'clip-vit-base-patch32'), 'models/clip-vit-base-patch32'),
          (str(Path.home()/'.cache'/'vosk'/'vosk-model-small-en-us-0.15'), 'models/vosk'),
          (str(Path.home()/'.cache'/'vosk'/'vosk-model-small-hi-0.22'), 'models/vosk-hi'),
          (str(root/'release'/'nova.config.json'), '.')]
 binaries = []
-hiddenimports = ['_cffi_backend','win32timezone','pyautogui','pywinauto','keyboard','soundfile','winrt.windows.media.ocr']
+hiddenimports = ['_cffi_backend','win32timezone','pyautogui','pywinauto','comtypes','keyboard','soundfile','winrt.windows.media.ocr']
 hiddenimports += ['.'.join(f.relative_to(root).with_suffix('').parts) for f in (root/'modules').rglob('*.py') if f.stem!='__init__']
-for package in ['uvicorn','langgraph','langchain.tools','websockets','onnxruntime.capi']:
+for package in ['uvicorn','langgraph','langchain.tools','websockets','onnxruntime.capi','pywinauto','comtypes']:
     hiddenimports.extend(collect_submodules(package))
 for package in ['espeakng_loader','kokoro_onnx','phonemizer','vosk','_soundfile_data','langchain_core','emoji']:
     datas.extend(collect_data_files(package))
@@ -32,7 +35,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(root/'nova_playwright_runtime.py')] if share_node else [],
     excludes=['pytest','IPython','matplotlib','tkinter.test','PyInstaller'],
     noarchive=False,
     optimize=0,
@@ -50,6 +53,8 @@ a.datas = [
     item for item in a.datas
     if 'googleapiclient\\discovery_cache\\documents' not in item[0].replace('/', '\\').lower()
 ]
+a.datas = compact_assets(a.datas, Path(workpath), share_node)
+a.binaries = compact_assets(a.binaries, Path(workpath), share_node)
 pyz = PYZ(a.pure)
 
 exe = EXE(

@@ -26,7 +26,7 @@ export default function SignInPage() {
     e.preventDefault();
     if (!status?.configured) {
       setNotice(
-        "Web cloud sync is in preview until NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY are connected. Sign in locally inside the Nova Windows desktop app."
+        "Sign in locally inside the Nova Windows desktop app."
       );
       return;
     }
@@ -42,10 +42,10 @@ export default function SignInPage() {
       if (res.ok) {
         setNotice("Verification link sent to your email address.");
       } else {
-        setNotice("Could not initiate sign-in. Check Supabase Auth provider configuration.");
+        setNotice("Sign-in is unavailable. Please try again later.");
       }
     } catch {
-      setNotice("Network error reaching Supabase Auth endpoint.");
+      setNotice("Check your connection and try again.");
     }
   }
 
@@ -64,11 +64,11 @@ export default function SignInPage() {
 
         <h1 className="mt-5 font-display text-3xl font-bold text-white">Nova Account Portal</h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300">
-          Your personal Nova accounts, DPAPI encrypted credentials, and 491+ conversation sessions live safely on your Windows PC under{" "}
-          <code className="font-mono-code text-cyan-200">%APPDATA%\NovaAccounts</code>. Connect Supabase credentials to enable global cloud sign-in and optional cross-device sync.
+          Sign in or create your account in Nova for Windows. Your profile and history are stored on this PC.
+          No provider account or API key is required.
         </p>
 
-        <form onSubmit={handleSubmit} className="mt-8 max-w-md space-y-4">
+        {status?.configured && <form onSubmit={handleSubmit} className="mt-8 max-w-md space-y-4">
           <label className="block text-sm font-medium text-slate-200">
             Email address
             <input
@@ -88,18 +88,18 @@ export default function SignInPage() {
               {notice}
             </p>
           )}
-        </form>
+        </form>}
 
         <div className="mt-10 grid gap-4 border-t border-white/10 pt-8 sm:grid-cols-3">
           <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
             <KeyRound className="h-4 w-4 text-cyan-300" aria-hidden="true" />
-            <h2 className="mt-2 text-sm font-semibold text-white">Email &amp; Google OAuth</h2>
-            <p className="mt-1 text-xs text-slate-400">Schema &amp; RLS ready via Supabase Auth migrations.</p>
+            <h2 className="mt-2 text-sm font-semibold text-white">Desktop account</h2>
+            <p className="mt-1 text-xs text-slate-400">Open Nova on your PC to manage your account.</p>
           </div>
           <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
             <Smartphone className="h-4 w-4 text-violet-300" aria-hidden="true" />
-            <h2 className="mt-2 text-sm font-semibold text-white">Mobile OTP &amp; Devices</h2>
-            <p className="mt-1 text-xs text-slate-400">Track registered PCs and revoke sessions anytime.</p>
+            <h2 className="mt-2 text-sm font-semibold text-white">Device settings</h2>
+            <p className="mt-1 text-xs text-slate-400">Check microphone and background access under Permissions.</p>
           </div>
           <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
             <Lock className="h-4 w-4 text-emerald-300" aria-hidden="true" />

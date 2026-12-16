@@ -364,11 +364,13 @@ async function executeCommand(rawCommand, overlayBridge, options = {}) {
           globalThis.novaTurn?.({sessionId:chatId, user:cleaned, assistant:reply, items:resultItems});
           sendToOverlay('overlay:setTranscript', { text: reply, items: resultItems, finalAnswer:true });
           overlayBridge.researchResult = resultItems.some(item => item.url);
+          const replyState = resultSuccess ? (isLive ? 'LIVE_SPEAKING' : 'RESPONDING') : 'ERROR';
           if (skipTts && !overlayBridge.researchResult) {
+            sendToOverlay('overlay:setState', { state: resultSuccess ? (overlayBridge.researchResult ? 'READING' : replyState) : 'ERROR', command: reply });
             handleTaskComplete(overlayBridge, isLive, { success: resultSuccess, taskSuccess: resultSuccess });
             return;
           }
-          sendToOverlay('overlay:setState', { state: resultSuccess ? thinkingState : 'ERROR', command: reply });
+          sendToOverlay('overlay:setState', { state: replyState, command: reply });
           speakResponse(reply, (playback) => {
             handleTaskComplete(overlayBridge, isLive, { ...(playback || {}), taskSuccess: resultSuccess });
           }, overlayBridge, { isLiveMode: isLive, sessionId: options.sessionId, isCurrent });
@@ -453,7 +455,7 @@ function _fallbackToClassicChat(cleaned, sessionId, overlayBridge, isLive, chatI
           globalThis.novaTurn?.({sessionId:chatId, user:cleaned, assistant:reply, items:fallbackItems});
           sendToOverlay('overlay:setTranscript', { text: reply, items: fallbackItems, finalAnswer:true });
           overlayBridge.researchResult = fallbackItems.some(item => item.url);
-          sendToOverlay('overlay:setState', { state: taskSuccess ? 'THINKING' : 'ERROR', command: reply });
+          sendToOverlay('overlay:setState', { state: taskSuccess ? (isLive ? 'LIVE_SPEAKING' : 'RESPONDING') : 'ERROR', command: reply });
 
           speakResponse(reply, (playback) => {
             handleTaskComplete(overlayBridge, isLive, { ...(playback || {}), taskSuccess });

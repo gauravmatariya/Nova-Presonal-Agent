@@ -100,8 +100,12 @@ def test_failed_ordinal_navigation_does_not_send_blind_keys():
     ctx.update_search_results(results_or_query="test", query_or_results=[{
         "index": 1, "title": "Observed video", "url": "https://www.youtube.com/watch?v=observed"
     }], source="youtube")
-    with patch.object(router._ctrl, "open_website", return_value={"success": False, "message": "Target closed"}), patch("modules.browser_agent.get_browser_agent") as fallback:
+    with patch.object(router._ctrl, "open_website", return_value={"success": False, "message": "Target closed"}) as navigate, patch("modules.browser_agent.get_browser_agent") as browser:
+        fresh = "https://www.youtube.com/watch?v=fresh"
+        browser.return_value.extract_search_results.return_value = [{"index": 1, "url": fresh}]
         result = router._handle_ordinal_selection("pehla wala kholo", "pehla", "ordinal-failure")
+        browser.return_value.extract_search_results.assert_called_once_with(session_id="ordinal-failure")
+        navigate.assert_called_once_with(fresh, allow_new_tab=False)
     assert result["result"]["success"] is False
     assert "verify nahi hua" in result["speak"]
-    fallback.assert_not_called()
+    browser.return_value.execute_browser_action.assert_not_called()

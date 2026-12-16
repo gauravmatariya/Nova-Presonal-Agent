@@ -169,6 +169,10 @@ export async function askBrainStream(message, callbacks = {}, sessionId = 'defau
               }
               break;
 
+            case 'needs_user':
+              callbacks.onNeedsUser?.(event.message || event.error || 'Action needs your input.');
+              break;
+
             case 'done':
               await callbacks.onDone?.(event.full_text, {
                 sources: event.sources || [],
@@ -180,9 +184,12 @@ export async function askBrainStream(message, callbacks = {}, sessionId = 'defau
               return true;
 
             case 'error':
-              console.warn('[NOVA Brain] Stream error:', event.message);
-              await callbacks.onError?.(event.message);
-              return false;
+              {
+                const errMsg = event.error || event.message || 'Processing error';
+                console.warn('[NOVA Brain] Stream error:', errMsg);
+                await callbacks.onError?.(errMsg);
+                return false;
+              }
         }
       }
       // Closing after partial output does not prove the action succeeded.

@@ -744,6 +744,41 @@ class NovaMasterPlanner:
         if graph is None:
             graph = self._decompose_goal(goal_obj, workspace_override) if workspace_override else self._decompose_goal(goal_obj)
 
+        # Persist full brief + stack + acceptance criteria before dispatch so retries keep them intact.
+        try:
+            dev_node = next((n for n in (graph.nodes.values() if graph else []) if n.tool == "develop_project"), None)
+            if dev_node and dev_node.params.get("workspace"):
+                from modules.nova_project_memory import get_project_memory_store, ProjectRecord
+                ws = str(dev_node.params["workspace"])
+                pm = get_project_memory_store()
+                existing_rec = pm.find_by_workspace(ws)
+                req_list = list(dev_node.params.get("requirements") or [user_message])
+                stack_val = dev_node.params.get("preferred_stack") or (existing_rec.framework if existing_rec else "static_html")
+                if existing_rec:
+                    existing_rec.last_brief = existing_rec.last_brief or user_message
+                    existing_rec.framework = existing_rec.framework or stack_val
+                    existing_rec.acceptance_criteria = list(dict.fromkeys([*(existing_rec.acceptance_criteria or []), *req_list]))
+                    existing_rec.session_id = session_id or existing_rec.session_id
+                    existing_rec.current_state = "IN_PROGRESS"
+                    pm.save(existing_rec, active_session=session_id)
+                else:
+                    pm.save(ProjectRecord(
+                        name=Path(ws).name or "Project",
+                        project_type="website",
+                        workspace_path=ws,
+                        root_goal_id=goal_obj.goal_id,
+                        created_by_task_id=graph.task_id,
+                        technology="typescript" if stack_val == "nextjs" else "javascript",
+                        framework=stack_val,
+                        requirements=req_list,
+                        last_brief=user_message,
+                        acceptance_criteria=req_list,
+                        current_state="IN_PROGRESS",
+                        session_id=session_id,
+                    ), active_session=session_id)
+        except Exception as _pm_err:
+            logger.debug("[MASTER_PLANNER] Pre-execution project record save note: %s", _pm_err)
+
         # ── Scope Enforcement: Validate plan against extracted constraints ──
         if graph and scope_constraints:
             graph = self._enforce_scope_constraints(graph, scope_constraints, workspace_override)
@@ -911,6 +946,12 @@ class NovaMasterPlanner:
     def resume(self, task_id, session_id="default", stop_event=None):
         """Continue the saved DAG; never reconstruct its goal as a new plan."""
         from modules.nova_resume import get_resume_manager
+        mgr = get_resume_manager()
+        saved = mgr.task_store.get_task(task_id)
+        is_dev_graph = bool(saved and any(
+            n.get("tool") == "develop_project"
+            for n in (saved.get("graph", {}).get("nodes", {}) or {}).values()
+        ))
         def accept(graph):
             goal = GoalObject(goal=graph.goal, goal_id=graph.context.get("master_goal_id") or graph.task_id,
                               domain_class=graph.context.get("master_domains", []))
@@ -918,7 +959,7 @@ class NovaMasterPlanner:
             certificate = self._issue_completion_certificate(goal, graph, result)
             self._update_session_context(session_id, goal, certificate)
             return {"success":certificate.is_success, "certificate":certificate.to_dict()}
-        yield from get_resume_manager().resume_task(task_id, stop_event=stop_event, acceptance=accept)
+        yield from mgr.resume_task(task_id, stop_event=stop_event, acceptance=accept, explicit_retry=is_dev_graph)
 
     # ── Step 2-3: Goal Understanding ─────────────────────────────
 
@@ -1201,7 +1242,8 @@ class NovaMasterPlanner:
         """Plan one explicit modification to a known project without a second LLM plan."""
         if not re.search(
             r"\b(?:color|colour|rang|background|bg|font|size|border|margin|padding|width|height|"
-            r"heading|title|text|content|css|style)\s+(?:change|update|fix|badal|badlo|set|rakh)\b",
+            r"heading|title|text|content|css|style)\b"
+            r".*\b(?:change|update|fix|badal|badlo|set|rakh|improve|enhance|polish|behtar)\b",
             message, re.I
         ):
             return None
@@ -1247,7 +1289,7 @@ class NovaMasterPlanner:
             r'\b(?:heading|title|naam|name)\s+(?:change|badal|badlo)',
             r'\b(?:add|daal|daalo|jod)\s+(?:ek|one|1)?\s*(?:button|link|image|paragraph|section)',
             r'\b(?:background|bg)\s+(?:change|badal)',
-            r'\b(?:css|style)\s+(?:change|update|fix|badal)',
+            r'\b(?:css|style)\s+(?:change|update|fix|badal|improve|enhance|polish)',
             r'\b(?:ek|one|1)\s+(?:line|word|text|element)\s+(?:change|add|remove|delete|hatao|badal)',
             r'\b(?:sirf|just|only|bas)\s+',  # "sirf ye change karo" = SIMPLE
             r'\btypo\s+fix\b',

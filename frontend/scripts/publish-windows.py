@@ -26,6 +26,8 @@ session = requests.Session()
 session.mount('https://', KeepAliveAdapter())
 
 root = Path(__file__).resolve().parents[1]
+if '--publish' in sys.argv:
+    subprocess.run(['node', 'scripts/check-desktop-payload.cjs'], cwd=root, check=True)
 pkg = json.loads((root/'package.json').read_text())
 version = pkg['version']
 tag = 'v'+version
@@ -83,10 +85,12 @@ if release is None:
 if release and not release['draft']: sys.exit('Version is already public')
 if not release:
     release=api(endpoint+'/releases',{'tag_name':tag,'name':'Nova '+version+' for Windows x64','draft':True,
-      'body':'Install once over your existing Nova installation. Exit Nova before setup.\n\n- Server-managed Cloud AI: no personal API keys required; removed legacy provider key entry UI and filtered inherited environment secrets.\n- Per-profile Ed25519 device request signing with DPAPI key protection, replay defense, and opt-in Whisper cloud command transcription while keeping offline Vosk wake on device.\n- Silent main-window text chat while keeping compact voice overlay TTS responses; fixed same-breath wake command duplicate dispatch race.\n- Immediate startup/resume update checks, reliable quit-to-install shutdown timing, and optional lightweight Nova-Online setup launcher.\n\nWindows installer is not Authenticode signed. Update metadata uses Ed25519.\n\nSHA256: '+digests[installer]})
+      'body':'Install once over your existing Nova installation. Exit Nova before setup.\n\n- Planner & YouTube control: multi-turn browser/tab continuity, Hinglish command parsing, reliable second-video playback, and verified player fullscreen state.\n- Coding & project resume: Hinglish and Next.js storefront build/test verification, `phir se try karo` checkpoint resume, and saved-project CSS follow-up fixes.\n- Compact wake overlay: fixed overlay state synchronization and layout alignment without duplicate wake windows.\n- Auto-updater UX: immediate startup and login update prompt with download progress, Later, and Retry recovery controls.\n- Cloud AI gateway: improved upstream 429/502 error handling and resilient provider fallback.\n\nWindows installer is not Authenticode signed. Update metadata uses Ed25519.\n\nSHA256: '+digests[installer]})
 rid=release['id']
-if release['draft'] and not release['assets'] and ('SHA256: '+digests[installer]) not in release.get('body',''):
-    body = release['body'].split('\n\nSHA256:')[0]
+if release['draft'] and release['assets'] and ('SHA256: '+digests[installer]) not in (release.get('body') or ''):
+    sys.exit('This draft belongs to an older build. Review draft assets and checksum before publishing.')
+if release['draft'] and not release['assets'] and ('SHA256: '+digests[installer]) not in (release.get('body') or ''):
+    body = (release.get('body') or '').split('\n\nSHA256:')[0]
     body += '\n\n- Keeps profile questions local and handles combined device status checks.\n\nSHA256: '+digests[installer]
     updated = requests.patch(base+endpoint+'/releases/'+str(rid), headers=auth, json={'body':body},
                              timeout=30, allow_redirects=False)
@@ -145,6 +149,12 @@ for f in files:
 assets=api(endpoint+'/releases/'+str(rid))['assets']
 if len(assets)!=len(files) or {a['name'] for a in assets}!=set(digests) or any(not hmac.compare_digest(a.get('digest') or '', 'sha256:'+digests[a['name']]) for a in assets):
     sys.exit('Release checksum verification failed')
+if '--draft-only' in sys.argv:
+    latest_draft = api(endpoint+'/releases/'+str(rid))
+    if not latest_draft.get('draft'):
+        sys.exit('Draft check failed: release is not a draft')
+    print('DRAFT VERIFIED', rid, latest_draft['draft'])
+    sys.exit(0)
 res=requests.patch(base+endpoint+'/releases/'+str(rid),headers=auth,json={'tag_name':tag,'draft':False,'make_latest':'true'},timeout=30,allow_redirects=False)
 res.raise_for_status()
 print(res.json()['html_url'])

@@ -70,6 +70,27 @@ _COMPOUND_SINGLE_PATTERNS = [
     r'uske\s+baad\b',                          # "uske baad" = sequential
 ]
 
+_COMPOUND_TYPOS = (
+    (re.compile(r"\bopne\b", re.I), "open"),
+    (re.compile(r"\bserch\b", re.I), "search"),
+    (re.compile(r"\breserch\b", re.I), "research"),
+    (re.compile(r"\bbaano\b", re.I), "banao"),
+    (re.compile(r"\bbanaoo\b", re.I), "banao"),
+    (re.compile(r"\bcomarce\b|\be-comarce\b|\becomarce\b", re.I), "ecommerce"),
+    (re.compile(r"\bkardo\b", re.I), "kar do"),
+    (re.compile(r"\bkholdo\b", re.I), "khol do"),
+    (re.compile(r"\bfull\s+screen\b", re.I), "fullscreen"),
+    (re.compile(r"\bdundo\b|\bdhundo\b", re.I), "dhoondo"),
+)
+
+
+def _normalize_multitask_text(text: str) -> str:
+    t = str(text or "")
+    for pat, repl in _COMPOUND_TYPOS:
+        t = pat.sub(repl, t)
+    return t
+
+
 # Keywords indicating independent tasks when followed by different domains
 _DOMAIN_KEYWORDS = {
     "website":    "CODE",    "web":        "CODE",    "app":       "CODE",
@@ -85,7 +106,10 @@ _DOMAIN_KEYWORDS = {
     "bluetooth":  "SYSTEM",  "wifi":       "SYSTEM",  "volume":    "SYSTEM",
     "screenshot": "SYSTEM",  "battery":    "SYSTEM",
     "notepad":    "APP",     "calculator": "APP",     "chrome":    "APP",
-    "youtube":    "APP",     "browser":    "APP",
+    "youtube":    "APP",     "browser":    "APP",     "spotify":   "APP",
+    "amazon":     "APP",     "flipkart":   "APP",     "netflix":   "APP",
+    "video":      "APP",     "song":       "APP",     "music":     "APP",
+    "fullscreen": "APP",     "playlist":   "APP",
     "email":      "COMM",    "whatsapp":   "COMM",    "message":   "COMM",
     "image":      "IMAGE",   "photo":      "IMAGE",   "picture":   "IMAGE",
 }
@@ -93,21 +117,48 @@ _DOMAIN_KEYWORDS = {
 
 def _detect_domain(text: str) -> str:
     """Detects the primary domain of a text snippet."""
-    t = text.lower().strip()
+    t = _normalize_multitask_text(text).lower().strip()
     for keyword, domain in _DOMAIN_KEYWORDS.items():
         if re.search(r"\b" + re.escape(keyword) + r"s?\b", t):
             return domain
     # Only classify unknown complete commands. The prediction never supplies
     # a verb, target, or executable action to the downstream router.
-    if _has_task_action(text):
+    if _has_task_action(t):
         from modules.intelligence.task_domain import infer_domain
-        return infer_domain(text)
+        return infer_domain(t)
     return "GENERAL"
+
+
+def _is_browser_or_media_chain(text: str) -> bool:
+    """Keep single-platform browser/media step chains together as one sequential workflow."""
+    t = _normalize_multitask_text(text).lower().strip()
+    has_platform = bool(re.search(
+        r"\b(youtube|spotify|netflix|amazon|flipkart|google|chrome|browser|video|song|music)\b",
+        t,
+    ))
+    if not has_platform:
+        return False
+    # Never merge across genuinely separate desktop/system/coding domains.
+    if re.search(
+        r"\b(battery|wifi|bluetooth|volume|brightness|calculator|notepad|excel|word|folder|"
+        r"website|webapp|web\s+app|email|whatsapp|message|weather|news|screenshot|photo)\b",
+        t,
+    ):
+        return False
+    verbs = re.findall(
+        r"\b(open|kholo|khol|launch|search|dhundho|dhoondo|find|scroll|play|chalao|"
+        r"pause|resume|fullscreen|first|second|third|fourth|fifth|1st|2nd|3rd|pehla|pehli|"
+        r"dusra|dusri|doosra|doosri|teesra|teesri)\b",
+        t,
+    )
+    return len(set(verbs)) >= 2
 
 
 def _is_compound_single(text: str) -> bool:
     """Returns True if the text contains patterns indicating a single compound goal."""
-    t = text.lower().strip()
+    t = _normalize_multitask_text(text).lower().strip()
+    if _is_browser_or_media_chain(t):
+        return True
     for pattern in _COMPOUND_SINGLE_PATTERNS:
         if re.search(pattern, t):
             return True
@@ -117,11 +168,11 @@ def _is_compound_single(text: str) -> bool:
 def _has_task_action(text: str) -> bool:
     """A topic or location after a conjunction is not an independent command."""
     from modules.desktop_plugins import research_topic
-    text = research_topic(text)
+    text = research_topic(_normalize_multitask_text(text))
     return _local_status(text) or bool(re.search(
-        r"\b(?:open|launch|play|pause|scroll|build|create|develop|research|reserch|search|"
+        r"\b(?:open|launch|play|pause|scroll|build|create|develop|research|search|"
         r"find|analyze|clean|write|save|send|delete|rename|move|copy|read|close|"
-        r"kholo|khol|chalao|banao|karo|krona|karna|kardo|likho|bhejo|dhundo|batao)\b"
+        r"kholo|khol|chalao|banao|karo|krona|karna|likho|bhejo|dhoondo|batao)\b"
         r"|\b(?:volume|brightness)\s+(?:\d+|up|down|full|kam|badhao)\b",
         text, re.I))
 
@@ -512,13 +563,36 @@ class NovaMultitaskEngine:
         result = get_nova_router().route(execution.goal_text, session_id=execution.session_id,
                                          stop_event=execution.stop_event)
         if result.get("intent") != "multi_step":
-            actual = result.get("plan_result") or result.get("result") or {}
-            if (actual.get("requires_confirmation") or actual.get("needs_user") or actual.get("requires_user")
-                    or actual.get("status") in ("NEEDS_USER", "PENDING_CONFIRMATION", "AMBIGUOUS_TASK")):
-                yield {"type": "needs_user", "error": result.get("speak") or actual.get("message")}
+            raw_actual = result.get("plan_result") if result.get("plan_result") is not None else result.get("result")
+            if isinstance(raw_actual, dict) and (
+                raw_actual.get("requires_confirmation")
+                or raw_actual.get("needs_user")
+                or raw_actual.get("requires_user")
+                or raw_actual.get("status") in ("NEEDS_USER", "PENDING_CONFIRMATION", "AMBIGUOUS_TASK")
+            ):
+                yield {"type": "needs_user", "error": result.get("speak") or raw_actual.get("message") or raw_actual.get("error")}
                 return
-            from modules.execution.task_result import checked_result
-            actual = checked_result(actual.get("task_id", execution.goal_id), actual)
+            if raw_actual is None and result.get("intent") == "chat":
+                speak_val = result.get("speak")
+                from modules.execution.task_result import failure
+                actual = (
+                    {"success": True, "task_id": execution.goal_id, "status": "COMPLETED", "message": speak_val}
+                    if speak_val
+                    else failure(
+                        execution.goal_id,
+                        "FAILED",
+                        result.get("error")
+                        or f"No specialist matched routed goal '{execution.goal_text[:80]}' (fell back to chat without output)",
+                    )
+                )
+            else:
+                from modules.execution.task_result import normalize_specialist_result
+                target_id = raw_actual.get("task_id", execution.goal_id) if isinstance(raw_actual, dict) else execution.goal_id
+                actual = normalize_specialist_result(
+                    target_id,
+                    raw_actual,
+                    source=f"router:{result.get('intent')}:{result.get('action')}",
+                )
             success = actual["success"]
             if execution.stop_event.is_set() and not success:
                 return

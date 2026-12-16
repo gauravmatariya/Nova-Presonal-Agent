@@ -65,11 +65,11 @@ test('offline, latest version and low disk never install, recovery succeeds',asy
 
 test('verified update prompt in wake mode queues ready once and only restarts on explicit choice',async()=>{
   const requests=[], answers=[];
-  let closing=false, reboot=0, state={phase:'downloading',next:'1.0.2'};
+  let busy=true, closing=false, reboot=0, state={phase:'downloading',next:'1.0.2'};
   const client={status:()=>state,restart:()=>{reboot++}};
   const prompts=createPrompts({
     dialog:{showMessageBox(options){ requests.push(options); return new Promise(resolve=>answers.push(resolve)); }},
-    getMainWindow:()=>null, isBusy:()=>true, isClosing:()=>closing, getClient:()=>client
+    getMainWindow:()=>null, isBusy:()=>busy, isClosing:()=>closing, getClient:()=>client
   });
   prompts.show(state);
   prompts.show({...state,progress:75});
@@ -81,9 +81,11 @@ test('verified update prompt in wake mode queues ready once and only restarts on
   assert.equal(requests.length,2);
   assert.match(requests[1].detail,/active session/);
   assert.equal(requests[1].buttons[requests[1].defaultId],'Install on exit');
-  answers.shift()({response:0});
+  assert.equal(requests[1].buttons.length,1);
+  answers.shift()({response:1});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reboot,0);
+  busy=false;
   const confirm=prompts.confirm();
   answers.shift()({response:1});
   await confirm;
@@ -121,23 +123,29 @@ test('failed installs retry on next clean quit, then require confirmation, and c
     assert.equal(record.missed('1.0.2'),attempts);
     assert.equal(record.missed('1.0.3'),0);
     const {fake}=fixture(t);
-    const client=controller(fake,()=>{},pair.publicKey,async()=>true,record);
-    let installs=0;
+    const client=controller(fake,()=>{},pair.publicKey,async()=>true,record,{shutdown(){shutDowns++}});
+    let installs=0, shutDowns=0;
+    assert.equal(record.applied,false);
     fake.quitAndInstall=(silent,forceRun)=>{assert.ok(silent && forceRun);installs++};
     await client.check();
     assert.equal(fake.autoInstallOnAppQuit,attempts<2);
     if (attempts===2) {
       client.restart();client.restart();
-      assert.equal(installs,1);
+      assert.equal(shutDowns,1);
+      assert.equal(installs,0);
     }
     client.onQuit(0);
+    if (attempts===2) assert.equal(installs,1);
   }
-  assert.equal(installRecord(dir,'1.0.2').missed('1.0.2'),0);
+  const upgraded=installRecord(dir,'1.0.2');
+  assert.equal(upgraded.applied,true);
+  assert.equal(upgraded.missed('1.0.2'),0);
+  assert.equal(installRecord(dir,'1.0.2').applied,false);
 });
 
 // Use the pinned electron-updater itself, with deterministic transport and
 // non-executable fixture bytes. Never spawn a real process during this test.
-async function nsisFixture(t,{corrupt=false,feedFailure=false}={}) {
+async function nsisFixture(t,{corrupt=false,feedFailure=false,lifecycle}={}) {
   const {NsisUpdater}=require('electron-updater');
   const {info}=fixture(), dir=isolated(t), calls=[], quit=[], installs=[];
   const bytes=Buffer.alloc(123,42);
@@ -166,9 +174,10 @@ async function nsisFixture(t,{corrupt=false,feedFailure=false}={}) {
       assert.equal(options.sha512,info.sha512);
       calls.push(url.href);
       fs.writeFileSync(file,corrupt ? Buffer.alloc(123) : bytes);
+      corrupt=false;
     }
   };
-  const client=controller(updater,()=>{},pair.publicKey,async()=>true);
+  const client=controller(updater,()=>{},pair.publicKey,async()=>true,null,lifecycle);
   await client.check();
   return {client,updater,installs,calls,exit:code=>{client.onQuit(code);quit.forEach(fn=>fn(code))}};
 }
@@ -195,4 +204,152 @@ test('corrupt download, changed file and abnormal exit never dispatch NSIS',asyn
     exit(reason==='crash'?1:0);
     assert.equal(installs.length,0);
   }
+});
+
+test('restart waits for shutdown and dispatches the verified installer once with relaunch',async t=>{
+  let shutdowns=0;
+  const lifecycle={shutdown(){shutdowns++}};
+  const {client,installs,exit}=await nsisFixture(t,{lifecycle});
+  client.restart();
+  assert.equal(shutdowns,1);
+  assert.equal(installs.length,0);
+  // BaseUpdater schedules a redundant app.quit after launching the installer.
+  // Node's Electron shim has no GUI. Capture this callback synchronously.
+  const queued=t.mock.method(global,'setImmediate',()=>{});
+  try { exit(0); }
+  finally { queued.mock.restore(); }
+  assert.equal(installs.length,1);
+  assert.equal(installs[0].isSilent,true);
+  assert.equal(installs[0].isForceRunAfter,true);
+});
+
+test('failed shutdown or changed installer during shutdown blocks restart',async t=>{
+  for (const reason of ['error','tamper']) {
+    const lifecycle={shutdown(){if(reason==='error') throw Error('could not exit');}};
+    const {client,updater,installs,exit}=await nsisFixture(t,{lifecycle});
+    client.restart();
+    if (reason==='error') assert.equal(client.status().phase,'error');
+    else fs.appendFileSync(updater.installerPath,'changed');
+    exit(0);
+    assert.equal(installs.length,0);
+  }
+});
+
+test('retry replaces invalid in-process cached bytes and installs only verified content',async t=>{
+  const {client,calls,installs,exit}=await nsisFixture(t,{corrupt:true});
+  assert.equal(client.status().phase,'invalid');
+  assert.equal(installs.length,0);
+  await client.check();
+  assert.equal(calls.filter(v=>v.endsWith('.exe')).length,2);
+  assert.equal(client.status().phase,'ready');
+  exit(0);
+  assert.equal(installs.length,1);
+});
+
+test('stalled transfer cancels, invalid progress is ignored, next check recovers',async t=>{
+  const {fake,info}=fixture(t);
+  const token=new (require('builder-util-runtime').CancellationToken)();
+  fake.checkForUpdates=async()=>({isUpdateAvailable:true,updateInfo:info,cancellationToken:token});
+  const good=fake.downloadUpdate;
+  const states=[];
+  fake.downloadUpdate=async()=>{
+    for (const percent of [2,NaN,85,4,Infinity]) fake.emit('download-progress',{percent});
+    return token.createPromise(()=>{});
+  };
+  const client=controller(fake,s=>states.push(s),pair.publicKey,async()=>true,null,{stallMs:20});
+  const timeout=setTimeout(()=>token.cancel(),5000);
+  try { await client.check(); } finally { clearTimeout(timeout); }
+  assert.equal(token.cancelled,true);
+  assert.equal(client.status().phase,'error');
+  assert.equal(fake.autoInstallOnAppQuit,false);
+  assert.deepEqual(states.filter(s=>s.phase==='downloading').map(s=>s.progress),[0,2,85]);
+  assert.ok(states.filter(s=>s.phase==='downloading').every(s=>s.size===123));
+  fake.downloadUpdate=good;
+  fake.checkForUpdates=async()=>({isUpdateAvailable:true,updateInfo:info});
+  await client.check();
+  assert.equal(client.status().phase,'ready');
+});
+
+test('exit cancels active transfer, even a late return must not install',async t=>{
+  const {fake,info}=fixture(t);
+  const token=new (require('builder-util-runtime').CancellationToken)();
+  fake.checkForUpdates=async()=>({isUpdateAvailable:true,updateInfo:info,cancellationToken:token});
+  const client=controller(fake,()=>{},pair.publicKey,async()=>true);
+  const good=fake.downloadUpdate;
+  fake.downloadUpdate=async()=>{
+    client.onQuit(0);
+    return good.call(fake);
+  };
+  await client.check();
+  assert.equal(token.cancelled,true);
+  assert.equal(fake.autoInstallOnAppQuit,false);
+  assert.notEqual(client.status().phase,'ready');
+});
+
+test('downgrade is rejected, missing blockmap falls back to full download, checkIfStale deduplicates', async t => {
+  const { dismissPrefs, compareSemver } = require('../desktop/services/auto_updater.cjs');
+  assert.equal(compareSemver('1.0.7', '1.0.6'), 1);
+  assert.equal(compareSemver('1.0.7', '1.0.7'), 0);
+  assert.equal(compareSemver('1.0.6', '1.0.7'), -1);
+
+  const { fake, info } = fixture(t);
+  let checkCount = 0;
+  const origCheck = fake.checkForUpdates.bind(fake);
+  fake.checkForUpdates = async () => { checkCount++; return origCheck(); };
+  const clientDowngrade = controller(fake, () => {}, pair.publicKey, async () => true, null, { currentVersion: '1.0.7' });
+  await clientDowngrade.check();
+  assert.equal(clientDowngrade.status().phase, 'invalid');
+  assert.equal(clientDowngrade.status().reason, 'downgrade');
+  assert.equal(fake.count, 0);
+
+  // Valid upgrade + checkIfStale skips redundant checks when current
+  const clientUp = controller(fake, () => {}, pair.publicKey, async () => true, null, { currentVersion: '1.0.1' });
+  fake.available = false;
+  await clientUp.check();
+  assert.equal(clientUp.status().phase, 'current');
+  const before = checkCount;
+  await clientUp.checkIfStale(600000);
+  assert.equal(checkCount, before);
+
+  // Missing blockmap (generic fallback with range disabled) still downloads full installer cleanly
+  const { client: nsisClient, calls, exit, installs } = await nsisFixture(t, { feedFailure: true });
+  assert.equal(nsisClient.status().phase, 'ready');
+  assert.ok(calls.some(c => /latest\/download\/Nova-Setup/.test(c)));
+  exit(0);
+  assert.equal(installs.length, 1);
+
+  // Per-version Later preference isolation
+  const dir = isolated(t);
+  const prefs = dismissPrefs(dir);
+  assert.equal(prefs.isDismissed('1.0.7'), false);
+  prefs.dismiss('1.0.7');
+  assert.equal(prefs.isDismissed('1.0.7'), true);
+  assert.equal(prefs.isDismissed('1.0.8'), false);
+  prefs.clear();
+  assert.equal(prefs.isDismissed('1.0.7'), false);
+});
+
+test('hidden window uses toast without blocking dialog or marking UI popup seen until visible', async () => {
+  const dialogs = [], toasts = [];
+  let visible = false, state = { phase: 'downloading', next: '1.0.7', size: 5000, progress: 0 };
+  const prompts = createPrompts({
+    dialog: { async showMessageBox(opts) { dialogs.push(opts); return { response: 0 }; } },
+    getMainWindow: () => null,
+    isBusy: () => false,
+    isClosing: () => false,
+    getClient: () => ({ status: () => state, restart: () => {} }),
+    isWindowVisible: () => visible,
+    hasUiPrompt: () => visible,
+    showNotification: s => toasts.push(`${s.phase}:${s.next}`),
+  });
+  prompts.show(state);
+  assert.equal(dialogs.length, 0);
+  assert.deepEqual(toasts, ['downloading:1.0.7']);
+  state = { phase: 'ready', next: '1.0.7', size: 5000, automatic: true };
+  prompts.show(state);
+  assert.deepEqual(toasts, ['downloading:1.0.7', 'ready:1.0.7']);
+  // Window opens -> non-blocking in-app UI handles it without modal MessageBox stealing focus
+  visible = true;
+  prompts.show(state);
+  assert.equal(dialogs.length, 0);
 });

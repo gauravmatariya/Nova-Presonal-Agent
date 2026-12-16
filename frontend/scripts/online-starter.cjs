@@ -21,7 +21,10 @@ async function parameters(pkg, info, key, dir) {
   const {version, build} = pkg;
   const feed = build.publish[0];
   if (!trusted(info, key) || info.version !== version || build.appId !== 'com.nova.ai' ||
-      build.productName !== 'Nova' || feed.provider !== 'github' ||
+      build.productName !== 'Nova' || build.win?.executableName !== 'Nova' ||
+      build.nsis?.guid !== 'ca1ea168-9c17-5580-83ae-7894e1be3fd5' ||
+      build.nsis?.shortcutName !== 'Nova' || build.nsis?.perMachine !== false ||
+      build.nsis?.allowElevation !== false || feed.provider !== 'github' ||
       feed.owner !== 'gauravmatariya' || feed.repo !== 'nova-releases') {
     throw Error('Invalid Nova installer signature, version or feed');
   }
@@ -61,21 +64,21 @@ async function verify(config, dir, key) {
 
 async function compile(config, dir, preprocessOnly) {
   if (process.platform !== 'win32') throw Error('Run on Windows with the Electron build toolchain');
-  const {getMakeNsisPath,getNsisPluginsPath} = require('app-builder-lib/out/toolsets/windows');
-  const {nsisTemplatesDir} = require('app-builder-lib/out/targets/nsis/nsisUtil');
-  const nsis = await getMakeNsisPath();
   const {installer,version,name,url} = config;
-  if (!/^\d+\.\d+\.\d+$/.test(String(version || '')) || !installer?.path || !Number.isSafeInteger(installer?.size) ||
+  if (!/^\d+\.\d+\.\d+$/.test(version) || name !== 'Nova-Online-'+version ||
+      installer?.path !== 'Nova-Setup-'+version+'.exe' || !Number.isSafeInteger(installer?.size) ||
       installer.size <= 0 || installer.size > 0x7fffffff) {
     throw Error('Invalid starter installer metadata');
   }
   const shaHex = Buffer.from(String(installer.sha512 || ''), 'base64').toString('hex').toUpperCase();
   if (shaHex.length !== 128) throw Error('Invalid SHA-512 checksum for starter');
-  const validPublicUrl = /^https:\/\/github\.com\/gauravmatariya\/nova-releases\/releases\/download\/v\d+\.\d+\.\d+\/Nova-Setup-\d+\.\d+\.\d+\.exe$/.test(String(url || ''));
-  const validPreviewUrl = /^https:\/\/[A-Za-z0-9.-]+(?:\/[^\s"']*)?$/.test(String(url || ''));
-  if (!(preprocessOnly ? validPreviewUrl : validPublicUrl)) {
+  const publicUrl = 'https://github.com/gauravmatariya/nova-releases/releases/download/v'+version+'/'+installer.path;
+  if (url !== publicUrl && !(preprocessOnly && url === 'https://example.invalid/installer.exe')) {
     throw Error('Untrusted online installer download URL');
   }
+  const {getMakeNsisPath,getNsisPluginsPath} = require('app-builder-lib/out/toolsets/windows');
+  const {nsisTemplatesDir} = require('app-builder-lib/out/targets/nsis/nsisUtil');
+  const nsis = await getMakeNsisPath();
   const plugins = await getNsisPluginsPath();
   const options = {
     PLUGINS:path.join(plugins,'x86-unicode'),
@@ -107,7 +110,12 @@ async function compile(config, dir, preprocessOnly) {
       windowsHide:true, encoding:'utf8', env,
     });
   } finally {
-    if (temporary) fs.rmSync(temporary,{recursive:true,force:true});
+    if (temporary) {
+      const actual=fs.realpathSync(temporary);
+      if (path.dirname(actual) !== fs.realpathSync(require('node:os').tmpdir()) ||
+          !path.basename(actual).startsWith('nova-nsis-check-')) throw Error('Unrecognized temporary directory');
+      fs.rmSync(actual,{recursive:true,force:true});
+    }
   }
 }
 

@@ -123,7 +123,7 @@ export const CORE_FEATURES: FeatureItem[] = [
     summary:
       "Every Nova installation starts clean with zero bundled API keys or hidden owners. Profiles live separately under %APPDATA%\\NovaAccounts\\profiles.",
     highlights: [
-      "Windows Credential Manager / DPAPI encryption for remembered sessions & provider keys",
+      "Windows protection for saved sessions and device signing keys",
       "One-time recovery codes generated locally during sign-up and password reset",
       "Owner-only admin dashboard hidden from standard users and startup flows",
     ],
@@ -275,14 +275,39 @@ export const FAQ_ITEMS: FaqEntry[] = [
 
 export const CHANGELOG_RELEASES = [
   {
+    "version": "1.0.7",
+    "tag": "v1.0.7",
+    "date": "2026-12-16",
+    "badge": "Current release",
+    "installer": "Nova-Setup-1.0.7.exe",
+    "sizeLabel": "708.98 MiB",
+    "sha256": "FE1453F218AA84E6C453C45F8E34CDE5EE30A913C91EBC490362C7582062D259",
+    "summary": "Nova 1.0.7 improves planner and YouTube fullscreen multi-turn execution, Next.js and Hinglish coding with retry-resume recovery, compact wake overlay state and layout stability, immediate startup and login update banners with Later/Retry controls, and gateway transient 429/502 resilience.",
+    "added": [
+      "Planner and browser control improvements support YouTube fullscreen handling and reliable multi-turn execution.",
+      "Next.js and Hinglish coding workflows add retry-resume recovery so interrupted generation continues cleanly.",
+      "Compact wake overlay fixes state transitions and orb/caption layout alignment across wake and response phases.",
+      "Immediate startup and post-login update banner surfaces pending upgrades with clear Later and Retry controls.",
+      "Managed Cloud AI gateway and client handling add transient 429 and 502 resilience for chat and speech flows."
+    ],
+    "verified": [
+      "Verified Nova-Setup-1.0.7.exe (708.98 MiB) and Nova-Online-1.0.7.exe (191.88 KiB) SHA-256 digests.",
+      "Website gateway, release manifest resolution, TypeScript lint, and production Next.js build checks pass."
+    ],
+    "upcoming": [
+      "Windows Authenticode signing",
+      "Cross-machine GPU benchmarking"
+    ]
+  },
+  {
     "version": "1.0.6",
     "tag": "v1.0.6",
     "date": "2026-12-15",
-    "badge": "Current release",
+    "badge": "Previous update",
     "installer": "Nova-Setup-1.0.6.exe",
-    "sizeLabel": "755.84 MB",
-    "sha256": "009238E843A1A0F2FC1DEDB7CBC70F718006F1D3193060D482A28161563175DA",
-    "summary": "Nova 1.0.6 removes user API key setup via server-managed Cloud AI, adds DPAPI Ed25519 device signing, opt-in cloud Whisper command transcription, silent main chat, reliable updater exit recovery, and a lightweight 192 KB Online Setup option.",
+    "sizeLabel": "743.06 MB",
+    "sha256": "7C89FCC0D294FADD1069BADB21CB3252EFC3FD3E4DEB143C1998CD35083ED172",
+    "summary": "Nova 1.0.6 removes user API key setup via server-managed Cloud AI, adds DPAPI Ed25519 device signing, opt-in cloud Whisper command transcription, silent main chat, reliable updater exit recovery, and a lightweight Online Setup option.",
     "added": [
       "Server-managed Cloud AI routing removes the Providers API key screen and filters inherited secrets automatically.",
       "Per-profile DPAPI Ed25519 request proofs, gateway replay/revocation enforcement, and opt-in Whisper cloud speech while keeping wake detection local.",
@@ -290,7 +315,7 @@ export const CHANGELOG_RELEASES = [
       "Immediate startup update checks, 15-minute polling, reliable quit-to-install teardown, and dual Online Setup + Full Offline download resolution."
     ],
     "verified": [
-      "397 backend tests, 41 frontend/account checks, silent chat verification, 11 gateway/release tests, and isolated packaged smoke + updater E2E suites passed.",
+      "Backend and desktop regression checks cover silent chat, account isolation and signed updates.",
       "Verified frozen DirectML backend, Ed25519 identity persistence, and SHA-512 + Ed25519 offline/online installer signatures."
     ],
     "upcoming": [

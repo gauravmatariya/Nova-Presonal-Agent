@@ -1826,12 +1826,14 @@ class FinanceAgent:
         findings: List[str] = []
         errors: List[str] = []
 
-        inputs = c.inputs or {}
+        raw_inputs = c.inputs or {}
+        nested_metrics = raw_inputs.get("metrics") if isinstance(raw_inputs.get("metrics"), dict) else {}
+        inputs = {**nested_metrics, **raw_inputs}
 
         # 2. Financial Calculations (if inputs contain financial values)
         rev = inputs.get("revenue", inputs.get("current_rev"))
         prior_rev = inputs.get("prior_revenue", inputs.get("prior_rev"))
-        cogs = inputs.get("cogs")
+        cogs = inputs.get("cogs") if inputs.get("cogs") is not None else inputs.get("cost_of_goods_sold", inputs.get("cost")) if inputs.get("cogs") is not None else inputs.get("cost_of_goods_sold", inputs.get("cost"))
         op_inc = inputs.get("operating_income", inputs.get("ebit"))
         net_inc = inputs.get("net_income")
 

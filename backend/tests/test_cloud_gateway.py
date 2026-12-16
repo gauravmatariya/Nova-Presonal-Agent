@@ -13,6 +13,44 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+
+def test_voice_endpoint_keeps_wake_local_and_falls_back_on_service_failure(tmp_path, monkeypatch):
+    import base64
+    import io
+    import wave
+    import requests
+    import main
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("NOVA_USER_DATA", str(tmp_path))
+    monkeypatch.setenv("NOVA_MANAGED_AI", "1")
+    monkeypatch.setenv("NOVA_CLOUD_AI_URL", brain_mod.DEFAULT_CLOUD_GATEWAY_URL)
+    monkeypatch.setenv("NOVA_PERMISSIONS", '{"microphone":true,"cloudSpeech":true}')
+    monkeypatch.setattr(main, "_VOICE_ENGINE_AVAILABLE", False)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(bytes(3200))
+    req = main.VoiceSTTRequest(audio_base64=base64.b64encode(buf.getvalue()).decode(),
+                               filename="wake.wav", preferLocal=True, language="hi")
+    with patch("modules.wake_engine.get_wake_engine"), \
+            patch("modules.voice.command_recognition.CommandRecognizer") as local, \
+            patch.object(requests, "post") as network:
+        local.return_value.finish.return_value = "Hey Nova"
+        assert main.voice_stt(req)["provider"] == "vosk"
+        network.assert_not_called()
+        req.preferLocal = False
+        network.return_value = Mock(status_code=200)
+        network.return_value.json.return_value = {"text": "coffee website banao"}
+        assert main.voice_stt(req)["clean_text"] == "coffee website banao"
+        assert "X-Nova-Proof" in network.call_args.kwargs["headers"]
+        network.side_effect = requests.Timeout()
+        assert main.voice_stt(req)["provider"] == "vosk"
+        network.reset_mock()
+        monkeypatch.setenv("NOVA_PERMISSIONS", '{"microphone":true,"cloudSpeech":false}')
+        assert main.voice_stt(req)["provider"] == "vosk"
+        network.assert_not_called()
+
 from modules.intelligence import brain as brain_mod
 from modules.intelligence.model_router import CentralModelRouter
 
@@ -229,6 +267,13 @@ def test_managed_transcribe_gating_untrusted_url_and_hybrid_no_key_leak(tmp_path
     with pytest.raises(ValueError, match="Untrusted gateway"):
         brain_mod._post_gateway("https://evil.invalid/api", {"prompt": "hi"}, 5)
 
+    # A failed DPAPI read must not silently switch the managed client to legacy auth.
+    with patch("modules.intelligence.device_identity.signed_headers", return_value={}), \
+            patch.object(requests, "post") as post:
+        with pytest.raises(ValueError, match="device identity"):
+            brain_mod._post_gateway(brain_mod.DEFAULT_CLOUD_GATEWAY_URL, {"prompt": "hi"}, 5)
+        post.assert_not_called()
+
     # HybridBrain in managed mode never initializes raw GROQ_API_KEY
     monkeypatch.setattr(brain_mod.OllamaBrain, "health", lambda self: {"ok": False, "message": "off"})
     hb = brain_mod.HybridBrain()
@@ -262,4 +307,89 @@ def test_managed_transcribe_gating_untrusted_url_and_hybrid_no_key_leak(tmp_path
     va._analyzer = type("A", (), {"available": True, "analyze": staticmethod(lambda *a, **k: {"success": False, "analysis": "offline"})})()
     err_res = va.analyze_screen("kya dikh raha hai")
     assert "api key" not in err_res["speak"].lower()
+
+
+def test_managed_mode_skips_ollama_and_classifies_provider_errors_with_fallback(monkeypatch, tmp_path):
+    import requests
+    monkeypatch.setenv("NOVA_MANAGED_AI", "1")
+    monkeypatch.setenv("NOVA_USER_DATA", str(tmp_path))
+    monkeypatch.setenv("NOVA_CLOUD_AI_URL", brain_mod.DEFAULT_CLOUD_GATEWAY_URL)
+    ollama_probe = pytest.MonkeyPatch()
+    called = []
+    monkeypatch.setattr(brain_mod.OllamaBrain, "health", lambda self: (called.append(True), {"ok": True})[1])
+    hb = brain_mod.HybridBrain()
+    assert "ollama" not in hb._providers
+    assert not called
+
+    # Empty HTTP 200 reply or 401/403/429/timeout never counts as success
+    for status, expected_code in [(401, "AUTH_FAILURE"), (403, "AUTH_FAILURE"), (429, "RATE_LIMIT"), (503, "PROVIDER_FAILURE")]:
+        resp = type("R", (), {"status_code": status, "text": "err", "json": staticmethod(lambda: {})})()
+        with patch.object(requests, "post", return_value=resp):
+            out = brain_mod.call_cloud_gateway([{"role": "user", "content": "hi"}])
+        assert out is None
+        assert brain_mod.get_last_cloud_gateway_error()["error_code"] == expected_code
+
+    empty_ok = type("R", (), {"status_code": 200, "json": staticmethod(lambda: {"ok": True, "reply": "   "})})()
+    with patch.object(requests, "post", return_value=empty_ok):
+        assert brain_mod.call_cloud_gateway([{"role": "user", "content": "hi"}]) is None
+        assert brain_mod.get_last_cloud_gateway_error()["error_code"] == "BAD_RESPONSE"
+
+    # Primary failure -> working fallback in CentralModelRouter
+    monkeypatch.delenv("NOVA_MANAGED_AI", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_primary_fail")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("NVIDIA_API_KEY", "")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("AGENTSOURCE_API_KEY", "")
+    monkeypatch.setenv("NOVA_CLOUD_AI_URL", brain_mod.DEFAULT_CLOUD_GATEWAY_URL)
+    router = CentralModelRouter()
+    router.sync_provider_availability()
+    with patch("modules.intelligence.model_router.CentralModelRouter._invoke_provider") as inv:
+        from modules.intelligence.model_router import NormalizedModelResponse
+        inv.side_effect = [
+            NormalizedModelResponse(content="", provider="groq", model="qwen/qwen3.8-27b", error="429", error_code="RATE_LIMIT"),
+            NormalizedModelResponse(content="Fallback OK", provider="cloud_gateway", model="nova-cloud-gateway"),
+        ]
+        res = router.execute_agent_request("developer_agent", [{"role": "user", "content": "test"}])
+    assert res.content == "Fallback OK" and res.provider == "cloud_gateway"
+
+
+def test_registry_all_17_agents_and_recovery_normalization(tmp_path):
+    from modules.agent_registry import AgentRegistry, AgentAssignmentPacket
+    reg = AgentRegistry.get_instance()
+    assert len(reg._agents) >= 17
+    # Ensure developer_agent and os_agent alias work safely under dispatch_to_agent
+    ws = tmp_path / "safe_repo"
+    ws.mkdir()
+    (ws / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    pkt = AgentAssignmentPacket("t_dev", "g_dev", "Review repo", "Inspect", dry_run=True, context={"workspace": str(ws), "task_type": "review"})
+    dev_res = reg.dispatch_to_agent("developer_agent", pkt)
+    assert dev_res["success"] is True
+
+    # Crashing or malformed adapter output is normalized safely via dispatch_to_agent without losing error reason
+    import uuid
+    os_desc = reg.get_agent("os_system_agent")
+    orig_adapter = os_desc.adapter
+    try:
+        os_desc.adapter = lambda _p: None
+        uid = uuid.uuid4().hex[:8]
+        bad = reg.dispatch_to_agent("os_system_agent", AgentAssignmentPacket(f"t_bad_{uid}", f"g_bad_{uid}", f"Ping {uid}", f"Ping {uid}", dry_run=True))
+        assert bad["success"] is False and "returned None" in bad["error"]
+    finally:
+        os_desc.adapter = orig_adapter
+
+
+def test_call_cloud_gateway_retries_429_once_for_coding_with_retry_after():
+    import requests
+    from modules.intelligence import brain as brain_mod
+
+    r429 = type("R", (), {"status_code": 429, "headers": {"Retry-After": "4"}, "text": "rate", "json": staticmethod(lambda: {})})()
+    r200 = type("R", (), {"status_code": 200, "headers": {}, "json": staticmethod(lambda: {"ok": True, "reply": '{"changes":[]}'})})()
+    with patch.object(requests, "post", side_effect=[r429, r200]) as mock_post, patch.object(brain_mod.time, "sleep") as mock_sleep:
+        out = brain_mod.call_cloud_gateway([{"role": "user", "content": "build"}], task_type="coding")
+    assert out == '{"changes":[]}'
+    assert mock_post.call_count == 2
+    mock_sleep.assert_called_once_with(4.0)
+
 

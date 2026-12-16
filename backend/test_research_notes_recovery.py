@@ -62,3 +62,11 @@ def test_freshness_uses_real_publication_dates():
     assert scorer._freshness(ev) == 1
 
 
+
+
+def test_search_keeps_output_format_out_of_the_topic():
+    from modules.agents.research import ResearchQueryPlanner
+    plan = ResearchQueryPlanner().plan_queries
+    request = 'explain recursion in two short sentences with one example'
+    assert plan(request, {'spoken_answer': True}) == ['recursion definition']
+    assert plan('explain voting in India', {'spoken_answer': True}) == ['voting in India definition']

@@ -148,8 +148,15 @@ class ResearchQueryPlanner:
             r'\b(?:latest|update\w*|current|research|compare|detail|cost|scheme\w*|funding)\b', objective, re.I
         ):
             topic = re.sub(r'^(?:explain|tell me about|what is|mujhe|muje)\s+|\s+(?:ke (?:baare|bare) (?:mein|me)|kya hot[ai] hai|kya hai|samjhao|batao)[ ?.]*$', ' ', objective.strip(), flags=re.I)
+            # Formatting instructions belong to synthesis, not to a search engine.
+            topic = re.sub(
+                r'\s+(?:in (?:one|two|three|[1-5]) (?:short )?(?:sentences?|lines?|words?)'
+                r'|with (?:an?|one|two) (?:simple )?examples?|(?:ek|do|[12]) lines? (?:me|mein))'
+                r'(?:\s+with (?:an?|one|two) (?:simple )?examples?)?[.?! ]*$', '', topic.strip(), flags=re.I)
             topic = topic.strip(' ?. ') or objective
             if re.search(r'^what (?:is|are)\b|\bkya (?:hai|hot[ai] hai)\b', objective, re.I):
+                return [f'{topic} definition']
+            if re.search(r'^explain\s+', objective, re.I) and len(topic.split()) <= 4:
                 return [f'{topic} definition']
             return [topic]
         if re.search(r'semiconduct(?:or|er)', objective, re.I) and 'india' in objective.lower():
@@ -284,6 +291,55 @@ class MultiStrategySearcher:
         except (requests.RequestException, ValueError, KeyError, TypeError):
             return []
 
+    def _wikipedia_search(self, query, count):
+        """Official MediaWiki/Wikipedia OpenSearch + REST summary fallback when web scrapers rate-limit."""
+        from urllib.parse import quote
+        import requests
+        cleaned = re.sub(r'\b(?:overview|guide|tutorial|explained|explanation|what is|latest|basics?|research|quick|facts|about|tell me|find)\b', ' ', query, flags=re.I)
+        search_q = ' '.join(cleaned.split()).strip() or query.strip()
+        try:
+            headers = {'User-Agent': 'NovaDesktop/1.0 (interactive research assistant)'}
+            candidates = [search_q]
+            words = [w for w in re.findall(r'[A-Za-z0-9]+', search_q) if len(w) > 2]
+            if len(words) > 1:
+                candidates.append(' '.join(words[:2]))
+                candidates.append(words[-1])
+            data = None
+            for cand in candidates:
+                resp = requests.get(
+                    'https://en.wikipedia.org/w/api.php',
+                    params={'action': 'opensearch', 'search': cand, 'limit': min(5, max(1, count)), 'namespace': 0, 'format': 'json'},
+                    headers=headers,
+                    timeout=PAGE_TIMEOUT,
+                )
+                resp.raise_for_status()
+                d = resp.json()
+                if isinstance(d, list) and len(d) >= 4 and d[1]:
+                    data = d
+                    break
+            if not isinstance(data, list) or len(data) < 4:
+                return []
+            titles, descs, urls = data[1], data[2], data[3]
+            results = []
+            for idx, (title, desc, url) in enumerate(zip(titles, descs, urls)):
+                body = desc or ''
+                if idx == 0 and not body and title:
+                    try:
+                        sresp = requests.get(
+                            'https://en.wikipedia.org/api/rest_v1/page/summary/' + quote(str(title).replace(' ', '_'), safe=''),
+                            headers=headers,
+                            timeout=PAGE_TIMEOUT,
+                        )
+                        if sresp.status_code == 200:
+                            body = sresp.json().get('extract', '') or body
+                    except Exception:
+                        pass
+                if url and (title or body):
+                    results.append({'title': str(title), 'url': str(url), 'body': str(body or title), 'provider': 'wikipedia'})
+            return results[:count]
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return []
+
     def _brave(self, query, count):
         if os.getenv('NOVA_SEARCH_PROVIDER','').lower() != 'brave' or not os.getenv('BRAVE_SEARCH_API_KEY'):
             return []
@@ -352,11 +408,12 @@ class MultiStrategySearcher:
             providers.append(self._news)
         elif query.endswith(' definition'):
             providers.append(self._encyclopedia_definition)
-        providers.extend([self._ddgs_library, self._ddg_html_scrape, self._bing_scrape])
+        providers.extend([self._ddgs_library, self._ddg_html_scrape, self._bing_scrape, self._wikipedia_search])
         # A nonempty response from a provider can still be entirely off topic.
         topic = re.sub(r'\bsite:\S+', '', query.lower())
         noise = {'a','of','to','in','on','the','and','for','who','what','is','are','how','can','does',
-                 'definition','explanation','official','latest','news','kya','hai','batao','mein','ke'}
+                 'definition','explanation','official','latest','news','kya','hai','batao','mein','ke',
+                 'research','quick','facts','about','overview','guide','tutorial','basics','find','tell','me'}
         terms = set(re.findall(r'[a-z0-9]+', topic)) - noise
         terms = {term for term in terms if not term.isdigit()}
         site = re.search(r'\bsite:([\w.-]+)', query, re.I)

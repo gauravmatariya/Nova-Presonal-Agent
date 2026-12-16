@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import './AccountGate.css'
+import { DeviceAccess } from './services/deviceAccess.js'
 
 const desktop = window.novaDesktop
-const secondary = ['hologram', 'wake-overlay'].includes(new URLSearchParams(location.search).get('mode'))
+const secondary = new URLSearchParams(location.search).get('mode') === 'wake-overlay'
 const request = (action, payload = {}) => desktop.account(action, payload)
 const message = e => e.message?.replace(/^Error invoking remote method .*?: Error: /, '') || 'Could not access your account. Try again.'
 
@@ -234,39 +235,131 @@ function MemoryPanel() {
   </>
 }
 
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return ''
+  const mb = bytes / (1024 * 1024)
+  return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB'
+}
+
+function UpdateBanner() {
+  const [state, setState] = useState(null)
+  const [busyWarn, setBusyWarn] = useState(false)
+  useEffect(() => {
+    if (secondary || !desktop?.updates || !desktop?.onUpdateState) return
+    let live = true
+    const off = desktop.onUpdateState(next => {
+      if (live) { setState(next); setBusyWarn(false) }
+    })
+    desktop.updates('status').then(s => { if (live) setState(s) }).catch(() => {})
+    const onOnline = () => { desktop.updates('online').catch(() => {}) }
+    window.addEventListener('online', onOnline)
+    return () => { live = false; off?.(); window.removeEventListener('online', onOnline) }
+  }, [])
+  if (secondary || !state || state.dismissed) return null
+  if (!['downloading', 'ready', 'space', 'error', 'invalid'].includes(state.phase)) return null
+  if (['error', 'invalid'].includes(state.phase) && !state.next && !state.pendingPrompt) return null
+
+  const sizeLabel = formatBytes(state.size)
+  const heading = state.phase === 'ready'
+    ? `Nova ${state.next} is ready to install`
+    : state.phase === 'downloading'
+      ? `Nova ${state.next} update available`
+      : state.phase === 'space'
+        ? `Free storage needed for Nova ${state.next || ''}`.trim()
+        : state.phase === 'invalid'
+          ? 'Update verification failed'
+          : 'Update check interrupted'
+  const detail = state.phase === 'downloading'
+    ? `Current v${state.version} -> v${state.next}${sizeLabel ? ' · ' + sizeLabel : ''} · Downloading (${state.progress ?? 0}%)`
+    : state.phase === 'ready'
+      ? (busyWarn
+          ? 'An active Nova task is still running. Finish it first, then click Restart and install.'
+          : `Current v${state.version} -> v${state.next}${sizeLabel ? ' · ' + sizeLabel : ''}. Restart now or install when you exit Nova.`)
+      : (state.error || 'Could not update automatically right now.')
+
+  return (
+    <aside className="na na-update-banner" role="region" aria-label="Nova update notification">
+      <div className="na-row">
+        <strong>{heading}</strong>
+        {state.next && <span className="na-badge-ok">v{state.next}</span>}
+      </div>
+      <p>{detail}</p>
+      {state.phase === 'downloading' && (
+        <progress className="na-update-progress" max={100} value={state.progress ?? 0} aria-label="Update download progress" />
+      )}
+      <div className="na-row na-update-actions">
+        {state.phase === 'ready' && (
+          <button type="button" className="na-mini-btn na-update-primary" onClick={async () => {
+            try {
+              const res = await desktop.updates('install')
+              if (res?.deferredBusy) setBusyWarn(true)
+            } catch {}
+          }}>Restart and install</button>
+        )}
+        {['error', 'space', 'invalid'].includes(state.phase) && (
+          <>
+            <button type="button" className="na-mini-btn na-update-primary" onClick={() => {
+              desktop.updates('check').catch(() => {})
+            }}>Retry</button>
+            <button type="button" className="na-mini-btn" onClick={() => {
+              desktop.updates('open-manual').catch(() => {})
+            }}>Manual download</button>
+          </>
+        )}
+        <button type="button" className="na-clear-btn" onClick={() => {
+          desktop.updates('dismiss').catch(() => {})
+          setState(prev => prev ? { ...prev, dismissed: true } : prev)
+        }}>Later</button>
+      </div>
+    </aside>
+  )
+}
+
 function SoftwareUpdates() {
   const [state, setState] = useState(null)
+  const [busyWarn, setBusyWarn] = useState(false)
   useEffect(() => {
     if (!desktop?.updates) return
     let live = true
-    const off = desktop.onUpdateState(setState)
+    const off = desktop.onUpdateState(next => { if (live) { setState(next); setBusyWarn(false) } })
     desktop.updates('status').then(s => { if (live) setState(s) })
       .catch(() => { if (live) setState({phase:'disabled'}) })
     return () => { live = false; off() }
   }, [])
   if (!state) return null
+  const sizeLabel = formatBytes(state.size)
   const labels = {
     disabled: 'Automatic updates unavailable in this build.',
     idle: 'Updates download automatically and install when you exit Nova.',
     checking: 'Checking for updates\u2026',
     current: 'Nova is up to date.',
-    downloading: 'Downloading update - ' + state.progress + '%',
-    ready: state.automatic === false ? 'Installation did not finish. Save your work and retry.' :
-      'Version ' + state.next + ' is ready. Restart now or exit Nova to install it.',
+    downloading: `Downloading Nova ${state.next || ''} (${sizeLabel ? sizeLabel + ' · ' : ''}${state.progress ?? 0}%)`,
+    ready: busyWarn ? 'Finish active task before restarting, or close Nova cleanly when done.' :
+      state.automatic === false ? 'Previous installation did not finish. Save your work and retry.' :
+      'Version ' + state.next + (sizeLabel ? ' (' + sizeLabel + ')' : '') + ' is ready. Restart now or exit Nova to install it.',
     installing: 'Restarting Nova to install the update…',
-    invalid: 'Update could not be verified. Nothing was installed.',
-    space: 'Not enough storage. Free space and check again.',
-    error: 'Update service unavailable. Nova will retry automatically.'
+    invalid: state.error || 'Update could not be verified. Nothing was installed.',
+    space: state.error || 'Not enough storage. Free space and check again.',
+    error: state.error || 'Update service unavailable. Nova will retry automatically.'
   }
   return <section className="na-updates" aria-label="Software updates">
     <div className="na-row"><strong>Nova {state.version}</strong>
       {state.phase === 'ready' && <button type="button" className="na-mini-btn"
-        onClick={() => desktop.updates('restart').catch(() => setState({...state,phase:'error'}))}>Install update…</button>}
+        onClick={async () => {
+          try {
+            const res = await desktop.updates('install')
+            if (res?.deferredBusy) setBusyWarn(true)
+          } catch { setState({...state,phase:'error'}) }
+        }}>Install update…</button>}
       {!['ready','disabled','installing'].includes(state.phase) && <button type="button" className="na-mini-btn"
         disabled={['checking','downloading'].includes(state.phase)}
-        onClick={() => desktop.updates('check').catch(() => setState({...state,phase:'error'}))}>Check for updates</button>}
+        onClick={() => desktop.updates('check').catch(() => setState({...state,phase:'error'}))}>{['error','space','invalid'].includes(state.phase) ? 'Retry' : 'Check for updates'}</button>}
     </div>
     <p role="status">{labels[state.phase]}</p>
+    {state.phase === 'downloading' && <progress className="na-update-progress" max={100} value={state.progress ?? 0} />}
+    {['error','space','invalid'].includes(state.phase) && <div className="na-row">
+      <button type="button" className="na-clear-btn" onClick={() => desktop.updates('open-manual').catch(() => {})}>Manual update link</button>
+    </div>}
     {state.gpu !== undefined && <span>Display - {state.gpu ? 'GPU accelerated' : 'Software rendering'}</span>}
   </section>
 }
@@ -288,9 +381,10 @@ function DeviceCheck({ permissions: p }) {
           wake = state?.wakeEngineReady === 'READY' ? 'Model ready. Minimize Nova before saying “Hey Nova”.' : 'Model unavailable. Check the installation.'
         }
       }
-      const device = local
+      const fingerprint = local
         ? await fetch(`http://127.0.0.1:${desktop.localPort}/api/system/resource-mode`,{signal:AbortSignal.timeout(4000)})
-            .then(r=>r.json()).then(data=>data.gateway_device).catch(()=>null) : null
+            .then(r=>r.ok ? r.json() : null).then(data=>data?.gateway_device).catch(()=>null) : null
+      const device = typeof fingerprint === 'string' && /^[0-9a-f]{32}$/i.test(fingerprint) ? fingerprint : null
       setResult({local, ...info, wake, device})
     } catch { setResult({local:false,gateway:'Check unavailable',wake:'Reopen Nova and try again.'}) }
     finally {setChecking(false)}
@@ -363,8 +457,9 @@ function SystemPreferencesPanel({permissions}) {
       <strong>Performance profile</strong>
       {resInfo.local_compute && <p>
         {resInfo.local_compute.profile_free_mb != null && 'Local drive - ' + (resInfo.local_compute.profile_free_mb/1024).toFixed(1) + ' GB free'}
-        {Object.entries(resInfo.local_compute.active_models).map(([model,provider]) =>
-          <span key={model}> | {model} {provider === 'CPUExecutionProvider' ? 'CPU' : 'GPU'}</span>)}
+        {Object.entries(resInfo.local_compute.active_models || {}).map(([model,provider]) =>
+          <span key={model}> | {model} {provider === 'CPUExecutionProvider' ? 'CPU' :
+            ['DmlExecutionProvider','CUDAExecutionProvider','ROCMExecutionProvider'].includes(provider) ? 'GPU' : 'Local'}</span>)}
       </p>}
       <div className="na-mode-row">
         {['eco', 'balanced', 'performance'].map(m => <button key={m} type="button" disabled={busy}
@@ -490,7 +585,7 @@ function Account({ user, children, onUser }) {
   if (secondary) return user.permissions ? children : null
   if (!user.permissions) return <Welcome>{choices}{footer}</Welcome>
   return <>
-    {children}
+      <DeviceAccess.Provider value={user.permissions}>{children}</DeviceAccess.Provider>
     <button className="na-avatar" aria-label="Account" title="Account" onClick={() => {
       setPage('profile')
       dialog.current.showModal()
@@ -580,8 +675,8 @@ export default function AccountGate({ children }) {
   }, [attempt])
   if (!desktop?.account) return children
   if (secondary && !user) return null
-  if (failed) return <Welcome><p role="alert">{failed}</p><button className="na-primary" onClick={() => { setFailed(''); setAttempt(attempt + 1) }}>Try again</button></Welcome>
+  if (failed) return <><UpdateBanner /><Welcome><p role="alert">{failed}</p><button className="na-primary" onClick={() => { setFailed(''); setAttempt(attempt + 1) }}>Try again</button></Welcome></>
   if (user === undefined) return <div className="na-loading" role="status">Opening Nova…</div>
-  if (!user) return <Welcome><SignIn onUser={setUser}/></Welcome>
-  return <Account user={user} onUser={setUser}>{children}</Account>
+  if (!user) return <><UpdateBanner /><Welcome><SignIn onUser={setUser}/></Welcome></>
+  return <><UpdateBanner /><Account user={user} onUser={setUser}>{children}</Account></>
 }

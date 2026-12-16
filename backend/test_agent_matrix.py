@@ -25,24 +25,31 @@ from dotenv import load_dotenv
 load_dotenv(backend_dir / ".env", override=True)
 
 from modules.agent_registry import AgentRegistry, AgentAssignmentPacket, AgentStatus
+import tempfile
+import shutil
 
 registry = AgentRegistry.get_instance()
+_audit_tmp = Path(tempfile.mkdtemp(prefix="nova_agent_audit_"))
+(_audit_tmp / "repo").mkdir(parents=True, exist_ok=True)
+(_audit_tmp / "repo" / "index.html").write_text("<title>Audit</title><meta name='viewport' content='width=device-width'><h1>Ok</h1>", encoding="utf-8")
+(_audit_tmp / "repo" / "test_ok.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
 
 agents_to_test = [
-    ("os_system_agent", "Test OS diagnostics and system info", {"command": "Get-Process -Id $PID"}),
+    ("os_system_agent", "Test OS diagnostics and system info", {"command": "Write-Output ok"}),
+    ("os_agent", "Alias OS diagnostics check", {"command": "Write-Output ok"}),
     ("research_agent", "Research quick facts about Python", {"query": "Python programming language overview"}),
     ("prompt_creator_agent", f"Create task packet for web browsing {uuid.uuid4().hex[:6]}", {"target_agent": "web_browsing_agent"}),
     ("file_document_agent", "Safe path resolution and format detection", {"path": str(backend_dir / "main.py")}),
     ("web_browsing_agent", "Check browser status and navigation capabilities", {"url": "https://www.google.com", "action": "status"}),
-    ("developer_agent", "Inspect project architecture and git status", {"action": "inspect_repo", "path": str(backend_dir)}),
+    ("developer_agent", "Inspect project architecture and repo state", {"task_type": "review", "workspace": str(_audit_tmp / "repo")}),
     ("database_agent", "Inspect local SQLite database schema", {"db_path": str(backend_dir / "nova_os_agent.db")}),
     ("data_excel_agent", "Profile tabular data and structure", {"file_paths": [str(backend_dir / "nova_tasks.json")], "operation": "PROFILE"}),
-    ("testing_qa_agent", "Verify test runner environment", {"action": "check_environment"}),
+    ("testing_qa_agent", "Execute real fixture test suite", {"system_under_test": str(_audit_tmp / "repo"), "test_cwd": str(_audit_tmp / "repo"), "test_command": f'"{sys.executable}" -m pytest -q'}),
     ("devops_deployment_agent", "Deploy build check", {"artifact_path": str(backend_dir / "nova_tasks.json"), "environment": "LOCAL", "target": "local_host"}),
     ("communications_agent", "Prepare email communication draft", {"channel": "EMAIL", "recipient": "audit@example.com", "subject": "Nova Audit", "body": "Status check"}),
     ("image_agent", "Check visual generation capabilities", {"action": "capability_check"}),
     ("video_media_agent", "Check video media pipeline and tools", {"action": "pipeline_check"}),
-    ("finance_agent", "Financial analysis calculation check", {"action": "ratio_check", "metrics": {"revenue": 100, "cost": 60}}),
+    ("finance_agent", "Calculate profit margin for revenue 100 and cost 60", {"action": "ratio_check", "metrics": {"revenue": 100, "cost": 60}}),
     ("security_agent", "Security evaluation of safe task packet", {"action": "evaluate_task"}),
     ("task_verification_agent", "Verify main.py exists on disk", {"tool": "create_file", "path": "main.py"}),
 ]
@@ -115,4 +122,5 @@ for aid, m in matrix.items():
     if m['status'] != "READY":
         all_ready = False
 
-print(f"\nOVERALL AGENT READINESS: {'ALL 16 AGENTS OPERATIONAL AND READY' if all_ready else 'PARTIAL'}")
+print(f"\nOVERALL AGENT READINESS: {'ALL 17 AGENTS OPERATIONAL AND READY' if all_ready else 'PARTIAL'}")
+shutil.rmtree(_audit_tmp, ignore_errors=True)

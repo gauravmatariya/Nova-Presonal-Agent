@@ -413,17 +413,17 @@ class CentralModelRouter:
                 research_strength=0.85, latency_class="standard", cost_class="low")
 
         # ── NVIDIA NIM Models ──
-        self._models["nvidia/llama-3.1-70b"] = ModelDescriptor(
-            provider="nvidia", model_id="meta/llama-3.1-70b-instruct", display_name="NVIDIA Llama 3.1 70B",
+        self._models["nvidia/qwen4-35b-a3b"] = ModelDescriptor(
+            provider="nvidia", model_id="qwen/qwen4-35b-a3b", display_name="NVIDIA Qwen4 35B A3B",
             context_window=32768, supports_tools=True, supports_structured_output=True,
-            reasoning_strength=0.88, coding_strength=0.82, research_strength=0.82,
-            latency_class="standard", cost_class="low",
-        )
-        self._models["nvidia/llama-3.2-11b-vision"] = ModelDescriptor(
-            provider="nvidia", model_id="meta/llama-3.2-11b-vision-instruct", display_name="NVIDIA Llama 3.2 11B Vision",
-            context_window=32768, supports_tools=True, supports_structured_output=True,
-            supports_vision=True, reasoning_strength=0.85, coding_strength=0.75, research_strength=0.80,
+            reasoning_strength=0.88, coding_strength=0.86, research_strength=0.84,
             latency_class="fast", cost_class="low",
+        )
+        self._models["nvidia/nemotron-3.5-super-vl"] = ModelDescriptor(
+            provider="nvidia", model_id="nvidia/nemotron-3.5-super-vl-120b-a12b", display_name="NVIDIA Nemotron 3.5 Super VL",
+            context_window=32768, supports_tools=True, supports_structured_output=True,
+            supports_vision=True, reasoning_strength=0.88, coding_strength=0.80, research_strength=0.82,
+            latency_class="standard", cost_class="low",
         )
 
         self._models["local/synthetic-pattern-engine"] = ModelDescriptor(
@@ -548,7 +548,8 @@ class CentralModelRouter:
                 # 1. Hard filters
                 if (agent_id == "developer_agent" or task_type in ("coding", "fix", "generate", "code", "dev", "research_synthesis")) and m.provider in ("agentsource", "local"):
                     continue  # Research tools and the unimplemented local adapter cannot generate code.
-                if m.health == ProviderHealthState.FAILED and time.time() - m.last_failure >= 60:
+                cooldown_s = 10 if m.provider == "cloud_gateway" else 60
+                if m.health == ProviderHealthState.FAILED and time.time() - m.last_failure >= cooldown_s:
                     m.health = ProviderHealthState.DEGRADED
                 if not m.availability or m.health in (ProviderHealthState.FAILED, ProviderHealthState.UNAVAILABLE):
                     continue
@@ -591,6 +592,11 @@ class CentralModelRouter:
 
                 candidates.append((score, m))
 
+            if not candidates:
+                gw = self._models.get("cloud/nova-gateway")
+                if gw and gw.availability and gw.health == ProviderHealthState.FAILED and "AUTH" not in gw.failure_reason.upper():
+                    gw.health = ProviderHealthState.DEGRADED
+                    candidates.append((1.0, gw))
             if not candidates:
                 logger.warning("[MODEL_ROUTER] No compatible model found for agent=%s (task=%s)", agent_id, task_type)
                 return None, [], RouterErrorCode.NO_COMPATIBLE_MODEL
@@ -658,6 +664,16 @@ class CentralModelRouter:
                 }
                 for mid, m in self._models.items()
             }
+
+    @staticmethod
+    def _classify_http_status(status_code: int) -> str:
+        if status_code in (401, 403):
+            return RouterErrorCode.AUTH_FAILURE.value
+        if status_code in (402, 429):
+            return RouterErrorCode.RATE_LIMIT.value
+        if status_code in (400, 413, 422):
+            return RouterErrorCode.CONTEXT_LIMIT.value if status_code == 413 else RouterErrorCode.BAD_REQUEST.value
+        return RouterErrorCode.PROVIDER_FAILURE.value
 
     def _invoke_provider(
         self,
@@ -753,7 +769,7 @@ class CentralModelRouter:
                     model=desc.model_id,
                     provider="groq",
                     error=f"Groq error HTTP {res.status_code}: {err_text}",
-                    error_code=RouterErrorCode.PROVIDER_FAILURE.value,
+                    error_code=self._classify_http_status(res.status_code),
                     latency_ms=latency,
                 )
 
@@ -803,7 +819,7 @@ class CentralModelRouter:
                     model=desc.model_id,
                     provider="deepseek",
                     error=f"DeepSeek error HTTP {res.status_code}: {err_text}",
-                    error_code=RouterErrorCode.PROVIDER_FAILURE.value,
+                    error_code=self._classify_http_status(res.status_code),
                     latency_ms=latency,
                 )
 
@@ -853,54 +869,73 @@ class CentralModelRouter:
                     model=desc.model_id,
                     provider="nvidia",
                     error=f"NVIDIA error HTTP {res.status_code}: {err_text}",
-                    error_code=RouterErrorCode.PROVIDER_FAILURE.value,
+                    error_code=self._classify_http_status(res.status_code),
                     latency_ms=latency,
                 )
 
         elif desc.provider == "openai":
             import requests
+            api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+            if not api_key or api_key.startswith("sk-or-"):
+                return NormalizedModelResponse(
+                    content="",
+                    model=desc.model_id,
+                    provider=desc.provider,
+                    error="OPENAI_API_KEY not configured",
+                    error_code=RouterErrorCode.INVALID_KEY.value,
+                )
             started = time.time()
             full_msgs = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + messages
             res = requests.post("https://api.openai.com/v1/chat/completions",
                 json={"model": desc.model_id, "messages": full_msgs,
                       "max_tokens": max_tokens, "temperature": 0.2},
-                headers={"Authorization": "Bearer " + os.environ.get("OPENAI_API_KEY", "")},
+                headers={"Authorization": "Bearer " + api_key},
                 timeout=timeout)
             if res.status_code != 200:
                 return NormalizedModelResponse(content="", provider=desc.provider, model=desc.model_id,
-                    error=f"OpenAI error HTTP {res.status_code}", error_code=RouterErrorCode.PROVIDER_FAILURE.value)
-            return NormalizedModelResponse(content=res.json()["choices"][0]["message"]["content"],
+                    error=f"OpenAI error HTTP {res.status_code}", error_code=self._classify_http_status(res.status_code))
+            content = str(res.json()["choices"][0]["message"]["content"] or "").strip()
+            if not content:
+                return NormalizedModelResponse(content="", provider=desc.provider, model=desc.model_id,
+                    error="OpenAI returned empty content", error_code=RouterErrorCode.BAD_RESPONSE.value)
+            return NormalizedModelResponse(content=content,
                 provider=desc.provider, model=desc.model_id, latency_ms=round((time.time()-started)*1000))
 
         elif desc.provider in ("openrouter", "gemini", "cloudflare"):
             started = time.time()
             content = text_endpoints.complete(desc.provider, desc.model_id, messages, system_prompt, max_tokens, timeout)
+            if not content or not str(content).strip():
+                return NormalizedModelResponse(content="", provider=desc.provider, model=desc.model_id,
+                    error=f"{desc.provider} returned empty content", error_code=RouterErrorCode.BAD_RESPONSE.value)
             return NormalizedModelResponse(content=content, provider=desc.provider,
                 model=desc.model_id, latency_ms=round((time.time()-started)*1000))
 
         elif desc.provider == "cloud_gateway":
-            from modules.intelligence.brain import call_cloud_gateway
+            from modules.intelligence.brain import call_cloud_gateway, get_last_cloud_gateway_error
             started = time.time()
+            gw_task_type = "coding" if task_type in ("coding", "dev", "fix", "code", "generate") else "chat"
+            gw_timeout = max(int(timeout or 30), 60) if gw_task_type == "coding" else int(timeout or 30)
             reply = call_cloud_gateway(
                 messages=messages,
                 system_prompt=system_prompt,
-                task_type="coding" if task_type in ("coding", "dev", "fix", "code", "generate") else "chat",
+                task_type=gw_task_type,
                 max_tokens=max_tokens,
-                timeout=timeout,
+                timeout=gw_timeout,
             )
-            if reply:
+            if reply and str(reply).strip():
                 return NormalizedModelResponse(
                     content=reply,
                     model=desc.model_id,
                     provider="cloud_gateway",
                     latency_ms=round((time.time() - started) * 1000),
                 )
+            gw_err = get_last_cloud_gateway_error()
             return NormalizedModelResponse(
                 content="",
                 model=desc.model_id,
                 provider="cloud_gateway",
-                error="Cloud AI Gateway unavailable or not configured on server",
-                error_code=RouterErrorCode.PROVIDER_FAILURE.value,
+                error=gw_err.get("error") or "Cloud AI Gateway unavailable or not configured on server",
+                error_code=gw_err.get("error_code") or RouterErrorCode.PROVIDER_FAILURE.value,
                 latency_ms=round((time.time() - started) * 1000),
             )
 

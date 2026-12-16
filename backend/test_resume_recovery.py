@@ -97,3 +97,34 @@ def test_named_resume_selects_saved_dag_without_replanning(tmp_path):
         result = NovaRouter.__new__(NovaRouter)._route('ShopFixture wala continue karo', session)
     assert result['resume_task_id'] == task_id
     conversation.assert_not_called()
+
+
+def test_explicit_retry_resumes_cancelled_or_requires_user_dev_node(tmp_path):
+    store = TaskStore(tmp_path / 'tasks.db', tmp_path / 'tasks.json')
+    manager = ResumeManager(store)
+    manager.restore_context = Mock()
+    graph = TaskGraph(goal='Build Next.js e-commerce storefront')
+    t1 = TaskNode(task_id='t1', description='Create folder', tool='create_directory')
+    t1.mark_success({'success': True})
+    t2 = TaskNode(task_id='t2', description='Develop project', tool='develop_project', dependencies=['t1'], status=TaskStatus.CANCELLED)
+    t2.actual_result = {'success': False, 'requires_user': True, 'status': 'PENDING_CONFIRMATION'}
+    graph.add(t1)
+    graph.add(t2)
+    store.save_task(graph.task_id, graph.goal, 'CANCELLED', graph.to_dict())
+
+    assert [t['task_id'] for t in store.get_interrupted_tasks()] == []
+    assert [t['task_id'] for t in store.get_interrupted_tasks(include_cancelled=True)] == [graph.task_id]
+    assert manager.determine_resume_point(graph.task_id, explicit_retry=False)['safe_to_resume'] is False
+    assert manager.determine_resume_point(graph.task_id, explicit_retry=True)['safe_to_resume'] is True
+
+    def execute(resumed_graph):
+        assert resumed_graph.nodes['t1'].status == TaskStatus.SUCCESS
+        assert resumed_graph.nodes['t2'].status == TaskStatus.PENDING
+        resumed_graph.nodes['t2'].mark_success({'success': True})
+        yield {'type': 'done', 'success': True}
+
+    with patch('modules.nova_orchestrator.get_orchestrator') as orch:
+        orch.return_value.execute_graph.side_effect = execute
+        events = list(manager.resume_task(graph.task_id, explicit_retry=True))
+    assert events[-1]['success'] is True
+    assert manager.task_store.get_task(graph.task_id)['status'] == 'COMPLETED'

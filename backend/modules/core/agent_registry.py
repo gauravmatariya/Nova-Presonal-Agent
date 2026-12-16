@@ -1428,8 +1428,25 @@ class AgentRegistry:
 
         try:
             start_t = time.perf_counter()
-            from modules.execution.agent_workflow import checked_result
-            result = checked_result(packet.task_id, agent.adapter(packet))
+            from modules.execution.task_result import build_handoff_metadata, normalize_specialist_result
+            raw = agent.adapter(packet)
+            ctx = packet.context if isinstance(getattr(packet, "context", None), dict) else {}
+            handoff = build_handoff_metadata(
+                packet.task_id,
+                original_request=ctx.get("original_request") or getattr(packet, "goal", ""),
+                parent_step=ctx.get("parent_step") or getattr(packet, "goal_id", ""),
+                session_id=ctx.get("session_id", ""),
+                project_id=ctx.get("project_id", ""),
+                browser_handle=ctx.get("browser_handle"),
+                dependencies=getattr(packet, "dependencies", None),
+            )
+            result = normalize_specialist_result(
+                packet.task_id,
+                raw,
+                agent_id=agent.agent_id,
+                source=f"agent_registry:{agent.agent_id}",
+                handoff=handoff,
+            )
             elapsed_ms = (time.perf_counter() - start_t) * 1000.0
             with self._lock:
                 agent.health["latency_ms"] = round(elapsed_ms, 2)

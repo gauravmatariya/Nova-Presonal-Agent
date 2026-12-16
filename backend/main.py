@@ -1201,11 +1201,6 @@ def get_performance_report():
                     "max_retained_graphs": 25,
                     "status": "PASS",
                 },
-                "hologram_vrm_isolation": {
-                    "render_loop_pausing": True,
-                    "suppress_hidden_ipc": True,
-                    "status": "PASS",
-                },
                 "hud_react_render_budget": {
                     "raf_decoupled_from_state": True,
                     "fps_target": 60,
@@ -1243,21 +1238,23 @@ def _execute_chat_actions(reply_text: str) -> tuple:
             if action_type in ("autonomous_plan", "autonomous"):
                 # Both HTTP handlers already execute here on a worker. A thread
                 # starting is not proof that the requested action succeeded.
-                from modules.execution.task_result import checked_result
+                from modules.execution.task_result import normalize_specialist_result
                 if action_type == "autonomous_plan":
                     from modules.task_planner import get_autonomous_agent
                     raw = get_autonomous_agent().run(target)
                 else:
                     from modules.screen_agent import get_screen_agent
                     raw = get_screen_agent().execute_task(task=target)
-                actual = checked_result("", raw)
+                raw_tid = raw.get("task_id", "") if isinstance(raw, dict) else ""
+                actual = normalize_specialist_result(raw_tid, raw, specialist=action_type)
                 steps = actual.get("completed_steps", actual.get("steps_completed", 0))
                 total = actual.get("total_steps", 0)
                 check = actual.get("final_verification") or {}
                 passed = (actual["success"] and steps == total and total > 0
                           and check.get("verified") is True and check.get("confidence", 1) >= 0.5
                           and "assuming" not in str(check.get("explanation", "")).lower())
-                result.update(success=passed, steps=steps, total_steps=total)
+                result.update(success=passed, steps=steps, total_steps=total,
+                              requires_user=bool(actual.get("requires_user")))
                 result["message"] = (f"{steps}/{total} steps complete." if passed else
                                      actual.get("failed_reason") or actual.get("error")
                                      or f"{steps}/{total} steps. Final result verify nahi hua.")
@@ -1867,23 +1864,24 @@ def chat_endpoint(req: ChatRequest):
                     "route_info": route_result,
                 }
 
-            # ── Browser action (ordinal selection, tab ops) ─────────────
-            elif route_result.get("intent") == "browser_action":
+            # ── Browser action / composite browser chain ────────────────
+            elif route_result.get("intent") in ("browser_action", "composite_action"):
                 speak_text     = route_result.get("speak", "Ho gaya Boss!")
                 browser_result = route_result.get("result") or {}
                 memory.add(req.session_id, "user", req.message)
                 memory.add(req.session_id, "assistant", speak_text)
                 logger.info(
-                    f"CHAT [{req.session_id}] routed → browser_action:{route_result.get('action', 'browser')} "
+                    f"CHAT [{req.session_id}] routed → {route_result.get('intent')}:{route_result.get('action', 'browser')} "
                     f"success={browser_result.get('success')}"
                 )
                 return {
                     "reply":      speak_text,
                     "actions":    [{
-                        "type":    route_result.get("action", "browser_action"),
+                        "type":    route_result.get("action", route_result.get("intent", "browser_action")),
                         "target":  route_result.get("target", ""),
                         "success": browser_result.get("success", False),
-                        "message": browser_result.get("message", ""),
+                        "message": browser_result.get("message", "") or browser_result.get("error", ""),
+                        "requires_user": bool(browser_result.get("requires_user")),
                     }],
                     "provider":   "nova_browser_agent",
                     "session":    req.session_id,
@@ -1988,6 +1986,7 @@ class StreamChatRequest(BaseModel):
 # Cancellation handles for the existing voice stream; ordinary desktop chat is
 # independent. Closing a stream must not replay its work through another route.
 _voice_interactions = {}
+_active_stream_stops = set()
 
 
 @app.post("/api/voice/interaction/{interaction_id}/close", tags=["voice"])
@@ -2043,8 +2042,8 @@ async def chat_stream_endpoint(req: StreamChatRequest):
     """
     import threading
     stop_event = (_voice_interactions.setdefault(req.interaction_id, threading.Event())
-                  if req.interaction_id else None)
-    if stop_event and stop_event.is_set():
+                  if req.interaction_id else threading.Event())
+    if req.interaction_id and stop_event.is_set():
         raise HTTPException(status_code=409, detail="INTERACTION_CLOSED")
     memory = get_memory()
 
@@ -2055,6 +2054,8 @@ async def chat_stream_endpoint(req: StreamChatRequest):
         memory.add(req.session_id, "user", req.message)
 
     async def event_generator():
+        _active_stream_stops.add(stop_event)
+        stream_finished = False
         try:
             if stop_event and stop_event.is_set():
                 return
@@ -2077,7 +2078,7 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                     if research_question(req.message) and len(_independent_goals) == 1:
                         yield 'data: ' + json.dumps({'type':'task_progress','text':'Sources check kar rahi hoon.'}) + '\n\n'
                     import re
-                    if re.search(r'\bcss\b', req.message, re.I) and re.search(r'\b(rewrite|update|badlo|edit)\b',req.message,re.I):
+                    if re.search(r'\bcss\b', req.message, re.I) and re.search(r'\b(rewrite|update|badlo|edit|improve|enhance|polish|fix|style)\b',req.message,re.I):
                         yield 'data: ' + json.dumps({'type':'task_progress','text':'Saved project aur uski CSS check kar rahi hoon.'}) + '\n\n'
                     # Router may call Groq (network I/O) — run in thread pool
                     def _route_stream():
@@ -2161,7 +2162,11 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                             except _queue.Empty:
                                 if stop_event and stop_event.is_set():
                                     return
-                                if time.monotonic() - idle_started >= 120:
+                                _idle_elapsed = time.monotonic() - idle_started
+                                if _idle_elapsed >= 120:
+                                    if _orch_thread.is_alive() and _idle_elapsed < 420:
+                                        yield 'data: {"type":"progress","status":"RUNNING"}\n\n'
+                                        continue
                                     if stop_event:
                                         stop_event.set()
                                     break
@@ -2201,6 +2206,7 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                             elif etype in ("clarification_needed", "security_blocked"):
                                 message = event.get("question") or event.get("message") or "User input required."
                                 yield f"data: {json.dumps({'type': 'needs_user', 'message': message})}\n\n"
+                                stream_finished = True
                                 yield f"data: {json.dumps({'type': 'done', 'success': False, 'status': 'NEEDS_USER', 'full_text': message, 'provider': 'nova_master_planner'})}\n\n"
                                 return
                             elif etype == "error":
@@ -2210,12 +2216,14 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                 logger.info(f"STREAM [{req.session_id}] master planner done: {summary}")
                                 final_speak = event.get("full_text") or event.get("text") or (all_speaks[-1] if all_speaks else "Task ka verified result available nahi hai.")
                                 _record_memory_and_turn(req.session_id or "default", req.message, final_speak, actions=all_actions)
+                                stream_finished = True
                                 yield f"data: {json.dumps({'type': 'done', 'success': event.get('success') is True, 'full_text': final_speak, 'provider': event.get('provider', 'nova_master_planner'), 'certificate': event.get('certificate') or certificate, 'summary': summary, 'goals': event.get('goals', []), 'status': event.get('status') or ('SUCCESS' if event.get('success') is True else 'INCOMPLETE')})}\n\n"
                                 return
 
                         # Exhaustion or timeout is not evidence of completion.
                         final_speak = "Task complete verify nahi hua. Progress saved ho sakti hai; result check karna baaki hai."
                         _record_memory_and_turn(req.session_id or "default", req.message, final_speak, actions=all_actions)
+                        stream_finished = True
                         yield f"data: {json.dumps({'type': 'done', 'success': False, 'status': 'INCOMPLETE', 'full_text': final_speak, 'provider': 'nova_master_planner', 'certificate': certificate})}\n\n"
                         return
 
@@ -2234,7 +2242,7 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                                    "vision_task", "memory_task",
                                    "code_task", "network_task",
                                    "system_control_task", "media_control",
-                                   "browser_action", "task_resume"):
+                                   "browser_action", "composite_action", "task_resume"):
 
                         _actual = (_route_result.get("plan_result") if _intent == "workspace_task" else _route_result.get("result")) or {}
                         _speak_text = _route_result.get("speak") or _actual.get("message") or (
@@ -2276,8 +2284,11 @@ async def chat_stream_endpoint(req: StreamChatRequest):
                         _skip_tts = _route_result.get('skip_tts', False) is True
                         if not _skip_tts:
                             yield f"data: {json.dumps({'type': 'sentence', 'text': _speak_text, 'index': 0, 'total': 1})}\n\n"
+                        if _actual.get("requires_user"):
+                            yield f"data: {json.dumps({'type': 'needs_user', 'message': _speak_text, 'error': _actual.get('error', '')})}\n\n"
                         _success = _actual.get("success") is True and all(a.get("success") is True for a in _ws_actions)
-                        yield f"data: {json.dumps({'type': 'done', 'full_text': _speak_text, 'provider': 'nova_router', 'success': _success, 'sources': _route_result.get('sources', []), 'skip_tts': _skip_tts})}\n\n"
+                        _status_str = "NEEDS_USER" if _actual.get("requires_user") else ("SUCCESS" if _success else "FAILED")
+                        yield f"data: {json.dumps({'type': 'done', 'full_text': _speak_text, 'provider': 'nova_router', 'success': _success, 'status': _status_str, 'sources': _route_result.get('sources', []), 'skip_tts': _skip_tts})}\n\n"
 
                         logger.info(
                             f"STREAM [{req.session_id}] routed → {_intent} "
@@ -2381,6 +2392,10 @@ async def chat_stream_endpoint(req: StreamChatRequest):
             }
             yield f"data: {json.dumps(error_payload)}\n\n"
             yield f"data: {json.dumps({'type': 'done', 'full_text': None, 'provider': 'error'})}\n\n"
+        finally:
+            if not stream_finished and stop_event:
+                stop_event.set()
+            _active_stream_stops.discard(stop_event)
 
     return StreamingResponse(
         event_generator(),
@@ -2398,12 +2413,21 @@ async def chat_stream_endpoint(req: StreamChatRequest):
 
 @app.post("/api/orchestrator/cancel", tags=["orchestrator"])
 def orchestrator_cancel():
-    """Cancel currently executing autonomous goal."""
+    """Cancel currently executing autonomous goal and active chat streams."""
+    cancelled_streams = 0
+    for ev in list(_active_stream_stops):
+        try:
+            ev.set()
+            cancelled_streams += 1
+        except Exception:
+            pass
     if _ORCHESTRATOR_AVAILABLE:
         orch = get_orchestrator()
         if orch:
             orch.cancel()
-            return {"success": True, "message": "Orchestrator cancellation requested"}
+            return {"success": True, "message": "Orchestrator cancellation requested", "cancelled_streams": cancelled_streams}
+    if cancelled_streams > 0:
+        return {"success": True, "message": "Active stream cancellation requested", "cancelled_streams": cancelled_streams}
     return {"success": False, "message": "Orchestrator not available"}
 
 

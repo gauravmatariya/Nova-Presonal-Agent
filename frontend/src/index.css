@@ -66,8 +66,6 @@ body {
   height: 100dvh;
 }
 
-body.hologram-mode,
-body.hologram-mode #root,
 body.wake-overlay-mode,
 body.wake-overlay-mode #root,
 html.wake-overlay-mode {

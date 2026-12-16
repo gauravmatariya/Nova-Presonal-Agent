@@ -38,9 +38,11 @@
 .nova-stage .nova-panel:has(#research-reader:not([hidden])) {width:min(680px,94vw);background:linear-gradient(115deg,#c09776,#63526e 52%,#8c789d);border-radius:22px}
 .nova-panel:has(#research-reader:not([hidden])) .nova-surface {padding:14px clamp(16px,4vw,28px) 17px;gap:10px;border-radius:21px;background:linear-gradient(148deg,#30272e,#201c27 52%,#272030)}
 .nova-panel:has(#research-reader:not([hidden])) .nova-caption {display:none}
-#research-reader {grid-column:1/-1;max-height:calc(100vh - 216px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#746276 transparent;padding-right:8px;user-select:text}
+#research-reader {grid-column:1/-1;max-height:calc(100vh - 188px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#746276 transparent;padding-right:8px;user-select:text}
 #research-reader h2 {font:500 30px/1.2 Georgia,serif;color:#fff1e3;margin:6px 0 14px}
 #research-answer {white-space:pre-line;overflow-wrap:anywhere;color:#f4eff5;font:400 17px/1.58 "Segoe UI",sans-serif}
+#research-reader.answer-only h2 {font-size:13px;margin:0 0 4px;color:#d4bca7}
+#research-reader.answer-only #research-answer {font-size:14px;line-height:1.42}
 #research-reader h3 {font:600 13px/1.4 "Segoe UI",sans-serif;color:#d4bca7;margin:21px 0 6px}
 #research-sources>div {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:9px 0;border-top:1px solid #ffffff18;font:500 13px/1.4 "Segoe UI",sans-serif}
 #research-sources small {display:block;color:#c6b6ca;font-size:11px;margin-bottom:2px}

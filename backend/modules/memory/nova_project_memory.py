@@ -89,8 +89,12 @@ class ProjectRecord:
     # Application/Environment
     last_opened_application: str = ""        # "vscode", "chrome", etc.
 
-    # Session
+    # Session & user isolation
     session_id: str = ""
+    owner_id: str = ""
+    last_brief: str = ""
+    acceptance_criteria: List[str] = field(default_factory=list)
+    file_fingerprints: Dict[str, str] = field(default_factory=dict)
 
     # Timestamps
     created_at: float = field(default_factory=time.time)
@@ -202,10 +206,25 @@ class ProjectMemoryStore:
                         verified_results    TEXT DEFAULT '[]',
                         last_opened_application TEXT DEFAULT '',
                         session_id          TEXT DEFAULT '',
+                        owner_id            TEXT DEFAULT '',
+                        last_brief          TEXT DEFAULT '',
+                        acceptance_criteria TEXT DEFAULT '[]',
+                        file_fingerprints   TEXT DEFAULT '{}',
                         created_at          REAL NOT NULL,
                         updated_at          REAL NOT NULL
                     )
                 """)
+                existing_cols = {
+                    row[1] for row in conn.execute("PRAGMA table_info(nova_projects)").fetchall()
+                }
+                for col, ddl in (
+                    ("owner_id", "TEXT DEFAULT ''"),
+                    ("last_brief", "TEXT DEFAULT ''"),
+                    ("acceptance_criteria", "TEXT DEFAULT '[]'"),
+                    ("file_fingerprints", "TEXT DEFAULT '{}'"),
+                ):
+                    if col not in existing_cols:
+                        conn.execute(f"ALTER TABLE nova_projects ADD COLUMN {col} {ddl}")
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS idx_projects_name
                     ON nova_projects(name)
@@ -245,8 +264,9 @@ class ProjectMemoryStore:
                         artifacts, completed_tasks, pending_tasks,
                         known_failures, verified_results,
                         last_opened_application, session_id,
+                        owner_id, last_brief, acceptance_criteria, file_fingerprints,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(project_id) DO UPDATE SET
                         name = excluded.name,
                         project_type = excluded.project_type,
@@ -270,6 +290,10 @@ class ProjectMemoryStore:
                         verified_results = excluded.verified_results,
                         last_opened_application = excluded.last_opened_application,
                         session_id = excluded.session_id,
+                        owner_id = CASE WHEN excluded.owner_id != '' THEN excluded.owner_id ELSE nova_projects.owner_id END,
+                        last_brief = CASE WHEN excluded.last_brief != '' THEN excluded.last_brief ELSE nova_projects.last_brief END,
+                        acceptance_criteria = CASE WHEN excluded.acceptance_criteria != '[]' THEN excluded.acceptance_criteria ELSE nova_projects.acceptance_criteria END,
+                        file_fingerprints = CASE WHEN excluded.file_fingerprints != '{}' THEN excluded.file_fingerprints ELSE nova_projects.file_fingerprints END,
                         updated_at = excluded.updated_at
                 """, (
                     project.project_id, project.name, project.project_type,
@@ -289,6 +313,10 @@ class ProjectMemoryStore:
                     json.dumps(project.known_failures),
                     json.dumps(project.verified_results),
                     project.last_opened_application, project.session_id,
+                    project.owner_id or os.environ.get("NOVA_USER_ID", ""),
+                    project.last_brief,
+                    json.dumps(project.acceptance_criteria),
+                    json.dumps(project.file_fingerprints),
                     project.created_at, project.updated_at,
                 ))
                 selected_session = project.session_id if active_session is None else active_session
@@ -348,15 +376,22 @@ class ProjectMemoryStore:
                 logger.debug("[PROJECT_MEMORY] find_by_goal error: %s", e)
                 return None
 
-    def get_recent(self, limit: int = 5) -> List[ProjectRecord]:
-        """Returns most recently updated projects."""
+    def get_recent(self, limit: int = 5, owner_id: Optional[str] = None) -> List[ProjectRecord]:
+        """Returns most recently updated projects scoped by owner_id when set."""
+        active_owner = os.environ.get("NOVA_USER_ID", "") if owner_id is None else owner_id
         with self._lock:
             try:
                 conn = self._connect()
-                rows = conn.execute(
-                    "SELECT * FROM nova_projects ORDER BY updated_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+                if active_owner:
+                    rows = conn.execute(
+                        "SELECT * FROM nova_projects WHERE (owner_id = '' OR owner_id = ?) ORDER BY updated_at DESC LIMIT ?",
+                        (active_owner, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM nova_projects ORDER BY updated_at DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
                 conn.close()
                 return [self._row_to_project(row) for row in rows]
             except Exception as e:
@@ -496,6 +531,10 @@ class ProjectMemoryStore:
             verified_results=_loads(row["verified_results"], []),
             last_opened_application=row["last_opened_application"] or "",
             session_id=row["session_id"] or "",
+            owner_id=row["owner_id"] if "owner_id" in row.keys() and row["owner_id"] else "",
+            last_brief=row["last_brief"] if "last_brief" in row.keys() and row["last_brief"] else "",
+            acceptance_criteria=_loads(row["acceptance_criteria"], []) if "acceptance_criteria" in row.keys() else [],
+            file_fingerprints=_loads(row["file_fingerprints"], {}) if "file_fingerprints" in row.keys() else {},
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

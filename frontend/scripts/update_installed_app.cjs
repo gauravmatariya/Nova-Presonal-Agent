@@ -11,7 +11,8 @@ const asar = require('@electron/asar');
 
 const workspaceRoot = path.resolve(__dirname, '..', '..');
 const frontendRoot = path.resolve(__dirname, '..');
-const installedAppDir = 'C:\\Users\\gaura\\AppData\\Local\\Programs\\frontend';
+const os = require('os');
+const installedAppDir = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Nova');
 const installedResourcesDir = path.join(installedAppDir, 'resources');
 const installedAsarPath = path.join(installedResourcesDir, 'app.asar');
 const installedExePath = path.join(installedAppDir, 'Nova.exe');
@@ -147,7 +148,7 @@ async function main() {
     fs.unlinkSync(newAsarPath);
   }
 
-  await asar.createPackageWithOptions(tempExtractDir, newAsarPath, { unpack: '**/*.vrm' });
+  await asar.createPackageWithOptions(tempExtractDir, newAsarPath, {});
   console.log(`Repacked new app.asar successfully (${(fs.statSync(newAsarPath).size / 1024 / 1024).toFixed(2)} MB).`);
 
   // Clean staging

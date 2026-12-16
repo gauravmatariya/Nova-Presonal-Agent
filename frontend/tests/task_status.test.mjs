@@ -117,3 +117,19 @@ test('typed audio starts only on playback and keeps Live Mode off', async () => 
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(events,['IDLE','start','speaking','ENDING','done']);
 });
+
+test('askBrainStream forwards needs_user and event.error causes cleanly', async t => {
+  const errs = [], prompts = [];
+  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/health') ? new Response() :
+    new Response(encode([
+      { type: 'needs_user', message: 'Click fullscreen button on player.' },
+      { type: 'error', error: 'Player blocked without user gesture.' },
+    ])));
+  const ok = await askBrainStream('test', {
+    onNeedsUser: msg => prompts.push(msg),
+    onError: msg => errs.push(msg),
+  });
+  assert.equal(ok, false);
+  assert.deepEqual(prompts, ['Click fullscreen button on player.']);
+  assert.deepEqual(errs, ['Player blocked without user gesture.']);
+});

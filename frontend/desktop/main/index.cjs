@@ -1,20 +1,11 @@
-const { app, BrowserWindow, Tray, Menu, globalShortcut, protocol, net, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 const { startPythonBackend, stopPythonBackend, waitForBackendReady } = require('../services/python_backend.cjs');
 const { createMainWindow } = require('../window/index.cjs');
-const { createHologramWindow } = require('../window/hologram.cjs');
 const { createWakeBackgroundWindow, destroyWakeBackgroundWindow, disableWake, enableWake, resetWakeToStandby } = require('../window/wake_background.cjs');
 const { createWakeOverlayWindow, destroyWakeOverlayWindow, hideWakeOverlay } = require('../window/wake_overlay.cjs');
 const {createWakeVisibility,mainIsVisible} = require('../services/wake_visibility.cjs');
 const { registerIpcHandlers } = require('../ipc/index.cjs');
-
-
-
-// Register custom protocol for local asset loading
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'nova', privileges: { secure: true, standard: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
-]);
-
 // Keep the previous installation's Chromium profile untouched.
 if (app.isPackaged) {
   const runtime = path.join(app.getPath('appData'),'NovaAccounts','runtime');
@@ -123,19 +114,6 @@ if (!gotTheLock) {
       console.warn('[Nova Shutdown] Error stopping python backend:', e.message);
     }
 
-    // 6. Destroy Hologram auxiliary window and all other browser windows
-    try {
-      if (app.__novaHologram) {
-        const hw = app.__novaHologram.getWindow();
-        if (hw && !hw.isDestroyed()) {
-          hw.removeAllListeners('close');
-          hw.destroy();
-        }
-      }
-    } catch (e) {
-      console.warn('[Nova Shutdown] Error destroying hologram window:', e.message);
-    }
-
     try {
       BrowserWindow.getAllWindows().forEach((win) => {
         if (!win.isDestroyed()) {
@@ -237,37 +215,6 @@ if (!gotTheLock) {
     // Pass UserData to backend
     delete process.env.NOVA_USER_DATA;
 
-    // Register nova:// handler — serves static assets including nova.vrm
-    // In dev: serves from public/ directory
-    // In prod: serves from app.asar.unpacked/ (asarUnpack extracts large binaries to disk)
-    //          with fallback to the ASAR-embedded dist/ path
-    protocol.handle('nova', async (request) => {
-      const { pathToFileURL } = require('url');
-      const fs = require('fs');
-      const url = request.url.replace(/^nova:\/\//, '').replace(/^\/+/, '').split('?')[0];
-      const { isDev } = require('../config/index.cjs');
-
-      if (!/^[a-z0-9_./-]+$/i.test(url) || url.includes('..')) return new Response(null,{status:403});
-      if (isDev) {
-        const devPath = path.join(__dirname, '..', '..', 'public', url);
-        return net.fetch(pathToFileURL(devPath).toString());
-      }
-
-      // Production: check app.asar.unpacked first (dist or public)
-      const unpackedDist = path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', url);
-      if (fs.existsSync(unpackedDist)) {
-        return net.fetch(pathToFileURL(unpackedDist).toString());
-      }
-      const unpackedPublic = path.join(process.resourcesPath, 'app.asar.unpacked', 'public', url);
-      if (fs.existsSync(unpackedPublic)) {
-        return net.fetch(pathToFileURL(unpackedPublic).toString());
-      }
-
-      // Fallback: inside ASAR
-      const asarPath = path.join(__dirname, '..', '..', 'dist', url);
-      return net.fetch(pathToFileURL(asarPath).toString());
-    });
-    
     // Enable speech and media capabilities
     app.commandLine.appendSwitch('enable-speech-dispatcher');
 
@@ -497,9 +444,6 @@ if (!gotTheLock) {
         if (action === 'session') return null;
         throw Error('Application shutting down.');
       }
-      if (active && event.sender === hologramWindow?.webContents && trusted(event.sender)) {
-        if (action === 'session') return accounts.request('session');
-      }
       if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !trusted(event.sender)) throw Error('Access denied.');
       const result = sequence.then(()=>handleAccount(action,data));
       sequence = result.catch(()=>{});
@@ -517,6 +461,7 @@ if (!gotTheLock) {
         if (!mainWindow.isVisible()) mainWindow.show();
         wakeVisibility.sync();
         mainWindow.focus();
+        updates?.onWindowShown?.();
         updateTray();
         return;
       }
@@ -525,120 +470,18 @@ if (!gotTheLock) {
       console.log('[Nova] Lazily creating main window on user request');
       mainWindow = createMainWindow();
       wakeVisibility.watch(mainWindow);
+      mainWindow.on('show', () => updates?.onWindowShown?.());
+      mainWindow.on('restore', () => updates?.onWindowShown?.());
+      mainWindow.webContents.on('did-finish-load', () => updates?.onWindowShown?.());
 
       mainWindow.webContents.on('console-message', (event, level, message) => {
         console.log(`[Renderer] ${message}`);
-      });
-
-      // Sync hologram state when main window is created late
-      mainWindow.webContents.on('did-finish-load', () => {
-        if (hologramVisible && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('hologram:stateChanged', hologramVisible);
-        }
       });
     };
 
     // Expose lazy main window opener & getter globally for IPC handlers
     app.__novaOpenMainWindow = openMainWindow;
     app.__novaGetMainWindow = () => mainWindow;
-
-    // 3b. Setup Authoritative Hologram Presentation Manager
-    let hologramWindow = null;
-    let hologramVisible = false;
-    let isHologramToggling = false;
-
-    const notifyHologramState = (visible) => {
-      hologramVisible = visible;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('hologram:stateChanged', visible);
-      }
-      if (tray && !tray.isDestroyed()) {
-        tray.setContextMenu(buildContextMenu());
-      }
-    };
-
-    const getOrCreateHologramWindow = () => {
-      if (hologramWindow && !hologramWindow.isDestroyed()) {
-        return hologramWindow;
-      }
-      hologramWindow = createHologramWindow({
-        onCrash: (details) => {
-          console.warn('[Nova] Hologram renderer process crashed (isolated from Nova Core):', details);
-          hologramWindow = null;
-          notifyHologramState(false);
-        },
-        onClosed: () => {
-          console.log('[Nova] Hologram window closed');
-          hologramWindow = null;
-          notifyHologramState(false);
-        }
-      });
-      return hologramWindow;
-    };
-
-    const hologramManager = {
-      getState: () => ({
-        visible: hologramVisible && hologramWindow && !hologramWindow.isDestroyed() && hologramWindow.isVisible()
-      }),
-      show: async () => {
-        if (!active) return false;
-        if (isHologramToggling) return hologramVisible;
-        isHologramToggling = true;
-        try {
-          const hw = getOrCreateHologramWindow();
-          hw.show();
-          notifyHologramState(true);
-          try {
-            hw.webContents.send('hologram:visibilityChanged', true);
-          } catch (_) {}
-          return true;
-        } catch (err) {
-          console.error('[Nova] Failed to show hologram:', err);
-          notifyHologramState(false);
-          return false;
-        } finally {
-          isHologramToggling = false;
-        }
-      },
-      hide: async () => {
-        if (isHologramToggling) return hologramVisible;
-        isHologramToggling = true;
-        try {
-          if (hologramWindow && !hologramWindow.isDestroyed()) {
-            try {
-              hologramWindow.webContents.send('hologram:visibilityChanged', false);
-            } catch (_) {}
-            hologramWindow.hide();
-          }
-          notifyHologramState(false);
-          return true;
-        } catch (err) {
-          console.error('[Nova] Failed to hide hologram:', err);
-          return false;
-        } finally {
-          isHologramToggling = false;
-        }
-      },
-      toggle: async () => {
-        if (isHologramToggling) return hologramVisible;
-        if (hologramVisible && hologramWindow && !hologramWindow.isDestroyed() && hologramWindow.isVisible()) {
-          const ok = await hologramManager.hide();
-          return !ok;
-        } else {
-          return await hologramManager.show();
-        }
-      },
-      setAlwaysOnTop: (flag) => {
-        if (hologramWindow && !hologramWindow.isDestroyed()) {
-          hologramWindow.setAlwaysOnTop(flag);
-        }
-      },
-      getWindow: () => {
-        return (hologramWindow && !hologramWindow.isDestroyed()) ? hologramWindow : null;
-      }
-    };
-
-    app.__novaHologram = hologramManager;
 
     // 4. Register IPC Handlers (pass null — main window is lazy now)
 
@@ -710,6 +553,9 @@ if (!gotTheLock) {
         if (stateData.taskState) {
           runtimeState.taskState = stateData.taskState;
           if (stateData.taskState === 'WORKING') runtimeState.statusLabel = 'Working';
+          else if (stateData.taskState === 'IDLE' && !runtimeState.isLive) {
+            runtimeState.statusLabel = isVoicePaused ? 'Paused' : 'Ready';
+          }
         }
       }
 
@@ -792,12 +638,6 @@ if (!gotTheLock) {
         },
         { type: 'separator' },
         {
-          label: hologramVisible ? 'Hide Nova Hologram' : 'Show Nova Hologram',
-          click: async () => {
-            await hologramManager.toggle();
-          }
-        },
-        {
           enabled: Boolean(active?.microphone && active?.background),
           label: '⚡ Show Nova Wake Visual (SHOW_NOVA_WAKE_UI)',
           click: () => {
@@ -863,6 +703,8 @@ if (!gotTheLock) {
       getMainWindow: () => mainWindow,
       isBusy: () => runtimeState.isLive || runtimeState.isSpeaking || runtimeState.isRecording ||
         runtimeState.taskState === 'WORKING',
+      isWindowVisible: () => mainIsVisible(mainWindow),
+      openMainWindow,
       onPhase: () => updateTray()
     });
     const startupUser = await accounts.request('session');

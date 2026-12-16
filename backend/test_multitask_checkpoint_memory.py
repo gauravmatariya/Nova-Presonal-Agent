@@ -260,3 +260,46 @@ def test_crash_mid_resume_keeps_unknown_step_out_of_future_dispatch(tmp_path):
         assert manager.task_store.get_task(key)["status"] == "INCOMPLETE"
         assert list(manager.resume_task(key))[-1]["status"] == "NEEDS_USER"
         orch.return_value.execute_graph.assert_called_once()
+
+
+def test_explicit_retry_resumes_failed_coding_graph_and_preserves_manual_edits(tmp_path):
+    from modules.nova_router import NovaRouter
+    manager = ResumeManager(TaskStore(tmp_path / "retry.db", tmp_path / "retry.json"))
+    ws = tmp_path / "NextStore"
+    ws.mkdir()
+    manual = ws / "manual_edit.txt"
+    manual.write_text("keep my manual edit", encoding="utf-8")
+
+    graph = TaskGraph(goal="Build Next.js storefront")
+    graph.context["session_id"] = "retry-sess"
+    node = TaskNode(
+        task_id="dev1",
+        description="Implement Next.js storefront",
+        tool="develop_project",
+        agent_id="developer_agent",
+        params={"workspace": str(ws), "preferred_stack": "nextjs", "test_command": "npm test", "build_command": "npm run build"},
+    )
+    node.status = "FAILED"
+    node.recovery_strategy = "ASK_USER"
+    node.actual_result = {"success": False, "error": "Dependency setup failed"}
+    graph.add(node)
+    manager.task_store.save_task(graph.task_id, graph.goal, "FAILED", graph.to_dict())
+
+    with patch("modules.nova_resume.get_resume_manager", return_value=manager):
+        router = NovaRouter.__new__(NovaRouter)
+        routed = router.route("phir se try karo", session_id="retry-sess")
+    assert routed["action"] == "resume_checkpoint"
+    assert routed["resume_task_id"] == graph.task_id
+
+    def finish(g):
+        n = g.nodes["dev1"]
+        assert n.params["workspace"] == str(ws)
+        assert n.params["preferred_stack"] == "nextjs"
+        n.mark_success({"success": True})
+        yield {"type": "done", "success": True}
+
+    with patch("modules.nova_orchestrator.get_orchestrator") as orch:
+        orch.return_value.execute_graph.side_effect = finish
+        events = list(manager.resume_task(graph.task_id, explicit_retry=True))
+    assert events[-1]["success"] is True
+    assert manual.read_text(encoding="utf-8") == "keep my manual edit"

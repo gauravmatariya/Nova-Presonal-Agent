@@ -310,6 +310,7 @@
         const sources = (data?.items || []).filter(item => /^https?:\/\//i.test(item.url || ''));
         if (reader && (data?.newTurn || data?.finalAnswer || data?.clearResearch || Array.isArray(data?.items))) reader.hidden = !(sources.length || data.finalAnswer);
         if ((sources.length || data?.finalAnswer) && reader?.querySelector) {
+          reader.classList.toggle('answer-only', !sources.length);
           reader.querySelector('h2').textContent = sources.length ? 'Research' : 'Nova';
           reader.querySelector('h3').hidden = !sources.length;
           document.getElementById('research-answer').textContent = data.text || '';

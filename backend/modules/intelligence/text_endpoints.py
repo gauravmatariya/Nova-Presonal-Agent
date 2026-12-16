@@ -21,7 +21,7 @@ def credentials(provider):
 def model_name(provider):
     return {
         "openrouter": os.getenv("OPENROUTER_MODEL") or "openrouter/free",
-        "gemini": os.getenv("NOVA_GEMINI_MODEL") or "gemini-flash-latest",
+        "gemini": os.getenv("NOVA_GEMINI_MODEL") or "gemini-3.1-flash-lite",
         "cloudflare": "@cf/meta/llama-3.1-8b-instruct",
     }[provider]
 

@@ -10,7 +10,12 @@ from langgraph.runtime import Runtime
 from langsmith import tracing_context
 
 from modules.agent_registry import AgentAssignmentPacket
-from modules.execution.task_result import checked_result, failure
+from modules.execution.task_result import (
+    build_handoff_metadata,
+    checked_result,
+    failure,
+    normalize_specialist_result,
+)
 
 
 class WorkflowState(str, Enum):
@@ -151,15 +156,38 @@ def execute(state: State, runtime: Runtime[Assignment]):
     job = runtime.context
     attempt_num = int(state.get("attempts", 0)) + 1
     task_state, history = _record_state(state.get("state_history"), WorkflowState.RUNNING)
+    packet = state["packet"]
+    ctx = packet.context if isinstance(getattr(packet, "context", None), dict) else {}
+    handoff = build_handoff_metadata(
+        state["task_id"],
+        original_request=ctx.get("original_request") or getattr(packet, "goal", ""),
+        parent_step=ctx.get("parent_step") or getattr(packet, "goal_id", ""),
+        session_id=ctx.get("session_id", ""),
+        project_id=ctx.get("project_id", ""),
+        browser_handle=ctx.get("browser_handle"),
+        dependencies=getattr(packet, "dependencies", None),
+        attempt=attempt_num,
+    )
 
     @tool(job.agent_id)
     def specialist(task_id: str) -> dict:
         """Execute the prepared Nova assignment bound to this task ID."""
-        if task_id != state["packet"].task_id:
+        if task_id != packet.task_id:
             raise ValueError("Unexpected task ID")
         if job.stop is not None and job.stop.is_set():
-            return failure(task_id, "PAUSED", "Interaction closed")
-        return job.adapter(state["packet"])
+            return failure(task_id, "PAUSED", "Interaction closed", retryable=False, handoff=handoff)
+        try:
+            raw = job.adapter(packet)
+        except Exception as exc:
+            raw = exc
+        return normalize_specialist_result(
+            task_id,
+            raw,
+            agent_id=job.agent_id,
+            source=f"agent_workflow:{job.agent_id}",
+            attempt=attempt_num,
+            handoff=handoff,
+        )
 
     result = specialist.invoke({"task_id": state["task_id"]})
     task_state, history = _record_state(history, WorkflowState.VERIFYING)
@@ -191,7 +219,9 @@ def verify(state: State, runtime: Runtime[Assignment]):
 
     status_u = str(result.get("status", "")).upper()
     if (status_u in _NON_RETRYABLE_STATUSES or result.get("requires_user")
-            or result.get("requires_confirmation") or (job.stop is not None and job.stop.is_set())):
+            or result.get("requires_confirmation")
+            or (result.get("retryable") is False and job.recover is None)
+            or (job.stop is not None and job.stop.is_set())):
         mapped = WorkflowState.WAITING_FOR_USER if (
             result.get("requires_user") or result.get("requires_confirmation")
         ) and status_u not in _NON_RETRYABLE_STATUSES else map_task_status(status_u or "FAILED")

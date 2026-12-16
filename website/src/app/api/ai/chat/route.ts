@@ -1,6 +1,209 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, verify } from "node:crypto";
 
+import { MongoClient, type Collection } from "mongodb";
+
+import { BlobError, BlobPreconditionFailedError, get, put } from "@vercel/blob";
+
+export const maxDuration = 60;
+
+type LimitRecord = { used: number; until: number };
+type Ledger = { counters: Record<string, LimitRecord>; proofs: Record<string,number> };
+type PrivateStoreAuth = { oidcToken?: string; token?: string };
+
+const REQ_CONTEXT_SYMBOL = Symbol.for("@vercel/request-context");
+
+function normalizeStoreId(storeId: string): string {
+  return storeId.startsWith("store_") ? storeId.slice("store_".length) : storeId;
+}
+
+function resolvePrivateStoreAuth(storeId: string, reqHeaders?: Headers): PrivateStoreAuth | null {
+  const target = normalizeStoreId(storeId);
+  const dedicatedToken = process.env.NOVA_LIMITS_TOKEN?.trim();
+  if (dedicatedToken && dedicatedToken.split("_")[3] === target) {
+    return { token: dedicatedToken };
+  }
+  const ctx = (globalThis as Record<symbol, { get?: () => { headers?: Record<string, string | undefined> } }>)[REQ_CONTEXT_SYMBOL]?.get?.();
+  const oidcToken = ctx?.headers?.["x-vercel-oidc-token"]?.trim()
+    || reqHeaders?.get("x-vercel-oidc-token")?.trim()
+    || process.env.VERCEL_OIDC_TOKEN?.trim();
+  if (oidcToken) return { oidcToken };
+  const rwToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (rwToken && rwToken.split("_")[3] === target) {
+    return { token: rwToken };
+  }
+  return null;
+}
+
+function isPutConflict(err: unknown, hadPrevious: boolean): boolean {
+  if (err instanceof BlobPreconditionFailedError) return true;
+  const e = err as { name?: string; code?: string; status?: number; message?: string; constructor?: { name?: string } };
+  const ctor = e?.constructor?.name || "";
+  const msg = String(e?.message || "");
+  if (e?.name === "BlobPreconditionFailedError" || ctor === "BlobPreconditionFailedError" ||
+      e?.code === "precondition_failed" || e?.status === 412 || e?.status === 409) {
+    return true;
+  }
+  if (/precondition failed|etag mismatch/i.test(msg)) return true;
+  if (!hadPrevious && (err instanceof BlobError || /^Blob/.test(ctor) || /^Blob/.test(String(e?.name || ""))) &&
+      /already exists|overwrite/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
+// Single private, bounded ledger for this small deployment. Conditional writes
+// serialize all workers. Never store audio, prompts, public keys or raw IPs.
+async function reservePrivate(
+  storeId: string,
+  keys: string[],
+  proof: string | undefined,
+  auth: PrivateStoreAuth,
+  reqSignal?: AbortSignal
+) {
+  const name = "gateway/limits-v1.json";
+  const timeoutSignal = AbortSignal.timeout(4500);
+  const abortSignal = reqSignal ? AbortSignal.any([reqSignal, timeoutSignal]) : timeoutSignal;
+  const options = {
+    access: "private" as const,
+    storeId,
+    abortSignal,
+    ...(auth.token ? { token: auth.token } : { oidcToken: auth.oidcToken }),
+  };
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const previous = await get(name, { ...options, useCache: false, headers: { "accept-encoding": "identity" } });
+    if (previous && previous.statusCode !== 200) throw Error("Unexpected ledger response");
+    const ifMatch = previous?.blob?.etag ? previous.blob.etag.replace(/^W\//i, "") : "";
+    if (previous && !ifMatch) throw Error("Missing ledger etag");
+    const parsed = previous ? (await new Response(previous.stream).json()) as Partial<Ledger> | null : null;
+    const data: Ledger = {
+      counters: parsed?.counters && typeof parsed.counters === "object" ? { ...parsed.counters } : {},
+      proofs: parsed?.proofs && typeof parsed.proofs === "object" ? { ...parsed.proofs } : {},
+    };
+    const now = Date.now();
+    for (const [key, record] of Object.entries(data.counters)) {
+      if (!record || typeof record.until !== "number" || record.until <= now) delete data.counters[key];
+    }
+    for (const [key, expires] of Object.entries(data.proofs)) {
+      if (typeof expires !== "number" || expires <= now) delete data.proofs[key];
+    }
+    if (proof && data.proofs[proof]) return NextResponse.json({ok:false,error:"Unauthorized gateway request."}, {status:401});
+    if (proof) data.proofs[proof] = now + 181000;
+    for (const key of keys) {
+      for (const window of [60000,86400000]) {
+        const counter = data.counters[key + ":" + window] ??= {used:0, until:now+window};
+        const cap = window === 60000 ? MAX_REQUESTS_PER_MINUTE : MAX_REQUESTS_PER_DAY;
+        if (counter.used >= cap) return NextResponse.json({ok:false,error:"Please retry shortly."},
+          {status:429,headers:{"Retry-After":String(Math.max(1, Math.ceil((counter.until-now)/1000)))}});
+        counter.used++;
+      }
+    }
+    if (Object.keys(data.counters).length > 12000 || Object.keys(data.proofs).length > 16384)
+      throw Error("Ledger capacity reached");
+    try {
+      await put(name, JSON.stringify(data), {
+        ...options, addRandomSuffix:false, contentType:"application/json",
+        ...(previous ? {allowOverwrite:true,ifMatch} : {allowOverwrite:false})
+      });
+      return null;
+    } catch (err) {
+      if (!isPutConflict(err, Boolean(previous)) || attempt === 11 || abortSignal.aborted) throw err;
+      await new Promise(r => setTimeout(r, 20 + Math.random() * Math.min(180, 35 * (attempt + 1))));
+    }
+  }
+  throw Error("Ledger busy");
+}
+
+interface GuardRecord { _id: string; expires: Date; count?: number }
+let shared: Promise<Collection<GuardRecord>> | undefined;
+
+async function connectGuard(uri: string) {
+  const client = new MongoClient(uri, {
+    maxPoolSize: 4, serverSelectionTimeoutMS: 2000, socketTimeoutMS: 3000,
+    connectTimeoutMS: 2000, waitQueueTimeoutMS: 2000, tls: true
+  });
+  try {
+    const table = client.db().collection<GuardRecord>("nova_gateway_limits_v1");
+    await table.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
+    return table;
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+}
+
+// Use a shared replay and quota ledger on Vercel. No prompts, audio or raw IPs.
+async function reserve(
+  ip: string,
+  id: string | undefined,
+  nonce: string,
+  speech: boolean,
+  reqHeaders?: Headers,
+  reqSignal?: AbortSignal
+) {
+  const kind = speech ? "speech" : "chat";
+  const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+  const keys = [kind + ":ip:" + digest(ip)];
+  if (id) keys.push(kind + ":device:" + digest(id));
+  const uri = process.env.MONGODB_URI?.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  const unavailable = (reason: string) => {
+    console.error("Gateway quota store unavailable",reason);
+    return NextResponse.json({ok:false,error:"Service temporarily unavailable."}, {status:503});
+  };
+  const limited = (seconds: number) => NextResponse.json(
+    {ok:false,error:"Please retry shortly."}, {status:429,headers:{"Retry-After":String(seconds)}});
+  const storeId = process.env.NOVA_LIMITS_STORE_ID?.trim();
+  if (storeId) {
+    const auth = resolvePrivateStoreAuth(storeId, reqHeaders);
+    if (!auth) return unavailable("missing-private-auth");
+    try { return await reservePrivate(storeId, keys, id ? digest(id + nonce) : undefined, auth, reqSignal); }
+    catch (err) {
+      const e = err as { name?: string; constructor?: { name?: string } };
+      const rawName = e?.name && e.name !== "Error" ? e.name : (e?.constructor?.name || "");
+      return unavailable(/^Blob[A-Za-z]+Error$/.test(rawName) ? rawName : "private-store");
+    }
+  }
+  if (!uri) {
+    if (process.env.VERCEL_ENV === "production") return unavailable("missing");
+    for (const key of keys) {
+      const rate = checkRateLimit(key);
+      if (!rate.allowed) return limited(rate.retryAfterSec || 60);
+    }
+    return null;
+  }
+  try {
+    const table = await (shared ??= connectGuard(uri).catch(e => { shared = undefined; throw e; }));
+    const now = Date.now();
+    if (id) {
+      try {
+        await table.insertOne({_id:"proof:" + digest(id + nonce),expires:new Date(now + 181000)});
+      } catch (err) {
+        if ((err as {code?: number})?.code === 11000)
+          return NextResponse.json({ok:false,error:"Unauthorized gateway request."}, {status:401});
+        throw err;
+      }
+    }
+    const counters = await Promise.all(keys.flatMap(key => [60000,86400000].map(async window => {
+      const end = (Math.floor(now/window) + 1) * window;
+      const row = await table.findOneAndUpdate(
+        {_id:key + ":" + window + ":" + end},
+        {$inc:{count:1},$setOnInsert:{expires:new Date(end)}},
+        {upsert:true,returnDocument:"after"});
+      if (!row?.count) throw new Error("Quota store unavailable");
+      const cap = window === 60000 ? MAX_REQUESTS_PER_MINUTE : MAX_REQUESTS_PER_DAY;
+      return row.count > cap ? Math.ceil((end-now)/1000) : 0;
+    })));
+    const retry = Math.max(...counters);
+    return retry ? limited(retry) : null;
+  } catch (err) {
+    const e = err as {name?:string;code?:unknown;message?:string};
+    const category = String(e.name ?? "").match(/^Mongo[A-Za-z]+Error$/)?.[0] ?? "failure";
+    const reason = ["ENOTFOUND","ETIMEOUT","ECONNREFUSED","EBADNAME","EAI_AGAIN","ENODATA"].find(code =>
+      String(e.message).includes(code)) ?? (Number.isInteger(e.code) ? e.code : "unavailable");
+    return unavailable(category + "-" + reason);
+  }
+}
+
 export const dynamic = "force-dynamic";
 
 interface ChatMessage {
@@ -108,7 +311,7 @@ function verifyDeviceSignature(
   const nonce = req.headers.get("x-nova-nonce") || "";
   const now = Math.floor(Date.now() / 1000);
   if (!/^[\w-]{43}$/.test(publicKey) || !/^[\w-]{86}$/.test(proof) ||
-      !/^\d{10}$/.test(ts) || Math.abs(now - Number(ts)) > 90 || !/^[a-f0-9]{32}$/.test(nonce)) {
+      !/^\d{10}$/.test(ts) || Math.abs(now - Number(ts)) >= 90 || !/^[a-f0-9]{32}$/.test(nonce)) {
     return { ok: false };
   }
   const raw = Buffer.from(publicKey, "base64url");
@@ -125,6 +328,7 @@ function verifyDeviceSignature(
   } catch {
     return { ok: false };
   }
+  if (process.env.NOVA_LIMITS_STORE_ID?.trim() || process.env.MONGODB_URI?.trim()) return { ok: true, id };
   for (const [k, expires] of recentProofs) if (expires <= now) recentProofs.delete(k);
   const token = id + nonce;
   if (recentProofs.has(token) || recentProofs.size >= 16384) return { ok: false };
@@ -158,7 +362,7 @@ function authorizedGatewayRequest(req: NextRequest, body: Buffer): { ok: boolean
   return { ok: bearer === sharedSecret || clientToken === sharedSecret };
 }
 
-async function transcribe(body: GatewayRequestBody, quotaKey: string) {
+async function transcribe(body: GatewayRequestBody, signal: AbortSignal) {
   const key = process.env.GROQ_API_KEY?.trim();
   if (!key) return NextResponse.json({ok:false}, {status:503});
   const wav = body.mime === "audio/wav";
@@ -169,7 +373,6 @@ async function transcribe(body: GatewayRequestBody, quotaKey: string) {
   const bytes = Buffer.from(body.audio, "base64");
   if (bytes.length < 44 || (wav ? bytes.toString("ascii",0,4) !== "RIFF" || bytes.toString("ascii",8,12) !== "WAVE"
       : bytes.readUInt32BE(0) !== 0x1a45dfa3)) return NextResponse.json({ok:false}, {status:400});
-  if (!checkRateLimit("speech/" + quotaKey).allowed) return NextResponse.json({ok:false}, {status:429});
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(bytes)],{type:wav ? "audio/wav" : "audio/webm"}), wav ? "speech.wav" : "speech.webm");
   form.append("model","whisper-large-v3-turbo");
@@ -178,7 +381,7 @@ async function transcribe(body: GatewayRequestBody, quotaKey: string) {
   if (body.language === "hi" || body.language === "en") form.append("language", body.language);
   try {
     const result = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method:"POST",headers:{Authorization:"Bearer " + key},body:form,redirect:"error",signal:AbortSignal.timeout(5500),
+      method:"POST",headers:{Authorization:"Bearer " + key},body:form,redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(5500)]),
     });
     if (result.ok) {
       const json = await result.json();
@@ -247,7 +450,7 @@ async function callOpenAiCompatible(
   systemPrompt: string,
   temperature: number,
   maxTokens: number,
-  timeoutMs: number
+  timeoutMs: number, signal: AbortSignal
 ): Promise<string> {
   const fullMessages: ChatMessage[] = systemPrompt
     ? [{ role: "system", content: systemPrompt }, ...messages]
@@ -276,7 +479,7 @@ async function callOpenAiCompatible(
         max_tokens: maxTokens,
         stream: false,
       }),
-      signal: controller.signal,
+      redirect: "error", signal: AbortSignal.any([controller.signal, signal]),
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -296,10 +499,10 @@ async function callOpenAiCompatible(
   }
 }
 
-async function discoverGroqModels(apiKey: string): Promise<string[]> {
+async function discoverGroqModels(apiKey: string, signal: AbortSignal): Promise<string[]> {
   try {
     const res = await fetch("https://api.groq.com/openai/v1/models", {
-      signal: AbortSignal.timeout(1200),
+      redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(1200)]),
       headers: { Authorization: `Bearer ${apiKey}` },
     });
     if (!res.ok) return [];
@@ -312,11 +515,11 @@ async function discoverGroqModels(apiKey: string): Promise<string[]> {
   }
 }
 
-async function discoverGeminiModels(apiKey: string): Promise<string[]> {
+async function discoverGeminiModels(apiKey: string, signal: AbortSignal): Promise<string[]> {
   try {
     const res = await fetch(
       "https://generativelanguage.googleapis.com/v1beta/models",
-      { signal: AbortSignal.timeout(1200), headers: { "x-goog-api-key": apiKey } }
+      { redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(1200)]), headers: { "x-goog-api-key": apiKey } }
     );
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -338,7 +541,7 @@ async function callGemini(
   systemPrompt: string,
   temperature: number,
   maxTokens: number,
-  timeoutMs: number
+  timeoutMs: number, signal: AbortSignal
 ): Promise<string> {
   const contents = messages
     .filter((m) => m.role !== "system")
@@ -375,7 +578,7 @@ async function callGemini(
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify(payload),
-      signal: controller.signal,
+      redirect: "error", signal: AbortSignal.any([controller.signal, signal]),
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -433,25 +636,20 @@ export async function POST(req: NextRequest) {
     if (!auth.ok) {
       return NextResponse.json({ ok: false, error: "Unauthorized gateway request." }, { status: 401 });
     }
-    body = JSON.parse(bytes.toString("utf8")) as GatewayRequestBody;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid body");
-    if (body.task_type === "transcription") return transcribe(body, auth.rateKey || ip);
-    const rate = checkRateLimit(ip);
-    if (!rate.allowed) {
-      return NextResponse.json(
-        { ok: false, error: "Rate limit reached. Please retry shortly." },
-        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec || 60) } }
-      );
-    }
+    if (req.signal.aborted) return NextResponse.json({ok:false}, {status:499});
+    let decoded: unknown;
+    try { decoded = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)); }
+    catch { decoded = null; }
+    const speech = (decoded as GatewayRequestBody | null)?.task_type === "transcription";
+    // 1.0.5 never sent microphone audio. Never allow the compatibility ID here.
+    if (speech && !auth.rateKey) return NextResponse.json({ok:false}, {status:401});
+    const blocked = await reserve(ip, auth.rateKey, req.headers.get("x-nova-nonce") || "", speech, req.headers, req.signal);
+    if (blocked) return blocked;
+    if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) throw new Error("Invalid body");
+    body = decoded as GatewayRequestBody;
+    if (speech) return transcribe(body, req.signal);
     if (bytes.length > 256_000) return NextResponse.json({ok:false}, {status:413});
   } catch {
-    const rate = checkRateLimit(ip);
-    if (!rate.allowed) {
-      return NextResponse.json(
-        { ok: false, error: "Rate limit reached. Please retry shortly." },
-        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec || 60) } }
-      );
-    }
     return NextResponse.json({ ok: false, error: "Invalid JSON payload." }, { status: 400 });
   }
 
@@ -463,7 +661,7 @@ export async function POST(req: NextRequest) {
   const available = getConfiguredProviders();
   if (available.length === 0) {
     return NextResponse.json(
-      { ok: false, error: "Cloud AI gateway has no server-side provider keys configured yet." },
+      { ok: false, error: "Nova AI is temporarily unavailable. Please try again later." },
       { status: 503 }
     );
   }
@@ -481,14 +679,15 @@ export async function POST(req: NextRequest) {
     process.env.OPENROUTER_API_KEY?.trim() || (openaiRaw.startsWith("sk-or-") ? openaiRaw : "");
   const openaiKey = openaiRaw && !openaiRaw.startsWith("sk-or-") ? openaiRaw : "";
 
-  // Leave room for a fallback within the desktop client's 25 second timeout.
-  const deadline = Date.now() + 22_000;
+  // Give coding workflows a 50s total budget (and 24s per attempt) while keeping fast chat responsive.
   const normalizedTask = normalized.taskType;
+  const deadline = Date.now() + (normalizedTask === "coding" ? 50_000 : 22_000);
   let attempts = 0;
+  let quotaExceeded = false;
   function nextTimeout() {
     const remaining = deadline - Date.now();
     if (req.signal.aborted || remaining < 600 || ++attempts > 6) throw new Error("Request budget exhausted");
-    return Math.min(normalizedTask === "coding" ? 14500 : 9500, remaining);
+    return Math.min(normalizedTask === "coding" ? 24_000 : 9500, remaining);
   }
 
   for (const provider of order) {
@@ -513,17 +712,18 @@ export async function POST(req: NextRequest) {
               normalized.messages,
               normalized.systemPrompt,
               normalized.temperature,
-              normalized.maxTokens, nextTimeout()
+              normalized.maxTokens, nextTimeout(), req.signal
             );
             return NextResponse.json({ ok: true, reply, provider: "groq", model }, { status: 200 });
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Failed";
+            if (msg === "HTTP 429") quotaExceeded = true;
             if (!msg.includes("HTTP 404") && !msg.includes("400")) { discover = false; break; }
           }
         }
         if (attempts >= 6 || Date.now() >= deadline || req.signal.aborted) continue;
         if (!discover) continue;
-        const liveGroq = await discoverGroqModels(groqKey);
+        const liveGroq = await discoverGroqModels(groqKey, req.signal);
         for (const model of liveGroq.slice(0, 2)) {
           try {
             const reply = await callOpenAiCompatible(
@@ -533,10 +733,11 @@ export async function POST(req: NextRequest) {
               normalized.messages,
               normalized.systemPrompt,
               normalized.temperature,
-              normalized.maxTokens, nextTimeout()
+              normalized.maxTokens, nextTimeout(), req.signal
             );
             return NextResponse.json({ ok: true, reply, provider: "groq", model }, { status: 200 });
-          } catch {
+          } catch (err) {
+            if (err instanceof Error && err.message === "HTTP 429") { quotaExceeded = true; break; }
             // Try the next available provider without disclosing upstream errors.
           }
         }
@@ -545,9 +746,11 @@ export async function POST(req: NextRequest) {
       if (provider === "gemini" && geminiKey) {
         const candidates = [
           process.env.NOVA_GEMINI_MODEL?.trim(),
+          "gemini-3.1-flash-lite",
+          "gemini-3-flash-preview",
+          "gemini-flash-lite-latest",
           "gemini-2.5-flash",
           "gemini-2.5-flash-lite",
-          "gemini-2.0-flash",
         ].filter((x): x is string => Boolean(x));
         let discover = true;
         for (const model of [...new Set(candidates)]) {
@@ -558,17 +761,18 @@ export async function POST(req: NextRequest) {
               normalized.messages,
               normalized.systemPrompt,
               normalized.temperature,
-              normalized.maxTokens, nextTimeout()
+              normalized.maxTokens, nextTimeout(), req.signal
             );
             return NextResponse.json({ ok: true, reply, provider: "gemini", model }, { status: 200 });
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Failed";
+            if (msg === "HTTP 429") quotaExceeded = true;
             if (!msg.includes("HTTP 404")) { discover = false; break; }
           }
         }
         if (attempts >= 6 || Date.now() >= deadline || req.signal.aborted) continue;
         if (!discover) continue;
-        const liveGemini = await discoverGeminiModels(geminiKey);
+        const liveGemini = await discoverGeminiModels(geminiKey, req.signal);
         for (const model of liveGemini.slice(0, 2)) {
           try {
             const reply = await callGemini(
@@ -577,10 +781,11 @@ export async function POST(req: NextRequest) {
               normalized.messages,
               normalized.systemPrompt,
               normalized.temperature,
-              normalized.maxTokens, nextTimeout()
+              normalized.maxTokens, nextTimeout(), req.signal
             );
             return NextResponse.json({ ok: true, reply, provider: "gemini", model }, { status: 200 });
-          } catch {
+          } catch (err) {
+            if (err instanceof Error && err.message === "HTTP 429") { quotaExceeded = true; break; }
             // Try the next available provider without disclosing upstream errors.
           }
         }
@@ -595,7 +800,7 @@ export async function POST(req: NextRequest) {
           normalized.messages,
           normalized.systemPrompt,
           normalized.temperature,
-          normalized.maxTokens, nextTimeout()
+          normalized.maxTokens, nextTimeout(), req.signal
         );
         return NextResponse.json({ ok: true, reply, provider: "deepseek", model }, { status: 200 });
       }
@@ -616,10 +821,11 @@ export async function POST(req: NextRequest) {
               normalized.messages,
               normalized.systemPrompt,
               normalized.temperature,
-              normalized.maxTokens, nextTimeout()
+              normalized.maxTokens, nextTimeout(), req.signal
             );
             return NextResponse.json({ ok: true, reply, provider: "openrouter", model }, { status: 200 });
-          } catch {
+          } catch (err) {
+            if (err instanceof Error && err.message === "HTTP 429") { quotaExceeded = true; break; }
             // Try the next available provider without disclosing upstream errors.
           }
         }
@@ -634,15 +840,19 @@ export async function POST(req: NextRequest) {
           normalized.messages,
           normalized.systemPrompt,
           normalized.temperature,
-          normalized.maxTokens, nextTimeout()
+          normalized.maxTokens, nextTimeout(), req.signal
         );
         return NextResponse.json({ ok: true, reply, provider: "openai", model }, { status: 200 });
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message === "HTTP 429") quotaExceeded = true;
       // Try the next available provider without disclosing upstream errors.
     }
   }
 
+  if (req.signal.aborted) return NextResponse.json({ok:false}, {status:499});
+  if (quotaExceeded) return NextResponse.json({ok:false,error:"Service busy. Please retry shortly."},
+    {status:429,headers:{"Retry-After":"60"}});
   return NextResponse.json(
     { ok: false, error: "Upstream AI providers did not return a valid reply." },
     { status: 502 }

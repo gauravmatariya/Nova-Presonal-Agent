@@ -25,20 +25,17 @@ Section
   download:
   Delete "$5"
   DetailPrint "Downloading Nova ${VERSION} (${DOWNLOAD_MB} MB)..."
-  INetC::get /USERAGENT "Nova Online Setup" /TIMEOUT=30000 "${URL}" "$5" /END
+  ; INetC accepts separate timeouts in seconds. /RESUME belongs on the
+  ; original transfer so that retry retains the bytes already received.
+  INetC::get /USERAGENT "Nova Online Setup" /CONNECTTIMEOUT 30 /RECEIVETIMEOUT 60 \
+    /NOCOOKIES /CAPTION "Nova Online Setup" /POPUP "Nova ${VERSION} - ${DOWNLOAD_MB} MB" \
+    /CANCELTEXT "Cancel download" /QUESTION "Cancel this download and close Nova Setup?" \
+    /RESUME "Download interrupted. Check your connection and choose Retry to resume." \
+    "${URL}" "$5" /END
   Pop $0
   StrCmp $0 "Cancelled" cancelled
   StrCmp $0 "OK" verify
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Could not download Nova ($0). Check your internet connection and free disk space (~4 GB recommended), or use the offline installer." /SD IDCANCEL IDRETRY downloadResume
-  Goto cancelled
-
-  downloadResume:
-  DetailPrint "Resuming Nova ${VERSION} download..."
-  INetC::get /RESUME "" /USERAGENT "Nova Online Setup" /TIMEOUT=30000 "${URL}" "$5" /END
-  Pop $0
-  StrCmp $0 "Cancelled" cancelled
-  StrCmp $0 "OK" verify
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Could not finish downloading Nova ($0). Retry from the start or use the offline installer." /SD IDCANCEL IDRETRY download
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Could not download Nova ($0). Check your connection and free disk space (~4 GB recommended). Retry starts a fresh download. You can also use the offline installer." /SD IDCANCEL IDRETRY download
   Goto cancelled
 
   verify:
@@ -65,6 +62,7 @@ Section
   Goto cancelled
 
   verified:
+  DetailPrint "Download verified. Opening Nova Setup..."
   SetOutPath "$TEMP"
   ClearErrors
   ExecWait '"$5"' $6
@@ -76,7 +74,7 @@ Section
 
   launchFailed:
   System::Call 'kernel32::CloseHandle(p r3)'
-  MessageBox MB_OK|MB_ICONSTOP "Nova Setup could not open. Please use the offline installer." /SD IDOK
+  MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Nova Setup could not open. Retry to verify and open it again, or cancel and use the offline installer." /SD IDCANCEL IDRETRY verify
   cancelled:
   Delete "$5"
   SetErrorLevel 1

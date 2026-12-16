@@ -681,16 +681,26 @@ class BrowserAgent:
             return {"success": False, "error": str(e)}
 
     def extract_search_results(self, page=None, query: str = "", session_id: str = "default") -> List[Dict[str, Any]]:
-        """Extract top 5 results from active YouTube/Google search page and sync to ActiveContext."""
+        """Extract top 5 regular video results from active YouTube/Google search page and sync to ActiveContext."""
         from modules.nova_context_engine import get_active_context
+        ctx_obj = get_active_context(session_id)
+        if not query:
+            srl = getattr(ctx_obj, "current_search_results", None)
+            query = getattr(srl, "query", "") if srl else ""
         # A failed refresh must not leave the previous page selectable.
-        get_active_context(session_id).update_search_results([], query=query)
+        ctx_obj.update_search_results([], query=query)
         if self.interaction_closed():
             return []
         if self._use_existing_chrome():
             results = self._native_or_fallback('results', lambda: self.extract_search_results(page, query, session_id))
-            from modules.nova_context_engine import get_active_context
-            get_active_context(session_id).update_search_results(results, query=query)
+            ctx_obj = get_active_context(session_id)
+            srl = getattr(ctx_obj, "current_search_results", None)
+            page_rev = int(getattr(srl, "version", 0) or 0) + 1
+            for item in results:
+                item.setdefault("session_id", session_id)
+                item.setdefault("query", query)
+                item.setdefault("page_revision", page_rev)
+            ctx_obj.update_search_results(results, query=query)
             return results
         ctx = self._get_active_context()
         page = page or self._active_page or (ctx.pages[-1] if (ctx and ctx.pages) else None)
@@ -700,22 +710,31 @@ class BrowserAgent:
         try:
             url = page.url.lower()
             if "youtube.com" in url:
-                page.wait_for_selector('ytd-video-renderer #video-title, ytd-rich-item-renderer #video-title', timeout=8000)
+                page.wait_for_selector('ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title', timeout=8000)
                 raw_items = page.evaluate("""() => {
                     const items = [];
+                    const seen = new Set();
                     const nodes = document.querySelectorAll('ytd-video-renderer, ytd-rich-item-renderer');
-                    for (let i = 0; i < Math.min(nodes.length, 10); i++) {
+                    for (let i = 0; i < nodes.length && items.length < 10; i++) {
                         const node = nodes[i];
-                        const titleEl = node.querySelector('#video-title');
+                        if (node.closest('ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer, ytd-reel-shelf-renderer')) continue;
+                        if (node.querySelector('ytd-badge-supported-renderer[aria-label*="Sponsored"], [aria-label*="Sponsored"]')) continue;
+                        const titleEl = node.querySelector('a#video-title, #video-title');
                         const channelEl = node.querySelector('#channel-name, .ytd-channel-name');
-                        if (titleEl && titleEl.innerText.trim()) {
-                            items.push({
-                                title: titleEl.innerText.trim(),
-                                url: titleEl.href || (titleEl.getAttribute('href') ? 'https://www.youtube.com' + titleEl.getAttribute('href') : ''),
-                                author_or_channel: channelEl ? channelEl.innerText.trim() : '',
-                                snippet: ''
-                            });
-                        }
+                        const href = titleEl ? (titleEl.href || (titleEl.getAttribute('href') ? 'https://www.youtube.com' + titleEl.getAttribute('href') : '')) : '';
+                        if (!titleEl || !titleEl.innerText.trim() || !href.includes('/watch?v=')) continue;
+                        if (href.includes('/shorts/') || href.includes('/aclk') || href.includes('googleadservices')) continue;
+                        let vid = '';
+                        try { vid = new URL(href, 'https://www.youtube.com').searchParams.get('v') || ''; } catch (_) {}
+                        if (!vid || seen.has(vid)) continue;
+                        seen.add(vid);
+                        items.push({
+                            title: titleEl.innerText.trim(),
+                            url: href,
+                            video_id: vid,
+                            author_or_channel: channelEl ? channelEl.innerText.trim() : '',
+                            snippet: ''
+                        });
                     }
                     return items;
                 }""")
@@ -858,17 +877,72 @@ class BrowserAgent:
         elif action_low in ("pause", "pause_media", "play", "play_pause", "media_play", "media_pause", "media_toggle"):
             if page:
                 try:
-                    observation = page.evaluate("""async action => {
+                    expected_vid = str(params.get("expected_video_id") or "").strip()
+                    observation = page.evaluate("""async payload => {
+                        const { action, expectedVid } = payload;
+                        const locHref = location.href || '';
+                        if (expectedVid) {
+                            let curVid = '';
+                            try { curVid = new URL(locHref).searchParams.get('v') || ''; } catch (_) {}
+                            if (curVid && curVid !== expectedVid) {
+                                return { found: false, videoMismatch: true, expectedVid, curVid, url: locHref };
+                            }
+                        }
                         const media = document.querySelector('video, audio');
-                        if (!media) return {found: false};
+                        if (!media) {
+                            const hasConsent = /consent|sign in|before you continue/i.test(document.body?.innerText || '');
+                            return { found: false, consentBlocked: hasConsent, url: locHref };
+                        }
                         const pause = ['pause', 'pause_media', 'media_pause'].includes(action)
                             || (['play_pause', 'media_toggle'].includes(action) && !media.paused);
-                        if (pause) media.pause(); else await media.play();
-                        return {found: true, paused: media.paused, expectedPaused: pause,
-                                currentTime: media.currentTime, url: location.href};
-                    }""", action_low)
-                    verified = observation.get("found") is True and observation.get("paused") == observation.get("expectedPaused")
-                    result = {"success": verified, "action": action_low, "verified": verified, "observation": observation}
+                        const beforeTime = media.currentTime || 0;
+                        let gestureRequired = false;
+                        let playErr = '';
+                        if (pause) {
+                            media.pause();
+                        } else {
+                            try {
+                                await media.play();
+                            } catch (err) {
+                                playErr = String(err && err.name ? err.name : err);
+                                gestureRequired = playErr.includes('NotAllowedError');
+                            }
+                            await new Promise(r => setTimeout(r, 350));
+                        }
+                        const afterTime = media.currentTime || 0;
+                        const playing = !media.paused && (afterTime > beforeTime || media.readyState >= 2);
+                        return {
+                            found: true,
+                            paused: media.paused,
+                            playing,
+                            expectedPaused: pause,
+                            currentTime: afterTime,
+                            advanced: afterTime > beforeTime,
+                            gestureRequired,
+                            playErr,
+                            url: locHref,
+                        };
+                    }""", {"action": action_low, "expectedVid": expected_vid})
+                    verified = (
+                        observation.get("found") is True
+                        and observation.get("paused") == observation.get("expectedPaused")
+                        and (observation.get("expectedPaused") or observation.get("playing"))
+                    )
+                    result = {
+                        "success": verified,
+                        "action": action_low,
+                        "verified": verified,
+                        "observation": observation,
+                        "requires_user": bool(observation.get("gestureRequired") or observation.get("consentBlocked")),
+                    }
+                    if not verified:
+                        if observation.get("videoMismatch"):
+                            result["error"] = f"Active video '{observation.get('curVid')}' does not match selected video '{expected_vid}'"
+                        elif observation.get("gestureRequired") or observation.get("consentBlocked"):
+                            result["status"] = "NEEDS_USER"
+                            result["error"] = "Browser blocked autoplay or requires consent/sign-in click to play."
+                        else:
+                            result["error"] = observation.get("playErr") or "Media element did not enter requested playback state"
                 except Exception as e:
                     result = {"success": False, "verified": False, "error": str(e)}
             else:
@@ -894,22 +968,35 @@ class BrowserAgent:
         elif action_low in ("fullscreen", "toggle_fullscreen", "full_screen"):
             if page:
                 try:
-                    page.keyboard.press("f")
-                    result = {"success": True, "action": "fullscreen", "verified": True}
-                except Exception:
-                    pass
-            if not result.get("success"):
-                try:
-                    from modules.automation import get_automation_engine
-                    get_automation_engine().typer.press_key("f")
-                    result = {"success": True, "action": "fullscreen", "method": "sendkeys", "verified": True}
+                    already_fs = bool(page.evaluate("() => Boolean(document.fullscreenElement || document.webkitFullscreenElement)"))
+                    if not already_fs:
+                        fs_btn = page.locator(".ytp-fullscreen-button").first
+                        if fs_btn.count() > 0:
+                            fs_btn.click(timeout=2000)
+                        else:
+                            page.keyboard.press("f")
+                        page.wait_for_timeout(300)
+                    now_fs = bool(page.evaluate("() => Boolean(document.fullscreenElement || document.webkitFullscreenElement)"))
+                    result = {
+                        "success": now_fs,
+                        "action": "fullscreen",
+                        "fullscreen": now_fs,
+                        "verified": now_fs,
+                    }
+                    if not now_fs:
+                        result["requires_user"] = True
+                        result["status"] = "NEEDS_USER"
+                        result["error"] = "Fullscreen requires a direct browser gesture; click Fullscreen or press 'f' in the player."
                 except Exception as e:
-                    result = {"success": False, "error": str(e)}
+                    result = {"success": False, "verified": False, "fullscreen": False, "error": str(e)}
+            else:
+                result = {"success": False, "verified": False, "fullscreen": False, "error": "No controlled browser page for fullscreen"}
             try:
                 from modules.nova_context_engine import get_active_context
-                act_ctx = get_active_context()
-                act_ctx.current_media.fullscreen = not act_ctx.current_media.fullscreen
-                act_ctx.record_semantic_action("fullscreen", target="current_media", app="chrome", status="success" if result.get("success") else "failed")
+                act_ctx = get_active_context(params.get("session_id", "default"))
+                if result.get("verified"):
+                    act_ctx.current_media.fullscreen = True
+                act_ctx.record_semantic_action("fullscreen", target="current_media", app="chrome", status="success" if result.get("verified") else "failed")
             except Exception:
                 pass
             if session:

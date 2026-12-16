@@ -26,6 +26,9 @@ test('managedEnvironment strips inherited secrets and preserves session controls
     GITHUB_TOKEN: 'ghp_leak2',
     VERCEL_TOKEN: 'vercel_leak',
     NOVA_CLOUD_AI_TOKEN: 'gw_tok_leak',
+    NOVA_ALLOWED_DEVICES: 'private-list',
+    NOVA_REVOKED_DEVICES: 'private-list',
+    NOVA_UPDATE_PRIVATE_KEY: 'signing-key',
     OPENAI_MODEL: 'gpt-4o',
     ELEVENLABS_VOICE_ID: 'voice_leak',
   };
@@ -42,6 +45,7 @@ test('managedEnvironment strips inherited secrets and preserves session controls
     'CLOUDFLARE_ACCOUNT_ID', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL', 'MONGODB_URI',
     'MEMORY_ENCRYPTION_KEY', 'HF_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'VERCEL_TOKEN',
     'NOVA_CLOUD_AI_TOKEN', 'OPENAI_MODEL', 'ELEVENLABS_VOICE_ID',
+    'NOVA_ALLOWED_DEVICES', 'NOVA_REVOKED_DEVICES', 'NOVA_UPDATE_PRIVATE_KEY',
   ]) {
     assert.equal(k in out, false, `Expected ${k} to be stripped`);
   }

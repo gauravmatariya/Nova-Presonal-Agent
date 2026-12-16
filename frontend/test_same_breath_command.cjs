@@ -6,7 +6,7 @@ const html=fs.readFileSync(__dirname+'/public/wake_background.html','utf8');
 function fixture(){
   const timers=[],events=[];
   const state=vm.createContext({Date,Math,console:{log(){}},log(){},
-    isSpeaking:false,isPaused:false,isCommandCaptureActive:false,isLiveModeActive:false,
+    isSpeaking:false,isPaused:false,isTranscribing:false,isCommandCaptureActive:false,isLiveModeActive:false,
     lastWakeTime:0,DEBOUNCE_MS:2000,activeSessionId:null,waitingForPostWakeCommand:false,
     isCapturing:true,activePcm:['first command syllables'],preRoll:['pre-roll'],wakeWs:null,
     pendingWakeCommand:'',postWakeTimeout:null,
@@ -29,6 +29,13 @@ test('final recognized wake-plus-command dispatches once after the silence inter
   assert.equal(timers[0].ms,1500);timers[0].fn();timers[0].fn();
   const commands=events.filter(e=>e.channel==='wake:command-captured');
   assert.equal(commands.length,1);assert.equal(commands[0].data.command,'YouTube kholo');
+});
+test('active transcription owns dispatch when the wake timer expires',()=>{
+  const {state,events,timers}=fixture();
+  state.handleWakeDetected({rawText:'Nova YouTube kholo',sessionId:'busy',engine:'WEB_AUDIO_WHISPER'});
+  state.isTranscribing=true;
+  timers[0].fn();
+  assert.equal(events.filter(e=>e.channel==='wake:command-captured').length,0);
 });
 test('Close or a newer session invalidates the delayed same-breath command',()=>{
   const {state,events,timers}=fixture();

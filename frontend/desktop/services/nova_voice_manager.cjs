@@ -536,7 +536,7 @@ async function speak(text, onDone, options = {}) {
     if (options.sessionId && !options.progressOnly) wakeLifecycle.onSpeakingStart?.();
   };
   options.overlayBridge?.sendToOverlay?.('overlay:setState', {
-    state: options.isLiveMode ? 'LIVE_THINKING' : 'THINKING', command: cleanText
+    state: options.isLiveMode ? 'LIVE_SPEAKING' : 'RESPONDING', command: cleanText
   });
 
   const handleFinish = (success = true) => {

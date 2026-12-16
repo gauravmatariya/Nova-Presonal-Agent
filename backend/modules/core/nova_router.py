@@ -557,12 +557,33 @@ _WEB_SEARCH_PATTERNS = re.compile(
 # ══════════════════════════════════════════════════════════════════
 
 # Creation / Build verbs (Hinglish + English)
+_ROUTER_TYPOS = (
+    (re.compile(r"\bopne\b", re.I), "open"),
+    (re.compile(r"\bserch\b", re.I), "search"),
+    (re.compile(r"\breserch\b", re.I), "research"),
+    (re.compile(r"\bbaano\b|\bbanaoo\b", re.I), "banao"),
+    (re.compile(r"\bcomarce\b|\be-comarce\b|\becomarce\b", re.I), "ecommerce"),
+    (re.compile(r"\bkardo\b", re.I), "kar do"),
+    (re.compile(r"\bkholdo\b", re.I), "khol do"),
+    (re.compile(r"\bfull\s+screen\b", re.I), "fullscreen"),
+    (re.compile(r"\bdundo\b|\bdhundo\b", re.I), "dhoondo"),
+)
+
+
+def _normalize_router_typos(text: str) -> str:
+    """Normalize common Hinglish/English typing & ASR spelling errors for intent classification."""
+    t = str(text or "")
+    for pat, repl in _ROUTER_TYPOS:
+        t = pat.sub(repl, t)
+    return t
+
+
 _CREATION_VERBS = re.compile(
     r"\b("
     # Hinglish creation verbs
     r"bana[o]?|banana|bana\s+do|bana\s+de|bana\s+dena|bana\s+dijiye|"
     r"likho?|likhna|likh\s+do|likh\s+de|"
-    r"banado|banaiye|banaao|"
+    r"banado|banaiye|banaao|baano|"
     # Hinglish modification/fix/debug verbs
     r"fix\s+karo?|fix\s+kar\s+do|debug\s+karo?|theek\s+karo?|sudhar|sudharo?|"
     r"update\s+karo?|change\s+karo?|modify\s+karo?|add\s+karo?|"
@@ -669,7 +690,7 @@ def _is_creation_or_goal_intent(msg: str) -> bool:
       - "calculator kholo" → OPEN (pure open verb, no creation verb)
       - "Instagram kholo" → OPEN
     """
-    msg_lower = msg.lower()
+    msg_lower = _normalize_router_typos(msg).lower()
 
     has_creation_verb = bool(_CREATION_VERBS.search(msg_lower))
     if not has_creation_verb:
@@ -835,7 +856,7 @@ def _is_multi_step(msg: str) -> bool:
     spanning at least two different action domains or compound computer workflows.
     Single-action requests return False so they continue to use the fast path.
     """
-    msg_lower = msg.lower()
+    msg_lower = _normalize_router_typos(msg).lower()
 
     # Special case 1: Calculator with math operation
     if ("calculator" in msg_lower or "calculate" in msg_lower or "hisaab" in msg_lower) and any(
@@ -1479,6 +1500,16 @@ class NovaRouter:
         followup = self._handle_browser_followup(msg, session_id)
         if followup is not None:
             return followup
+        norm_low = _normalize_router_typos(msg).lower().strip().rstrip(".!?")
+        if re.fullmatch(
+            r"(?:(?:please|ab|dobara|dubara)\s+)*(?:(?:phir|fir|phirse)\s+se\s+(?:try|koshish|run|chalao|start)|"
+            r"try\s+again|retry|re-run)(?:\s+(?:karo|kar\s+do|kar|karna|it|this|that|task|project|website))?",
+            norm_low,
+        ):
+            return self._handle_task_resume(msg, target_app="", session_id=session_id)
+        composite_early = self._handle_composite_sequential_command(msg, session_id=session_id)
+        if composite_early is not None:
+            return composite_early
         # A named website preview must resolve before the conversation engine
         # expands "continue" into the original build goal and replays it.
         resume_match = re.fullmatch(r"(?:ab\s+)?([\w-]+)\s+(?:wala\s+|wali\s+|task\s+)?(?:continue|resume)(?:\s+karo)?", msg.lower())
@@ -2069,7 +2100,7 @@ class NovaRouter:
                         )
                         try:
                             from modules.nova_project_memory import get_project_memory_store, ProjectRecord
-                            get_project_memory_store().save_project(ProjectRecord(
+                            get_project_memory_store().save(ProjectRecord(
                                 name=resolved_folder_name,
                                 workspace_path=target_path,
                                 project_type="folder",
@@ -2702,11 +2733,17 @@ class NovaRouter:
 
     def _handle_browser_followup(self, message, session_id):
         """Resolve explicit browser controls before conversational goal expansion."""
-        msg = message.lower().strip().rstrip('.!?')
+        msg = _normalize_router_typos(message).lower().strip().rstrip('.!?')
         from modules.nova_context_engine import get_active_context
         context = get_active_context(session_id)
         repeat_target = None
-        if re.fullmatch(r"(?:aur(?: kar(?:o| do)?)?|aur scroll(?: karo)?|more|again|scroll more)", msg):
+        dir_aur = re.fullmatch(
+            r"(?:please\s+)?(?:thoda\s+|zyada\s+)?(?:aur\s+)+(neeche|niche|down|upar|up)(?:\s+(?:scroll\s+)?(?:karo|kar\s+do|jao|aao))?",
+            msg,
+        )
+        if dir_aur:
+            msg = "scroll " + ("up" if dir_aur.group(1) in ("up", "upar") else "down")
+        elif re.fullmatch(r"(?:aur(?: kar(?:o| do)?)?|aur scroll(?: karo)?|more|again|scroll more)", msg):
             previous = getattr(context, 'last_scroll_direction', None)
             repeat_target = getattr(context, 'last_scroll_target', None)
             if previous and repeat_target:
@@ -2714,6 +2751,8 @@ class NovaRouter:
             else:
                 return {'intent': 'browser_action', 'action': 'clarify_repeat', 'result': {'success': False},
                         'speak': 'Kya repeat karna hai? Scroll down ya scroll up bolo.'}
+        if re.fullmatch(r"(?:fullscreen|full\s*screen|badi\s+screen)(?:\s+me(?:in)?)?(?:\s+(?:karo|kar\s+do|laga\s+do|lagao|laga))?", msg):
+            return self._handle_media_control(message, session_id=session_id)
         if re.fullmatch(r"(?:volume|awaaz)(?: bhi)? (?:full|100(?: percent)?)(?: kar(?:o| do| dena))?", msg):
             from modules.browser_agent import get_browser_agent
             result = get_browser_agent().execute_browser_action('volume_full', {'session_id': session_id})
@@ -2721,8 +2760,12 @@ class NovaRouter:
                     'speak': 'Video volume full kar diya.' if result.get('success') else 'Video ka volume control verify nahi hua.'}
         if re.fullmatch(r"(?:pause|play|resume|stop video)(?: karo)?", msg):
             return self._handle_media_control('play' if msg.startswith('resume') else msg, session_id)
+        has_search_or_open = bool(
+            re.search(r"\b(?:youtube|chrome|google|spotify|search|dhoondo|khojo|open|kholo|khol)\b", msg)
+            or re.search(r"\b(?:fullscreen|badi\s+screen|volume|awaaz)\b", msg)
+        )
         ordinal = re.search(r"\b(first|pehla|pehli|1st|second|dusra|dusri|doosra|doosri|2nd|third|teesra|teesri|3rd|fourth|chautha|chauthi|4th|fifth|panchwa|panchwi|5th)\b", msg)
-        if ordinal and re.search(r"\b(video|result|wala|wali|play|open|kholo|chalao)\b", msg):
+        if ordinal and not has_search_or_open and re.search(r"\b(video|result|wala|wali|play|open|kholo|chalao)\b", msg):
             return self._handle_ordinal_selection(message, ordinal.group(1), session_id)
         scroll = re.fullmatch(r"(?:please\s+)?(?:(?:thoda|zyada)\s+)?(?:scroll(?:\s+(?:up|down|upar|neeche|niche))?|(?:thoda\s+)?(?:upar|neeche|niche)\s+scroll|page\s+(?:up|down))(?:\s+(?:thoda|zyada|aur))?(?:\s+(?:karo|kar do))?", msg)
         if scroll:
@@ -2794,18 +2837,25 @@ class NovaRouter:
             from modules.browser_agent import get_browser_agent
             ba = get_browser_agent()
             res = ba.execute_browser_action(action, {"session_id": session_id})
-            if not res.get("success") and (res.get("unsupported") or "not yet supported" in str(res.get("error", "")).lower()):
+            if (
+                not res.get("success")
+                and (res.get("unsupported") or "not yet supported" in str(res.get("error", "")).lower())
+                and not res.get("requires_user")
+            ):
                 raise RuntimeError("fallback_to_os_control")
         except Exception:
-            try:
-                if action in ("volume_up", "volume_down", "mute"):
+            if action in ("volume_up", "volume_down", "mute"):
+                try:
                     from modules.windows_voice_controls import volume_command
                     return volume_command(msg_low)
-                from modules.action_engine import get_action_engine
-                ae = get_action_engine()
-                res = ae.execute(action)
-            except Exception as e:
-                res = {"success": False, "error": str(e)}
+                except Exception as e:
+                    res = {"success": False, "error": str(e)}
+            else:
+                try:
+                    from modules.action_engine import get_action_engine
+                    res = get_action_engine().execute(action, {"session_id": session_id})
+                except Exception as e:
+                    res = {"success": False, "error": str(e)}
 
         if not res.get("success"):
             speak = "Media action verify nahi hua: " + str(res.get("error") or res.get("message") or "browser unavailable")
@@ -2821,7 +2871,14 @@ class NovaRouter:
         }
 
     # ── ORDINAL RESULT SELECTION HANDLER ──────────────────────────
-    def _handle_ordinal_selection(self, message: str, ordinal_kw: str, session_id: str = "default") -> dict:
+    def _handle_ordinal_selection(
+        self,
+        message: str,
+        ordinal_kw: str,
+        session_id: str = "default",
+        *,
+        include_fullscreen: bool = True,
+    ) -> dict:
         ord_map = {
             "first": 1, "pehla": 1, "pehli": 1, "1st": 1, "1": 1,
             "second": 2, "dusra": 2, "dusri": 2, "doosra": 2, "doosri": 2, "2nd": 2, "2": 2,
@@ -2832,17 +2889,22 @@ class NovaRouter:
         index = ord_map.get(ordinal_kw.lower().strip(), 1)
         # Reobserve results in this interaction instead of trusting stale result URLs.
         observed_results = []
+        extract_error = ""
         try:
             from modules.browser_agent import get_browser_agent
             observed_results = get_browser_agent().extract_search_results(session_id=session_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            extract_error = str(exc)
+            observed_results = []
+
         res = None
         target_url = None
+        selected_item = None
         try:
             item = next((item for item in observed_results if item.get('index') == index), None)
             if item and item.get('url') and not item['url'].endswith(f"&index={index}"):
                 target_url = item['url']
+                selected_item = item
         except Exception:
             pass
 
@@ -2850,14 +2912,54 @@ class NovaRouter:
             res = self._ctrl.open_website(target_url, allow_new_tab=False)
 
         if res is None:
-            res = {"success": False, "verified": False,
-                   "error": "No observed search result in this interaction. Search again first."}
+            if extract_error:
+                err_msg = f"Browser results could not be inspected ({extract_error}). Open/reconnect the search tab and try again."
+            elif observed_results and len(observed_results) < index:
+                err_msg = f"Only {len(observed_results)} eligible regular video(s) found on the current page; cannot select result {index}."
+            else:
+                err_msg = "No observed search result in this interaction. Search again first."
+            res = {"success": False, "verified": False, "error": err_msg, "observed_count": len(observed_results)}
 
-        if res and res.get('success') and re.search(r"\b(play|chalao|chala|lagao)\b", message, re.I):
+        selected_vid = ""
+        if selected_item:
+            selected_vid = str(selected_item.get("video_id") or "")
+            if not selected_vid and "v=" in str(target_url or ""):
+                import urllib.parse
+                selected_vid = urllib.parse.parse_qs(urllib.parse.urlsplit(target_url).query).get("v", [""])[0]
+
+        if res and res.get('success') and re.search(r"\b(play|chalao|chala|lagao|kardo)\b", _normalize_router_typos(message), re.I):
             from modules.browser_agent import get_browser_agent
-            playback = get_browser_agent().execute_browser_action('play', {'session_id': session_id})
-            res = {**res, 'success': playback.get('success') is True, 'playback': playback,
-                   'message': '' if playback.get('success') else 'Video opened but playback is not verified'}
+            play_params = {"session_id": session_id}
+            if selected_vid:
+                play_params["expected_video_id"] = selected_vid
+            playback = get_browser_agent().execute_browser_action('play', play_params)
+            ok = playback.get('success') is True
+            res = {
+                **res,
+                'success': ok,
+                'verified': ok and playback.get('verified', ok),
+                'video_id': selected_vid,
+                'selected_title': (selected_item or {}).get('title', ''),
+                'playback': playback,
+                'requires_user': bool(playback.get('requires_user')),
+                'status': playback.get('status') or ('COMPLETED' if ok else 'FAILED'),
+                'error': '' if ok else (playback.get('error') or 'Video opened but playback is not verified'),
+                'message': '' if ok else (playback.get('error') or 'Video opened but playback is not verified'),
+            }
+
+        if include_fullscreen and res and res.get('success') and re.search(r"\b(fullscreen|badi\s+screen)\b", _normalize_router_typos(message), re.I):
+            from modules.browser_agent import get_browser_agent
+            fs_res = get_browser_agent().execute_browser_action('fullscreen', {'session_id': session_id})
+            fs_ok = fs_res.get('success') is True and fs_res.get('verified', True) is True
+            res = {
+                **res,
+                'success': fs_ok,
+                'fullscreen': fs_ok,
+                'fullscreen_result': fs_res,
+                'requires_user': bool(res.get('requires_user') or fs_res.get('requires_user')),
+                'status': fs_res.get('status') or ('COMPLETED' if fs_ok else 'FAILED'),
+                'error': '' if fs_ok else (fs_res.get('error') or 'Video playing, but fullscreen could not be verified'),
+            }
 
         ordinal_str = "first" if index == 1 else ("second" if index == 2 else ("third" if index == 3 else f"{index}th"))
         speak = f"Ho gaya Boss! {ordinal_str.title()} video open kar diya. Enjoy karo! 🎬"
@@ -2956,17 +3058,54 @@ class NovaRouter:
             }
 
     # ── COMPOSITE SEQUENTIAL COMMAND HANDLER ──────────────────────
+    def _extract_composite_platform_search(self, norm_low: str) -> tuple[str, str]:
+        """Extract platform + clean search query without retaining control/playback words."""
+        platform = ""
+        for plat in ("youtube", "spotify", "amazon", "flipkart", "google"):
+            if re.search(rf"\b{re.escape(plat)}\b", norm_low):
+                platform = plat
+                break
+        if not platform or not re.search(r"\b(?:search|dhoondo|khojo|find)\b", norm_low):
+            return "", ""
+        clause = re.split(r"\b(?:and|aur|phir|then|uske\s+baad)\b", norm_low)[0]
+        m_pre = re.search(
+            rf"(?:.*?\b{re.escape(platform)}\b\s*(?:open|kholo|khol\s+do|launch|start)?\s*(?:karo|kar\s+do|karke|krke)?\s+)"
+            r"(?P<q>.+?)\s+(?:search|dhoondo|khojo|find)\b",
+            clause,
+        )
+        if m_pre:
+            q_raw = m_pre.group("q")
+        else:
+            m_post = re.search(
+                r"\b(?:search|dhoondo|khojo|find)(?:\s+for|\s+karo|\s+kar\s+do)?\s+(?P<q>.+?)"
+                r"(?:\s+(?:and|aur|phir|then|fullscreen|play|first|second|third|fourth|fifth|1st|2nd|3rd)\b|$)",
+                norm_low,
+            )
+            q_raw = m_post.group("q") if m_post else ""
+        q_clean = re.sub(
+            r"\b(?:mere\s+liye|please|nova|youtube|par|pe|mein|me|on|karo|kar\s+do|open|kholo|khol\s+do)\b",
+            " ",
+            q_raw,
+        )
+        q_clean = re.sub(r"\s+", " ", q_clean).strip(" ,.'\"")
+        return platform, q_clean
+
     def _handle_composite_sequential_command(self, message: str, session_id: str = "default") -> Optional[dict]:
         """
-        Detects and executes compound commands that contain multiple sequential operations.
-        Example: "Second wali achhi hai full screen me laga do aur volume increase kardena"
+        Detects and executes compound browser/media commands sequentially with dependency gating.
+        Supports both Open+Search+Play+Fullscreen chains and standalone Ordinal+Fullscreen+Volume chains.
         """
-        msg_low = message.lower().strip()
-        has_compound_marker = any(m in msg_low for m in [" aur ", " and ", " phir ", " then ", " ke baad ", " me laga do aur "])
-        ord_m = re.search(r"\b(first|pehla|pehli|1st|second|dusra|dusri|2nd|third|teesra|teesri|3rd|fourth|4th|fifth|5th)\s*(?:wali|wala|result|video)?", msg_low)
-        has_fullscreen = any(w in msg_low for w in ["full screen", "fullscreen", "badi screen"])
+        msg_low = _normalize_router_typos(message).lower().strip()
+        if self._FAST_NEGATION.search(msg_low) or _is_creation_or_goal_intent(msg_low):
+            return None
+        ord_m = re.search(
+            r"\b(first|pehla|pehli|1st|second|dusra|dusri|doosra|doosri|2nd|third|teesra|teesri|3rd|fourth|chautha|chauthi|4th|fifth|panchwa|panchwi|5th)\s*(?:wali|wala|result|video)?",
+            msg_low,
+        )
+        has_fullscreen = any(w in msg_low for w in ["fullscreen", "badi screen"])
         has_vol_up = any(w in msg_low for w in ["volume increase", "volume badhao", "awaaz badhao", "sound badhao", "increase volume"])
         has_vol_down = any(w in msg_low for w in ["volume decrease", "volume kam", "awaaz kam", "decrease volume"])
+        has_play = bool(re.search(r"\b(?:play|chalao|chala|lagao)\b", msg_low))
 
         # Case 2: Dismiss + Search: "Isko hatao aur koi South movie search karo"
         m_dismiss_search = re.search(r"\b(?:isko|ise|ye|yeh)?\s*(?:hatao|hata\s+do|band\s+karo|close\s+karo)\s+aur\s+(?:koi\s+)?(.+?)\s*(?:search\s+karo|chalao|dhoondo|lagao)\b", msg_low)
@@ -2980,55 +3119,145 @@ class NovaRouter:
                 pass
             return self._detect_search_or_action_intent(f"{new_query} search karo", session_id=session_id)
 
-        matched_ops = sum([bool(ord_m), has_fullscreen, (has_vol_up or has_vol_down)])
+        platform, query = self._extract_composite_platform_search(msg_low)
+        has_platform_search = bool(platform and query and len(query) > 1)
+        matched_ops = sum([bool(has_platform_search), bool(ord_m), has_fullscreen, (has_vol_up or has_vol_down)])
         if matched_ops < 2:
             return None
 
-        logger.info(f"[ROUTER] Composite sequential command detected: '{message}'")
+        logger.info(f"[ROUTER] Composite sequential command detected: '{message[:90]}'")
+        steps = []
         executed_actions = []
+        last_error = ""
+        requires_user = False
+        final_status = "COMPLETED"
+        all_ok = True
 
-        # Step 1: Ordinal click
-        if ord_m:
-            self._handle_ordinal_selection(message, ord_m.group(1), session_id=session_id)
-            executed_actions.append(f"{ord_m.group(1)} video")
-            import time
-            time.sleep(0.3)
+        # Step 0: Open platform + search clean query
+        if has_platform_search:
+            import urllib.parse
+            template = SEARCH_URL_MAP.get(platform, "https://www.google.com/search?q={query}")
+            search_url = template.replace("{query}", urllib.parse.quote_plus(query))
+            search_route = self._handle_search_on_platform(
+                platform=platform,
+                query=query,
+                search_url=search_url,
+                original_msg=message,
+                session_id=session_id,
+            )
+            s_res = search_route.get("result") or {}
+            s_ok = bool(s_res.get("success"))
+            steps.append({
+                "step": f"search:{platform}:{query}",
+                "success": s_ok,
+                "error": "" if s_ok else (s_res.get("error") or s_res.get("message") or f"{platform} search failed"),
+            })
+            if not s_ok:
+                all_ok = False
+                last_error = steps[-1]["error"]
+                if ord_m:
+                    steps.append({"step": f"select:{ord_m.group(1)}", "success": False, "blocked_by": f"search:{platform}", "error": f"Blocked: {last_error}"})
+                if has_fullscreen:
+                    steps.append({"step": "fullscreen", "success": False, "blocked_by": f"search:{platform}", "error": f"Blocked: {last_error}"})
+            else:
+                executed_actions.append(f"search '{query}' on {platform}")
 
-        # Step 2: Fullscreen
-        if has_fullscreen:
+        # Step 1: Ordinal click + playback verification
+        if all_ok and ord_m:
+            ord_kw = ord_m.group(1)
+            ord_route = self._handle_ordinal_selection(
+                message if has_play else f"{ord_kw} video play karo",
+                ord_kw,
+                session_id=session_id,
+                include_fullscreen=False,
+            )
+            o_res = ord_route.get("result") or {}
+            o_ok = bool(o_res.get("success"))
+            requires_user = requires_user or bool(o_res.get("requires_user"))
+            steps.append({
+                "step": f"select_play:{ord_kw}",
+                "success": o_ok,
+                "video_id": o_res.get("video_id", ""),
+                "error": "" if o_ok else (o_res.get("error") or o_res.get("message") or "Ordinal video playback failed"),
+            })
+            if not o_ok:
+                all_ok = False
+                last_error = steps[-1]["error"]
+                if o_res.get("requires_user"):
+                    final_status = "NEEDS_USER"
+                if has_fullscreen:
+                    steps.append({"step": "fullscreen", "success": False, "blocked_by": f"select_play:{ord_kw}", "error": f"Blocked: {last_error}"})
+            else:
+                executed_actions.append(f"{ord_kw} video play")
+
+        # Step 2: Verified Fullscreen
+        if all_ok and has_fullscreen:
             try:
                 from modules.browser_agent import get_browser_agent
-                get_browser_agent().execute_browser_action("fullscreen")
-                executed_actions.append("full screen")
-            except Exception:
-                pass
-            import time
-            time.sleep(0.2)
+                fs_res = get_browser_agent().execute_browser_action("fullscreen", {"session_id": session_id})
+            except Exception as exc:
+                fs_res = {"success": False, "verified": False, "error": str(exc)}
+            fs_ok = bool(fs_res.get("success") and fs_res.get("verified", True))
+            requires_user = requires_user or bool(fs_res.get("requires_user"))
+            steps.append({
+                "step": "fullscreen",
+                "success": fs_ok,
+                "verified": fs_ok,
+                "error": "" if fs_ok else (fs_res.get("error") or "Fullscreen verification failed"),
+            })
+            if not fs_ok:
+                all_ok = False
+                last_error = steps[-1]["error"]
+                if fs_res.get("requires_user"):
+                    final_status = "NEEDS_USER"
+            else:
+                executed_actions.append("fullscreen")
 
         # Step 3: Volume adjustment
-        if has_vol_up:
+        if all_ok and (has_vol_up or has_vol_down):
+            vol_act = "volume_up" if has_vol_up else "volume_down"
             try:
                 from modules.browser_agent import get_browser_agent
-                get_browser_agent().execute_browser_action("volume_up")
-                executed_actions.append("volume increase")
-            except Exception:
-                pass
-        elif has_vol_down:
-            try:
-                from modules.browser_agent import get_browser_agent
-                get_browser_agent().execute_browser_action("volume_down")
-                executed_actions.append("volume decrease")
-            except Exception:
-                pass
+                v_res = get_browser_agent().execute_browser_action(vol_act, {"session_id": session_id})
+            except Exception as exc:
+                v_res = {"success": False, "error": str(exc)}
+            v_ok = bool(v_res.get("success"))
+            steps.append({"step": vol_act, "success": v_ok, "error": "" if v_ok else v_res.get("error", "Volume update failed")})
+            if v_ok:
+                executed_actions.append("volume increase" if has_vol_up else "volume decrease")
+            else:
+                all_ok = False
+                last_error = steps[-1]["error"]
 
-        speak = f"Ho gaya Boss! {', '.join(executed_actions)} kar diya. Enjoy karo!"
+        if not all_ok and final_status == "COMPLETED":
+            final_status = "FAILED"
+
+        done_count = sum(1 for s in steps if s.get("success"))
+        if all_ok:
+            speak = f"Ho gaya Boss! {', '.join(executed_actions)} verify ho gaya. Enjoy karo!"
+        elif requires_user:
+            completed_txt = f"Done: {', '.join(executed_actions)}. " if executed_actions else ""
+            speak = f"{completed_txt}Action required ({done_count}/{len(steps)} steps): {last_error}"
+        else:
+            completed_txt = f"Completed: {', '.join(executed_actions)}. " if executed_actions else ""
+            speak = f"{completed_txt}Workflow ruk gaya ({done_count}/{len(steps)} steps): {last_error}"
+
         return {
-            "intent": "composite_action",
-            "action": "sequential_execution",
-            "target": "media_player",
+            "intent": "browser_action",
+            "action": "composite_sequential",
+            "target": platform or "media_player",
             "executed_actions": executed_actions,
-            "confirmation": "Boss, saare actions execute kar rahi hoon!",
-            "result": {"success": True, "actions": executed_actions},
+            "steps": steps,
+            "confirmation": "Boss, saare browser steps sequence mein verify kar rahi hoon!",
+            "result": {
+                "success": all_ok,
+                "status": final_status,
+                "verified": all_ok,
+                "requires_user": requires_user,
+                "actions": executed_actions,
+                "steps": steps,
+                "error": "" if all_ok else last_error,
+            },
             "speak": speak,
             "plan": None,
             "plan_result": None,
@@ -3187,32 +3416,63 @@ class NovaRouter:
             tm = get_target_memory()
             act_ctx = get_active_context(session_id)
 
-            if clean_app:
+            if clean_app or clean_app == "":
                 from modules.nova_resume import get_resume_manager
                 from pathlib import Path
-                paused = [t for t in get_resume_manager().task_store.get_interrupted_tasks()
-                          if t.get("status") in ("PAUSED", "INTERRUPTED", "INCOMPLETE")
+                store = get_resume_manager().task_store
+                try:
+                    raw_tasks = store.get_interrupted_tasks(include_failed=True, include_cancelled=True)
+                except TypeError:
+                    raw_tasks = store.get_interrupted_tasks()
+                paused = [t for t in raw_tasks
+                          if t.get("status") in ("PAUSED", "INTERRUPTED", "INCOMPLETE", "FAILED", "CANCELLED")
                           and any(n.get("tool") == "develop_project"
                                   for n in t.get("graph", {}).get("nodes", {}).values())]
-                generic_project = clean_app in ("website", "site", "project")
+                generic_project = (not clean_app) or clean_app in ("website", "site", "project", "previous", "task", "last", "wahi", "retry")
                 project_hint = act_ctx.current_project if generic_project else None
                 if not generic_project or project_hint:
-                    paused = [t for t in paused if any(
+                    filtered = [t for t in paused if any(
                         (str(n.get("arguments", {}).get("workspace", "")).lower() == str(project_hint).lower()
                          if project_hint else Path(n.get("arguments", {}).get("workspace", "")).name.lower() == clean_app)
                         for n in t.get("graph", {}).get("nodes", {}).values())]
+                    if filtered:
+                        paused = filtered
                 same_session = [t for t in paused if t.get("graph", {}).get("context", {}).get("session_id") == session_id]
-                candidates = same_session or paused
+                candidates = same_session if generic_project else (same_session or paused)
                 if len(candidates) == 1:
                     saved = candidates[0]
                     return {"intent":"multi_step", "action":"resume_checkpoint", "target":saved["task_id"],
                             "goal":saved["goal"], "resume_task_id":saved["task_id"],
                             "result":{"success":False,"status":"PENDING_RESUME"},
-                            "speak":"Saved website task ka baaki kaam resume kar rahi hoon.", "plan":None, "plan_result":None}
+                            "speak":"Saved project task ka baaki kaam resume kar rahi hoon.", "plan":None, "plan_result":None}
                 if len(candidates) > 1:
+                    if not clean_app:
+                        saved = candidates[0]
+                        return {"intent":"multi_step", "action":"resume_checkpoint", "target":saved["task_id"],
+                                "goal":saved["goal"], "resume_task_id":saved["task_id"],
+                                "result":{"success":False,"status":"PENDING_RESUME"},
+                                "speak":"Latest incomplete project task resume kar rahi hoon.", "plan":None, "plan_result":None}
                     return {"intent":"task_resume", "action":"resume_task", "target":"website",
                             "result":{"success":False,"status":"AMBIGUOUS_TASK", "tasks":[t["task_id"] for t in candidates]},
                             "speak":"Ek se zyada website tasks paused hain. Project ka naam batao.", "plan":None,"plan_result":None}
+                if not clean_app:
+                    try:
+                        from modules.nova_project_memory import get_project_memory_store
+                        rec = get_project_memory_store().get_active_for_session(session_id)
+                        if rec and getattr(rec, "last_brief", ""):
+                            return {
+                                "intent": "multi_step",
+                                "action": "orchestrate",
+                                "target": rec.last_brief,
+                                "goal": rec.last_brief,
+                                "project_path": rec.workspace_path,
+                                "result": {"success": False, "status": "PENDING_RESUME"},
+                                "speak": f"Saved project '{rec.name}' ka goal resume kar rahi hoon.",
+                                "plan": None,
+                                "plan_result": None,
+                            }
+                    except Exception:
+                        pass
 
             # Check if this refers to a paused multi-step goal (e.g. "Coffee wala continue karo")
             matched_paused_goal = None
@@ -3277,11 +3537,24 @@ class NovaRouter:
                     "plan_result":  None,
                 }
 
-            if not clean_app or clean_app in ("previous", "task", "last", "wahi"):
+            if not clean_app or clean_app in ("previous", "task", "last", "wahi", "retry"):
                 if act_ctx.paused_tasks:
                     clean_app = list(act_ctx.paused_tasks.keys())[-1]
                 else:
-                    clean_app = "notepad"
+                    return {
+                        "intent": "task_resume",
+                        "action": "resume_task",
+                        "target": target_app or "",
+                        "confirmation": None,
+                        "result": {
+                            "success": False,
+                            "status": "NO_RESUMABLE_TASK",
+                            "error": "No paused, interrupted or failed task was found in this conversation to retry.",
+                        },
+                        "speak": "Is conversation mein retry karne ke liye koi adhoore ya fail hue task ka record nahi mila.",
+                        "plan": None,
+                        "plan_result": None,
+                    }
 
             # Switch ApplicationContext
             app_ctx = app_mgr.switch_application(clean_app)
@@ -3376,7 +3649,11 @@ $verified = $radios.Count -gt 0 -and (-not $targetState -or @($radios | Where-Ob
 @{success=$verified; radios=$states; requested=$targetState; access=$access; accesses=$accesses; denied=$denied; verified=$verified} | ConvertTo-Json -Depth 4 -Compress
 '''.replace('__TARGET__', target or '').replace('__KIND__', kind)
     try:
-        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+        # A packaged app may inherit a minimal PATH without Windows PowerShell.
+        import os
+        shell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32",
+                             "WindowsPowerShell", "v1.0", "powershell.exe")
+        result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-Command', script],
                                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=25,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode != 0:

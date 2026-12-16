@@ -115,3 +115,105 @@ def test_certificate_alone_cannot_turn_a_failed_or_incomplete_worker_into_succes
         engine._goal_worker(task, False)
     assert task.state == 'FAILED'
     engine._thread_pool.shutdown()
+
+
+def test_workflow_normalizes_coroutines_streams_exceptions_and_typed_objects():
+    from dataclasses import dataclass
+
+    @dataclass
+    class FakeTyped:
+        success: bool
+        output: str
+
+    async def fake_coro():
+        return {'success': True}
+
+    def fake_stream():
+        yield {'type': 'progress', 'text': 'working'}
+        yield {'type': 'error', 'error': 'Backend timeout while fetching'}
+
+    def crash_worker(task):
+        raise ConnectionError(r'C:\Users\alice\secret token=sk-1234567890abcdef failed')
+
+    coro_res = run_assignment('research_agent', packet('c1'), lambda _p: fake_coro())
+    assert not coro_res['success'] and 'unawaited coroutine' in coro_res['error']
+
+    stream_res = run_assignment('research_agent', packet('s1'), lambda _p: fake_stream())
+    assert not stream_res['success'] and 'Backend timeout' in stream_res['error']
+
+    typed_ok = run_assignment('research_agent', packet('t1'), lambda _p: FakeTyped(success=True, output='ok'))
+    assert typed_ok['success'] is True and typed_ok['output'] == 'ok'
+
+    crash_res = run_assignment('research_agent', packet('e1'), crash_worker)
+    assert not crash_res['success']
+    assert 'alice' not in crash_res['error'] and 'sk-1234567890abcdef' not in crash_res['error']
+
+
+def test_multitask_chat_fallthrough_preserves_specific_cause():
+    engine = NovaMultitaskEngine()
+    engine._broadcast = Mock()
+    task = ActiveGoalExecution('g1', 'open broken target', 's1')
+    with patch('modules.nova_router.get_nova_router') as router:
+        router.return_value.route.return_value = {'intent': 'chat', 'action': 'chat', 'result': None, 'speak': None}
+        events = list(engine._goal_events(task))
+    done = next(e for e in events if e['type'] == 'done')
+    assert done['success'] is False
+    assert 'fell back to chat' in done['error']
+    assert done['error'] != 'Specialist returned no explicit result'
+    engine._thread_pool.shutdown()
+
+
+def test_orchestrator_cancel_does_not_infinite_loop_subsequent_graph():
+    from modules.execution.nova_orchestrator import NovaOrchestrator, TaskGraph, TaskNode, TaskStatus
+
+    orch = NovaOrchestrator()
+    orch.MAX_RECOVERY = 0
+    orch.cancel()
+    assert orch._cancel_flag.is_set()
+
+    graph = TaskGraph(goal="Retry project", task_id="graph-after-cancel")
+    node = TaskNode(task_id="step-1", description="Run build", tool="develop_project", critical=True)
+    graph.add(node)
+
+    dispatches = 0
+
+    def single_fail(_graph, batch, _completed):
+        nonlocal dispatches
+        dispatches += 1
+        if dispatches > 3:
+            raise AssertionError("Orchestrator re-dispatched in an infinite cancel loop")
+        n = batch[0]
+        yield (n, {"success": False, "task_id": n.task_id, "error": "Build failed", "status": "FAILED"}, True, {})
+
+    orch._attempts = single_fail
+    with patch("modules.nova_resume.get_resume_manager"), patch("modules.memory.get_memory_manager"), patch(
+        "modules.screen_awareness.get_screen_awareness_engine"
+    ), patch("modules.contracts.SessionManager.get_active_session"):
+        events = list(orch.execute_graph(graph))
+
+    assert dispatches == 1
+    assert node.status == TaskStatus.FAILED
+    assert any(e.get("event") == "TASK_FAILED" for e in events if e.get("type") == "event")
+
+
+def test_model_router_cloud_gateway_recovers_after_10s_cooldown(monkeypatch):
+    import time
+    from modules.intelligence.model_router import CentralModelRouter, ProviderHealthState
+
+    router = CentralModelRouter()
+    gw = router._models["cloud/nova-gateway"]
+    groq = router._models["groq/qwen3.8-27b"]
+    stale_fail = time.time() - 12.0
+    for m in router._models.values():
+        m.health = ProviderHealthState.FAILED
+        m.last_failure = stale_fail
+
+    monkeypatch.delenv("NOVA_MANAGED_DESKTOP", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    with patch("modules.intelligence.brain.is_cloud_gateway_configured", return_value=True):
+        chosen, _fallbacks, _err = router.select_route("developer_agent", task_type="coding")
+
+    assert chosen is not None and chosen.provider == "cloud_gateway"
+    assert gw.health == ProviderHealthState.DEGRADED
+    assert groq.health == ProviderHealthState.FAILED
+

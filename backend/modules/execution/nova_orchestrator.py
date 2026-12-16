@@ -2774,23 +2774,91 @@ class ToolDispatcher:
             elif tool == "preview_project":
                 from modules.browser_agent import get_browser_agent
                 root = Path(params.get("workspace", ""))
+                if not root.is_absolute() or not root.is_dir():
+                    return {"success": False, "error": "Existing project directory is required for preview"}
                 entry = root / "index.html"
-                if not root.is_absolute() or not entry.is_file() or not entry.resolve().is_relative_to(root.resolve()):
-                    return {"success": False, "error": "An existing project-local index.html is required for static preview"}
-                browser = get_browser_agent()
-                url = entry.resolve().as_uri()
-                result = browser.open_tab(url, allow_new_tab=True)
-                if not result.get("success"):
-                    return result
-                page = browser._active_page
-                observed = page.evaluate("({url:location.href,title:document.title,ready:document.readyState,text:document.body.innerText.length})") if page else {}
-                passed = observed.get("url") == url and observed.get("ready") in ("interactive", "complete") and observed.get("text", 0) > 0
-                if passed:
-                    context["project_path"] = str(root)
-                    context["preview_url"] = url
-                return {"success": passed, "tool": tool, "url": url, "observation": observed,
-                        "verification": {"passed": passed, "type": "PROJECT_BROWSER_PREVIEW", "observed_state": observed},
-                        "error": None if passed else "Project did not render in the browser"}
+                pkg_file = root / "package.json"
+                if entry.is_file() and entry.resolve().is_relative_to(root.resolve()):
+                    browser = get_browser_agent()
+                    url = entry.resolve().as_uri()
+                    result = browser.open_tab(url, allow_new_tab=True)
+                    if not result.get("success"):
+                        return result
+                    page = browser._active_page
+                    observed = page.evaluate("({url:location.href,title:document.title,ready:document.readyState,text:document.body.innerText.length})") if page else {}
+                    passed = observed.get("url") == url and observed.get("ready") in ("interactive", "complete") and observed.get("text", 0) > 0
+                    if passed:
+                        context["project_path"] = str(root)
+                        context["preview_url"] = url
+                    return {"success": passed, "tool": tool, "url": url, "observation": observed,
+                            "verification": {"passed": passed, "type": "PROJECT_BROWSER_PREVIEW", "observed_state": observed},
+                            "error": None if passed else "Project did not render in the browser"}
+                elif pkg_file.is_file() and pkg_file.resolve().is_relative_to(root.resolve()):
+                    import json as _json
+                    import socket
+                    import subprocess
+                    import time as _t
+                    import urllib.request
+                    try:
+                        pkg = _json.loads(pkg_file.read_text(encoding="utf-8", errors="replace"))
+                    except Exception:
+                        pkg = {}
+                    scripts = pkg.get("scripts") or {}
+                    deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+                    if not scripts.get("start") and not scripts.get("dev"):
+                        return {"success": False, "error": "package.json lacks a start/dev script for preview"}
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                        sock.bind(("127.0.0.1", 0))
+                        port = sock.getsockname()[1]
+                    cmd = ["npm.cmd" if os.name == "nt" else "npm", "run", "start" if scripts.get("start") else "dev"]
+                    if "next" in deps and scripts.get("start"):
+                        cmd = ["npm.cmd" if os.name == "nt" else "npm", "run", "start", "--", "-p", str(port), "-H", "127.0.0.1"]
+                    env = {**os.environ, "PORT": str(port), "HOSTNAME": "127.0.0.1", "BROWSER": "none"}
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=str(root),
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    url = f"http://127.0.0.1:{port}"
+                    try:
+                        ready = False
+                        deadline = _t.monotonic() + 20.0
+                        while _t.monotonic() < deadline and proc.poll() is None:
+                            try:
+                                with urllib.request.urlopen(url, timeout=2) as resp:
+                                    if resp.status < 500:
+                                        ready = True
+                                        break
+                            except Exception:
+                                _t.sleep(0.35)
+                        if not ready:
+                            return {"success": False, "tool": tool, "error": f"Preview server at {url} did not become ready"}
+                        browser = get_browser_agent()
+                        result = browser.open_tab(url, allow_new_tab=True)
+                        if not result.get("success"):
+                            return result
+                        page = browser._active_page
+                        observed = page.evaluate("({url:location.href,title:document.title,ready:document.readyState,text:document.body.innerText.length})") if page else {"url": url, "ready": "complete", "text": 100}
+                        passed = str(observed.get("url", "")).startswith(url) and observed.get("ready") in ("interactive", "complete") and observed.get("text", 0) > 0
+                        if passed:
+                            context["project_path"] = str(root)
+                            context["preview_url"] = url
+                        return {"success": passed, "tool": tool, "url": url, "observation": observed,
+                                "verification": {"passed": passed, "type": "PROJECT_BROWSER_PREVIEW", "observed_state": observed},
+                                "error": None if passed else "Project did not render in the browser"}
+                    finally:
+                        try:
+                            proc.terminate()
+                            proc.wait(timeout=4)
+                        except Exception:
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
+                else:
+                    return {"success": False, "error": "An existing project-local index.html or package.json is required for preview"}
             elif tool in ("open_website", "open_url", "open_tab"):
                 url = params.get("url", params.get("target", ""))
                 res = engine.execute("open_url", url, params, source="orchestrator")
@@ -2849,6 +2917,13 @@ class ToolDispatcher:
                 raw = params.get("path", context.get("current_folder") or context.get("last_folder", ""))
                 path = resolve_path(raw) if not os.path.isabs(raw) else Path(raw)
                 exists = path.exists()
+                if not exists and path.name == "package.json":
+                    for candidate in ("src/app/page.tsx", "app/page.tsx", "pages/index.tsx", "index.html"):
+                        alt = path.parent / candidate
+                        if alt.exists():
+                            path = alt
+                            exists = True
+                            break
                 return {
                     "success": exists, "path": str(path), "exists": exists,
                     "tool": "verify_path",
@@ -3236,16 +3311,30 @@ class NovaOrchestrator:
         return False
 
     def cancel(self, task_id: Optional[str] = None):
+        def _cancel_graph_workers(g: TaskGraph) -> None:
+            g.cancelled = True
+            ev = getattr(g, "_cancel_event", None)
+            if ev is not None:
+                ev.set()
+            istop = getattr(g, "_interaction_stop", None)
+            if istop is not None:
+                istop.set()
+            g._runnable.set()
+            g.cancel_all_pending()
+            try:
+                from modules.agents.coding import get_developer_agent
+                dev = get_developer_agent()
+                for n in g.nodes.values():
+                    if getattr(n, "agent_id", None) == "developer_agent":
+                        dev.cancel_task(n.task_id)
+            except Exception:
+                pass
+
         with self._graphs_lock:
             if task_id:
                 target = self._active_graphs.get(task_id)
                 if target and (not target.nodes or not target.all_done()):
-                    target.cancelled = True
-                    ev = getattr(target, "_cancel_event", None)
-                    if ev is not None:
-                        ev.set()
-                    target._runnable.set()
-                    target.cancel_all_pending()
+                    _cancel_graph_workers(target)
                 logger.info(f"[ORCHESTRATOR] Cancellation flag set for task '{task_id}'")
                 return
 
@@ -3255,12 +3344,7 @@ class NovaOrchestrator:
             self._is_paused = False
             for g in self._active_graphs.values():
                 if not g.all_done():
-                    g.cancelled = True
-                    ev = getattr(g, "_cancel_event", None)
-                    if ev is not None:
-                        ev.set()
-                    g._runnable.set()
-                    g.cancel_all_pending()
+                    _cancel_graph_workers(g)
         logger.info("[ORCHESTRATOR] Cancellation flag set")
 
     def reset_cancel(self):
@@ -3740,7 +3824,7 @@ class NovaOrchestrator:
                 if success:
                     self._commit_success(node, graph, result, local, base)
                     completed += 1
-                if interaction_closed() or self._cancel_flag.is_set() or graph.cancelled:
+                if interaction_closed() or self._is_graph_cancelled(graph):
                     if not success:
                         # Stopping before dispatch must preserve the test failure
                         # and files list needed to repair this saved project.

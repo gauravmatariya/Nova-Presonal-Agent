@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
-  description: "Local-first privacy model, per-account storage, and opt-in sync controls for Nova AI.",
+  description: "Local-first privacy model, per-account storage, and optional online speech recognition for Nova AI.",
 };
 
 export default function PrivacyPage() {
@@ -13,12 +13,12 @@ export default function PrivacyPage() {
         <h1 className="font-display text-3xl font-bold text-white">Privacy Policy</h1>
         <p className="text-sm leading-relaxed text-slate-300">
           Nova AI is engineered as a local-first Windows desktop assistant. Your personal conversations, memory facts,
-          voice bookmarks, and provider keys are isolated per local profile inside <code className="font-mono-code text-cyan-200">%APPDATA%\NovaAccounts\profiles</code>.
+          and settings are isolated per local profile inside <code className="font-mono-code text-cyan-200">%APPDATA%\NovaAccounts\profiles</code>.
         </p>
         <section className="space-y-2 border-t border-white/10 pt-5">
           <h2 className="text-lg font-semibold text-white">1. Encryption &amp; Device Permissions</h2>
           <p className="text-sm text-slate-300">
-            Remembered sessions, encrypted chat history, and AI provider credentials are protected with Windows DPAPI via Electron <code className="font-mono-code">safeStorage</code> and per-profile AES-256-GCM salts for the local vault. Microphone, Files, Screen, Desktop Control, and Notifications stay off until you explicitly toggle them on.
+            Windows protects saved sessions and the private device key. Use Permissions to choose whether Nova can access your microphone, files, screen and desktop controls. Wake-word detection runs on your PC.
           </p>
         </section>
         <section className="space-y-2 border-t border-white/10 pt-5">
@@ -28,9 +28,12 @@ export default function PrivacyPage() {
           </p>
         </section>
         <section className="space-y-2 border-t border-white/10 pt-5">
-          <h2 className="text-lg font-semibold text-white">3. Opt-In Cloud Sync &amp; Zero Secret Bundling</h2>
+          <h2 className="text-lg font-semibold text-white">3. Cloud AI and optional speech recognition</h2>
           <p className="text-sm text-slate-300">
-            Nova installers do not ship embedded telemetry trackers or owner API keys. When hosted Supabase cloud sync is configured by the user, messages and memories are encrypted client-side before sync and protected by strict Row Level Security (<code className="font-mono-code">auth.uid() = user_id</code>).
+            For online answers, Nova sends your request and relevant context to its gateway and AI providers.
+            If you enable online command transcription, recorded commands may also go to a speech provider.
+            You can turn this off and keep local wake detection. The gateway uses a device identifier and
+            network address to check requests and limit usage. You do not need a personal API key.
           </p>
         </section>
       </article>

@@ -3381,7 +3381,7 @@ class TaskSession:
 
     def update_context(self, app: Optional[str] = None, window: Optional[str] = None,
                        url: Optional[str] = None, topic: Optional[str] = None,
-                       action: Optional[str] = None, query: Optional[str] = None):
+                       action: Optional[str] = None, query: Optional[str] = None, **_extra):
         """Updates conversational context from executed actions or observed world state."""
         if app: self.current_app_context = app
         if window: self.current_window_context = window

@@ -68,6 +68,24 @@ def project_path(root, name):
     return target
 
 
+def _is_nextjs_project(files: dict, objective: str) -> bool:
+    pkg_raw = files.get("package.json") or ""
+    if isinstance(pkg_raw, str) and pkg_raw.strip():
+        try:
+            pkg = json.loads(pkg_raw)
+            deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+            if "next" in deps:
+                return True
+        except Exception:
+            pass
+    if any(
+        f in files or any(k.startswith(f + "/") for k in files)
+        for f in ("app/page.tsx", "app/page.jsx", "app/page.js", "src/app/page.tsx", "src/app/page.jsx", "src/app/page.js", "pages/index.tsx", "pages/index.jsx", "pages/index.js")
+    ):
+        return True
+    return bool(re.search(r"\bnext\.?js\b", objective or "", re.I))
+
+
 def check_new_site(root: Path, files: dict, objective: str, *, require_scripts: bool, allow_existing=True):
     """Check a proposed fresh site before creating any files. Tests still run separately."""
     issues = []
@@ -81,8 +99,34 @@ def check_new_site(root: Path, files: dict, objective: str, *, require_scripts: 
             ):
                 issues.append(f"add a real package.json {name} script")
         if isinstance(scripts, dict) and str(scripts.get("test", "")).strip() == "node --test":
-            if not any(re.search(r"(?:^|/)(?:test/.*|test|test-.+|.+[.-]test)\.[cm]?js$", f) for f in files):
+            if not any(re.search(r"(?:^|/)(?:test/.*|test|test-.+|.+[.-]test)\.[cm]?[jt]s$", f) for f in files):
                 issues.append("include a discoverable *.test.js exercising production behavior")
+
+    if _is_nextjs_project(files, objective):
+        next_entries = (
+            "src/app/page.tsx", "src/app/page.jsx", "src/app/page.js",
+            "app/page.tsx", "app/page.jsx", "app/page.js",
+            "src/pages/index.tsx", "src/pages/index.jsx", "src/pages/index.js",
+            "pages/index.tsx", "pages/index.jsx", "pages/index.js",
+        )
+        entry_key = next((k for k in next_entries if k in files or (allow_existing and (root / k).is_file())), None)
+        if not entry_key:
+            issues.append("provide a Next.js entry page (app/page.tsx or src/app/page.tsx or pages/index.tsx)")
+        layouts = ("src/app/layout.tsx", "src/app/layout.jsx", "app/layout.tsx", "app/layout.jsx")
+        layout_key = next((k for k in layouts if k in files or (allow_existing and (root / k).is_file())), None)
+        has_css = any(str(f).endswith(".css") for f in files) or any(
+            p.suffix.lower() == ".css" for p in root.rglob("*.css") if "node_modules" not in p.parts
+        ) if root.is_dir() else any(str(f).endswith(".css") for f in files)
+        if not has_css:
+            issues.append("include a CSS or Tailwind stylesheet (e.g. globals.css)")
+        combined = "\n".join(str(v) for k, v in files.items() if isinstance(v, str) and k.endswith((".tsx", ".jsx", ".ts", ".js", ".css")))
+        for placeholder in ("hello, world!", "lorem ipsum", "created by nova ai"):
+            if placeholder in combined.lower() and placeholder not in (objective or "").lower():
+                issues.append("replace generic starter copy with the requested content")
+                break
+        if issues:
+            raise ValueError("Website incomplete: " + ", ".join(issues[:8]))
+        return
 
     html = files.get("index.html")
     if not html:

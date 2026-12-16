@@ -210,9 +210,9 @@ jobs:
         working-directory: frontend/dist_electron
         shell: pwsh
         run: |
-          $installers = Get-ChildItem -Path . -Filter "Nova Setup *.exe" -File
+          $installers = Get-ChildItem -Path . -File | Where-Object { $_.Name -like 'Nova-Setup-*.exe' -or $_.Name -like 'Nova Setup *.exe' }
           if (-not $installers) {
-            Write-Error "No 'Nova Setup *.exe' installer produced in frontend/dist_electron"
+            Write-Error "No 'Nova-Setup-*.exe' or 'Nova Setup *.exe' installer produced in frontend/dist_electron"
             exit 1
           }
           $checksumLines = foreach ($file in $installers) {
@@ -236,5 +236,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           path: |
+            frontend/dist_electron/Nova-Setup-*.exe
             frontend/dist_electron/Nova Setup *.exe
             frontend/dist_electron/SHA256SUMS.txt

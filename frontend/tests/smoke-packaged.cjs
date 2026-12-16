@@ -45,6 +45,12 @@ async function test(){
  await until('!!document.querySelector(".na-avatar") && !document.body.innerText.includes("Loading chats")');
  assert(!await js('document.body.innerText.includes("WAITING FOR SERVICES")'));
  log('PASS signup + onboarding');
+ if (process.env.NOVA_TEST_RENDERER_SOURCE === '1') {
+   assert.equal(await js('typeof novaDesktop.showHologram'), 'undefined');
+   assert.equal(await js('!!document.querySelector("#nova-btn-hologram-toggle")'), false);
+   assert.equal(await js('performance.getEntriesByType("resource").some(r=>/\\.vrm/i.test(r.name))'), false);
+   log('PASS no avatar renderer or model requests');
+ }
  const localPort=await js('window.novaDesktop.localPort');
  if(process.env.NOVA_TEST_CONFLICT)assert.notEqual(localPort,8000);
  log('Local service port',localPort);
@@ -89,18 +95,29 @@ async function test(){
  await account('historySave',data);
  assert.equal((await account('historyLoad')).conversations[0].title,'Private test');
  log('PASS scoped API, history, admin denied');
+ const t0=Date.now(), mark=(label)=>log('TIMING',label,(Date.now()-t0)+'ms');
+ const waitReload=async (fn)=>{const loaded=new Promise(r=>win.webContents.once('did-finish-load',r));await fn();await loaded;};
  await js('document.querySelector(".na-avatar").click()');
+ mark('avatar-click');
  await until('!!document.querySelector(".na-out")');
- await js('document.querySelector(".na-out").click()');
- await wait(1200);
+ mark('logout-btn-ready');
+ await waitReload(()=>js('document.querySelector(".na-out").click()'));
+ mark('logout-reloaded');
  await until("!!document.querySelector('[name=login]')");
+ mark('login-screen-reloaded');
  assert.equal(await account('session'),null);
+ mark('session-null');
  await assert.rejects(account('historyLoad'));
+ mark('history-rejected');
  await account('signup',{name:'Beta',login:'b@test.invalid',password:pass});
+ mark('second-signup');
  await account('permissions',{permissions:{microphone:true,background:true}});
+ mark('second-permissions');
  assert.equal(await account('historyLoad'),null);
+ mark('second-history-null');
  log('PASS logout and account isolation');
  await until('fetch("http://127.0.0.1:"+window.novaDesktop.localPort+"/health").then(r=>r.ok).catch(()=>false)');
+ mark('second-backend-ready');
  await wait(2200);
  const bg=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('wake_background'));
  assert(bg,'wake background missing');
@@ -139,11 +156,11 @@ async function test(){
  assert.equal(win.getOpacity(),1);assert.equal(signals,count);
  await waitWake(d=>d.paused);
  log('PASS simulated 2/4 activation');
- await account('logout');await wait(1100);
+ await waitReload(()=>account('logout'));
  await account('login',{login:'a@test.invalid',password:pass});
  assert.equal((await account('historyLoad')).conversations[0].title,'Private test');
  log('PASS on re-login history restored');
- await account('logout');await wait(1100);
+ await waitReload(()=>account('logout'));
  const setup=require('child_process').spawnSync('node',['frontend/provision-owner.cjs'],{windowsHide:true,input:JSON.stringify({dir:path.join(base,'NovaAccounts'),name:'Test owner',login:'admin@test.invalid',password:pass})});
  assert.equal(setup.status,0);
  await until("!!document.querySelector('[name=login]')");
@@ -162,7 +179,9 @@ async function test(){
 }
 process.on('uncaughtException',e=>{log('ERROR',e.stack);app.exit(1)});
 process.on('unhandledRejection',e=>log('ERROR',e.stack));
-require(path.join(resources,'app.asar/desktop/main/index.cjs'));
+require(process.env.NOVA_TEST_RENDERER_SOURCE === '1'
+  ? path.resolve(__dirname,'../desktop/main/index.cjs')
+  : path.join(resources,'app.asar/desktop/main/index.cjs'));
 setTimeout(()=>{log('TIMEOUT');app.__requestFullShutdown?.('timeout');app.exit(1)},105000).unref();
 app.on('will-quit',()=>{if(!ok)process.exitCode=1});
 app.whenReady().then(test).catch(e=>log('FAILED',e.stack)).finally(()=>{log('END',ok);app.__requestFullShutdown?.('test')});

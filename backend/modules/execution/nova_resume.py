@@ -118,16 +118,18 @@ class TaskStore:
             finally:
                 conn.close()
 
-    def claim_for_resume(self, task_id: str, updated_at: float) -> bool:
-        """Only the exact, still-paused snapshot we checked may be resumed."""
+    def claim_for_resume(self, task_id: str, updated_at: float, *, include_failed: bool = False) -> bool:
+        """Only the exact, still-paused (or explicitly retried) snapshot we checked may be resumed."""
+        statuses = ("PAUSED", "INTERRUPTED", "INCOMPLETE", "FAILED", "CANCELLED") if include_failed else ("PAUSED", "INTERRUPTED", "INCOMPLETE")
+        placeholders = ", ".join("?" for _ in statuses)
         with self._lock:
             conn = self._get_conn()
             try:
-                changed = conn.execute("""
+                changed = conn.execute(f"""
                     UPDATE persistent_tasks SET status='ACTIVE', updated_at=?, completed_at=NULL
                     WHERE task_id=? AND updated_at=?
-                      AND status IN ('PAUSED','INTERRUPTED','INCOMPLETE')
-                """, (time.time(), task_id, updated_at)).rowcount
+                      AND status IN ({placeholders})
+                """, (time.time(), task_id, updated_at, *statuses)).rowcount
                 conn.commit()
                 if changed:
                     self._sync_to_json(conn)
@@ -210,14 +212,21 @@ class TaskStore:
                 logger.error(f"[MEMORY_PERSISTENCE_ERROR] Failed to get active tasks from SQLite: {e}")
                 return self._get_tasks_from_json(status_filter=["ACTIVE"])
 
-    def get_interrupted_tasks(self) -> List[Dict[str, Any]]:
-        """Returns tasks that were left running or marked INTERRUPTED."""
+    def get_interrupted_tasks(self, include_failed: bool = False, include_cancelled: bool = False) -> List[Dict[str, Any]]:
+        """Returns tasks that were left running, paused, incomplete, or (optionally) failed/cancelled."""
+        statuses = ["ACTIVE", "INTERRUPTED", "RUNNING", "PAUSED", "INCOMPLETE"]
+        if include_failed:
+            statuses.append("FAILED")
+        if include_cancelled:
+            statuses.append("CANCELLED")
+        placeholders = ", ".join("?" for _ in statuses)
         with self._lock:
             try:
                 conn = self._get_conn()
                 try:
                     rows = conn.execute(
-                        "SELECT * FROM persistent_tasks WHERE status IN ('ACTIVE', 'INTERRUPTED', 'RUNNING', 'PAUSED', 'INCOMPLETE') ORDER BY updated_at DESC"
+                        f"SELECT * FROM persistent_tasks WHERE status IN ({placeholders}) ORDER BY updated_at DESC",
+                        statuses,
                     ).fetchall()
                     return [{
                         "task_id": r["task_id"], "goal": r["goal"], "status": r["status"],
@@ -227,7 +236,7 @@ class TaskStore:
                     conn.close()
             except Exception as e:
                 logger.error(f"[MEMORY_PERSISTENCE_ERROR] Failed to get interrupted tasks from SQLite: {e}")
-                return self._get_tasks_from_json(status_filter=["ACTIVE", "INTERRUPTED", "RUNNING", "PAUSED", "INCOMPLETE"])
+                return self._get_tasks_from_json(status_filter=statuses)
 
     def _get_tasks_from_json(self, status_filter: List[str]) -> List[Dict[str, Any]]:
         try:
@@ -417,7 +426,7 @@ class ResumeManager:
             "timestamp": snapshot.get("timestamp") or checkpoint.get("created_at", time.time())
         }
 
-    def determine_resume_point(self, task_id: str) -> Dict[str, Any]:
+    def determine_resume_point(self, task_id: str, *, explicit_retry: bool = False) -> Dict[str, Any]:
         """
         Calculates safe resume point by cross-referencing task DAG nodes against reality.
         Returns:
@@ -429,7 +438,8 @@ class ResumeManager:
         task_data = self.task_store.get_task(task_id)
         if not task_data:
             return {"safe_to_resume": False, "reason": "Task not found in store"}
-        if task_data.get("status") not in ("PAUSED", "INTERRUPTED", "INCOMPLETE"):
+        allowed_statuses = ("PAUSED", "INTERRUPTED", "INCOMPLETE", "FAILED", "CANCELLED") if explicit_retry else ("PAUSED", "INTERRUPTED", "INCOMPLETE")
+        if task_data.get("status") not in allowed_statuses:
             return {"safe_to_resume": False, "reason": f"Task is {task_data.get('status')}"}
 
         graph_dict = task_data["graph"]
@@ -438,7 +448,7 @@ class ResumeManager:
         if (not nodes_dict or len(order) != len(nodes_dict) or set(order) != set(nodes_dict)
                 or graph_dict.get("task_id", task_id) != task_id):
             return {"safe_to_resume": False, "needs_user": True, "reason": "Saved plan is incomplete or mismatched"}
-        safety = self._resume_safety(task_id, task_data)
+        safety = self._resume_safety(task_id, task_data, explicit_retry=explicit_retry)
         if not safety["is_safe"]:
             return {"safe_to_resume": False, "needs_user": True, "reason": safety["reason"]}
 
@@ -497,7 +507,7 @@ class ResumeManager:
             logger.info(f"[RESUME] Restored working context for task '{task_id}' from checkpoint '{latest_cp.get('name')}'")
         return ctx
 
-    def resume_task(self, task_id: str, stop_event=None, acceptance=None) -> Generator[Dict[str, Any], None, None]:
+    def resume_task(self, task_id: str, stop_event=None, acceptance=None, *, explicit_retry: bool = False) -> Generator[Dict[str, Any], None, None]:
         with self._lock:
             duplicate = task_id in self._resuming
             if not duplicate:
@@ -507,17 +517,17 @@ class ResumeManager:
             yield {"type": "done", "success": False, "status": "ALREADY_RUNNING"}
             return
         try:
-            yield from self._resume_task(task_id, stop_event, acceptance)
+            yield from self._resume_task(task_id, stop_event, acceptance, explicit_retry=explicit_retry)
         finally:
             with self._lock:
                 self._resuming.discard(task_id)
 
-    def _resume_task(self, task_id, stop_event, acceptance):
+    def _resume_task(self, task_id, stop_event, acceptance, *, explicit_retry: bool = False):
         """
         Resumes execution of an interrupted task.
         Performs reality validation, restores context, and continues the DAG.
         """
-        analysis = self.determine_resume_point(task_id)
+        analysis = self.determine_resume_point(task_id, explicit_retry=explicit_retry)
         if not analysis.get("safe_to_resume"):
             yield {
                 "type": "error",
@@ -544,7 +554,8 @@ class ResumeManager:
         for nid, node in graph.nodes.items():
             if nid in completed_set:
                 node.status = "SUCCESS"
-            elif node.status in ("RUNNING", "PAUSED", "WAITING", "READY", "FAILED", "BLOCKED", "BLOCKED_BY_DEADLOCK"):
+            elif (node.status in ("RUNNING", "PAUSED", "WAITING", "READY", "FAILED", "BLOCKED", "BLOCKED_BY_DEADLOCK")
+                  or (explicit_retry and node.status in ("CANCELLED", "NEEDS_USER", "PENDING_CONFIRMATION"))):
                 node.status = "PENDING"
                 node.retry_count = 0
                 node.error = None
@@ -562,7 +573,7 @@ class ResumeManager:
         orch = get_orchestrator()
         if stop_event and stop_event.is_set():
             return
-        if not self.task_store.claim_for_resume(task_id, analysis["updated_at"]):
+        if not self.task_store.claim_for_resume(task_id, analysis["updated_at"], include_failed=explicit_retry):
             yield {"type": "done", "status": "STALE_RESUME", "success": False,
                    "text": "Task ka status badal gaya. Duplicate action nahi chalaya."}
             return
@@ -654,7 +665,7 @@ class ResumeManager:
         return self._resume_safety(task_id, task_data)
 
     @staticmethod
-    def _resume_safety(task_id, task_data):
+    def _resume_safety(task_id, task_data, *, explicit_retry: bool = False):
         graph = task_data.get("graph", {})
         nodes = graph.get("nodes", {})
         high_impact = re.compile(
@@ -668,16 +679,23 @@ class ResumeManager:
             status = node.get("status")
             actual = node.get("actualResult") or node.get("actual_result") or node.get("result") or {}
             actual = actual if isinstance(actual, dict) else {}
+            is_dev_node = tool in ("create_directory", "develop_project", "qa_project", "preview_project", "verify_path")
             if (task_data.get("status") == "INTERRUPTED" and status in ("RUNNING", "VERIFYING")
+                    and not (explicit_retry and is_dev_node)
                     and tool not in {"read_file", "view_file", "list_files", "verify_path", "verify_output",
                                      "verify_process", "wait", "inspect_project", "project_inspect"}):
                 return {"task_id": task_id, "is_safe": False, "policy": "REQUIRES_USER",
                         "reason": f"Step '{nid}' was in progress at shutdown. Check its output before retrying."}
-            if (status in ("NEEDS_USER", "CANCELLED", "BLOCKED_BY_SECURITY")
-                    or actual.get("requires_user") or actual.get("requires_confirmation")
-                    or actual.get("needs_user") or actual.get("status") in (
-                        "NEEDS_USER", "BLOCKED_BY_SECURITY", "PENDING_CONFIRMATION", "CANCELLED")
-                    or (status == "FAILED" and str(node.get("recoveryStrategy")).upper() == "ASK_USER")):
+            ask_user_failure = (status == "FAILED" and str(node.get("recoveryStrategy")).upper() == "ASK_USER")
+            sec_blocked = (status == "BLOCKED_BY_SECURITY" or actual.get("status") == "BLOCKED_BY_SECURITY")
+            needs_confirm = (
+                status in ("NEEDS_USER", "CANCELLED")
+                or actual.get("requires_user") or actual.get("requires_confirmation")
+                or actual.get("needs_user")
+                or actual.get("status") in ("NEEDS_USER", "PENDING_CONFIRMATION", "CANCELLED")
+                or ask_user_failure
+            )
+            if sec_blocked or (needs_confirm and not (explicit_retry and is_dev_node)):
                 return {"task_id": task_id, "is_safe": False, "policy": "REQUIRES_USER",
                         "reason": f"Step '{nid}' requires confirmation before continuing"}
             if status in ("SUCCESS", "COMPLETED", "SKIPPED"):

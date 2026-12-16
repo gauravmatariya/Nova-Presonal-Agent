@@ -1,13 +1,12 @@
 import {
-  useState, useEffect, useRef, useCallback,
+  lazy, Suspense, useContext, useState, useEffect, useRef, useCallback,
 } from 'react';
 import './workspace.css';
 import NovaHUD from './components/NovaHUD.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
-import HologramView from './components/HologramView.jsx';
-import WakeOverlay from './components/WakeOverlay.jsx';
 import HistorySidebar from './components/HistorySidebar.jsx';
 import { useChatHistory } from './services/useChatHistory.js';
+import { DeviceAccess } from './services/deviceAccess.js';
 import { askBrainStream, abortBrainRequest } from './services/brain.js';
 import { taskProgress, taskOutcome } from './services/taskStatus.js';
 import { TaskActivity, TaskOutcome } from './components/TaskStatus.jsx';
@@ -17,6 +16,7 @@ import voiceController, { verifyMicrophoneAccess } from './services/desktopVoice
 // ── Constants ──────────────────────────────────────────────────────
 const BACKEND = `http://127.0.0.1:${globalThis.novaDesktop?.localPort || 8000}`;
 const isDesktop = typeof window !== 'undefined' && !!window.novaDesktop;
+const WakeOverlay = lazy(() => import('./components/WakeOverlay.jsx'));
 
 function HistoryRecoveryScreen({ history }) {
   const { failureInfo, recovering, reload, recoverFromDb, enterTemporaryMode } = history;
@@ -174,7 +174,10 @@ function NovaWorkspace({history}) {
   const [isChatOpen,    setIsChatOpen]    = useState(false);
   const [inputText,     setInputText]     = useState('');
   const [backendOnline, setBackendOnline] = useState(false);
-  const [isMicAvail,    setIsMicAvail]    = useState(false);
+  const grants = useContext(DeviceAccess);
+  const canUseMic = !isDesktop || grants?.microphone === true;
+  const [micReady, setMicReady] = useState(false);
+  const isMicAvail = canUseMic && micReady;
   const [isLiveMode,    setIsLiveMode]    = useState(false);
   // Partial streaming text shown before full response is ready
   const [streaming, setStream] = useState(null);
@@ -192,42 +195,6 @@ function NovaWorkspace({history}) {
     abortBrainRequest();
   }, []);
   
-  // Hologram State (Step 9 Authoritative Floating VRM)
-  const [hologramVisible, setHologramVisible] = useState(false);
-
-  // First Run Setup State
-
-
-  // ── Step 9: Hologram Lifecycle Synchronization ─────────────────────
-  useEffect(() => {
-    if (window.novaDesktop?.getHologramState) {
-      window.novaDesktop.getHologramState().then(res => {
-        if (res && typeof res.visible === 'boolean') {
-          setHologramVisible(res.visible);
-        }
-      });
-    }
-    if (window.novaDesktop?.onHologramStateChanged) {
-      window.novaDesktop.onHologramStateChanged((visible) => {
-        setHologramVisible(visible);
-      });
-    }
-  }, []);
-
-  const toggleHologram = async () => {
-    if (window.novaDesktop?.toggleHologram) {
-      const res = await window.novaDesktop.toggleHologram();
-      setHologramVisible(res);
-    }
-  };
-
-  // ── Avatar state forwarding ─────────────────
-  useEffect(() => {
-    if (window.novaDesktop?.sendAvatarState) {
-      window.novaDesktop.sendAvatarState(status);
-    }
-  }, [status]);
-
   // ── Backend ping ──────────────────────────────────────────────────
   useEffect(() => {
     const check = async () => {
@@ -246,21 +213,16 @@ function NovaWorkspace({history}) {
 
   // ── Mic availability & Hardware Device Detection ──────────────────
   useEffect(() => {
-    const checkMic = async () => {
-      const session = await window.novaDesktop?.account?.('session')
-      if (session && !session.permissions?.microphone) return { available:false }
-      return verifyMicrophoneAccess()
-    };
-    checkMic().then(({ available }) => {
-      setIsMicAvail(available);
-      if (!available) {
-        console.warn('[VOICE_INIT] Microphone access unavailable or denied');
-      }
-    }).catch(err => {
-      console.error('[VOICE_INIT] Mic verification threw:', err);
-      setIsMicAvail(false);
-    });
-  }, []);
+    if (!canUseMic) {
+      setMicReady(false);
+      return;
+    }
+    let current = true;
+    verifyMicrophoneAccess()
+      .then(({available}) => { if (current) setMicReady(available); })
+      .catch(() => { if (current) setMicReady(false); });
+    return () => { current = false; };
+  }, [canUseMic]);
 
   // ── Auto-scroll chat ─────────────────────────────────────────────
   useEffect(() => {
@@ -352,6 +314,7 @@ function NovaWorkspace({history}) {
 
     let resultSources = [];
     let finished = false;
+    let errorDetail = '';
     try {
       const success = await askBrainStream(trimmed, {
         onProgress: (message, counts) => {
@@ -360,6 +323,14 @@ function NovaWorkspace({history}) {
             const progress = taskProgress(prev.progress, message, counts);
             return progress === prev.progress ? prev : {...prev, progress};
           });
+        },
+        onNeedsUser: (promptText) => {
+          if (!currentTurn() || !promptText) return;
+          accumulatedText = promptText;
+        },
+        onError: (msg) => {
+          if (!currentTurn() || !msg) return;
+          errorDetail = String(msg);
         },
         onSentence: (text) => {
           if (!currentTurn() || !text) return;
@@ -373,7 +344,8 @@ function NovaWorkspace({history}) {
         onEmotion: (e) => { emotion = e; },
         onDone: (receivedFullText, meta = {}) => {
           if (!currentTurn()) return;
-          const finalFullText = receivedFullText || accumulatedText;
+          const finalFullText = receivedFullText || accumulatedText || errorDetail ||
+            (meta?.success === false ? 'Task complete nahi ho paya. Details check karke phir try karein.' : '');
           if (!finalFullText) return;
           const sources = (meta?.sources && meta.sources.length) ? meta.sources : resultSources;
           setStream(null);
@@ -384,12 +356,12 @@ function NovaWorkspace({history}) {
         },
       }, sessionId);
 
-      if (!success || !finished) throw Error('Incomplete stream');
+      if (!success || !finished) throw Error(errorDetail || 'Incomplete stream');
     } catch {
       if (!currentTurn() || finished) return;
-      const errMsg = backendOnline || accumulatedText
+      const errMsg = errorDetail || (backendOnline || accumulatedText
         ? 'I lost the reply before I could confirm the result. Check what finished before retrying.'
-        : 'Nova could not start its local service. Open Account > System and run Device check.';
+        : 'Nova could not start its local service. Open Account > System and run Device check.');
       setStream(null);
       if (current.current?.activeId === sessionId) setIsChatOpen(true);
       append({ role:'nova', text:[accumulatedText, errMsg].filter(Boolean).join('\n\n'),
@@ -651,6 +623,7 @@ function NovaWorkspace({history}) {
 
 
   const interrupt = useCallback(() => {
+    window.novaDesktop?.cancelTask?.();
     cancelTurn();
     hideSub();
     if (isDesktop) voiceController.notifyProcessingDone();
@@ -658,6 +631,9 @@ function NovaWorkspace({history}) {
   }, [hideSub, cancelTurn]);
 
   const busy = !!streaming || status === 'thinking';
+  useEffect(() => {
+    window.novaDesktop?.notifyStateChange?.({ taskState: busy ? 'WORKING' : 'IDLE' });
+  }, [busy]);
   const label = {idle:'Ready',thinking:'Thinking',waking:'Listening',listening:'Listening',live:'Live',error:'Needs attention'}[status] || status;
   const thread = isChatOpen && messages.length>0;
   const orb = <ErrorBoundary><NovaHUD compactMode state={status}
@@ -683,8 +659,6 @@ function NovaWorkspace({history}) {
         <div className="nw-spacer"/>
         {messages.length>0 && <button onClick={()=>setIsChatOpen(!isChatOpen)} title={thread?'Return to orb':'Show conversation'}>
           <Icon name={thread?'orb':'chat'}/><span>{thread?'Orb':'Chat'}</span></button>}
-        {isDesktop && <button id="nova-btn-hologram-toggle" aria-pressed={hologramVisible} title="Toggle desktop hologram" onClick={toggleHologram}>
-          <Icon name="box"/><span>{hologramVisible?'Hide hologram':'Hologram'}</span></button>}
       </header>
       <section className="nw-stage" data-thread={thread}>
         <div className="nw-orbit">{orb}</div>
@@ -731,7 +705,6 @@ function NovaWorkspace({history}) {
 const paths={
  sidebar:'M4 4h16v16H4zM10 4v16',
  chat:'M4 5h16v12H9l-5 4zM8 9h8M8 13h5',
- box:'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10M8 4.5l9 5',
  orb:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
  wave:'M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4',
  send:'M12 20V4M5 11l7-7 7 7',stop:'M6 6h12v12H6z'
@@ -746,15 +719,11 @@ export default function App() {
     : new URLSearchParams('');
   const mode = params.get('mode');
 
-  if (mode === 'hologram') {
-    return <HologramView />;
-  }
-
   if (mode === 'wake-overlay') {
     // Cinematic wake overlay — compact transparent window, no full Nova UI
     return (
       <ErrorBoundary>
-        <WakeOverlay />
+        <Suspense fallback={null}><WakeOverlay /></Suspense>
       </ErrorBoundary>
     );
   }

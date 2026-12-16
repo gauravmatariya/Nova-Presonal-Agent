@@ -27,9 +27,10 @@ import os
 import json
 import logging
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
-from typing import List, Dict
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("nova.brain")
 
@@ -325,7 +326,7 @@ class GeminiBrain(BrainProvider):
     """
 
     def __init__(self, model: str = None):
-        self.model = model or BRAIN_CONFIG.get("model", "gemini-3.8-flash")
+        self.model = model or BRAIN_CONFIG.get("model", "gemini-3.1-flash-lite")
         self.api_key = os.environ.get("GEMINI_API_KEY")
         # Check if this is actually an OpenRouter key (won't work with native Gemini)
         self._is_openrouter = bool(self.api_key and self.api_key.startswith("sk-or-"))
@@ -376,7 +377,7 @@ class GeminiRESTBrain(BrainProvider):
     """
 
     def __init__(self, model: str = None):
-        self.model = model or "gemini-3.8-flash"
+        self.model = model or "gemini-3.1-flash-lite"
         self.api_key = os.environ.get("GEMINI_API_KEY")
         self._is_openrouter = bool(self.api_key and self.api_key.startswith("sk-or-"))
 
@@ -455,7 +456,10 @@ def _post_gateway(url, payload, timeout):
     if os.getenv("NOVA_MANAGED_AI") == "1":
         if url != DEFAULT_CLOUD_GATEWAY_URL:
             raise ValueError("Untrusted gateway")
-        headers.update(signed_headers(body))
+        proof = signed_headers(body)
+        if not proof:
+            raise ValueError("Managed device identity unavailable")
+        headers.update(proof)
     elif token := os.environ.get("NOVA_CLOUD_AI_TOKEN", "").strip():
         headers["X-Nova-Client-Token"] = token
     return requests.post(url, data=body, headers=headers, timeout=timeout, allow_redirects=False)
@@ -481,6 +485,23 @@ def transcribe_command(audio_bytes, mime, language):
     return None
 
 
+_gateway_last_error = threading.local()
+
+
+def get_last_cloud_gateway_error() -> Dict[str, Any]:
+    return {
+        "status_code": getattr(_gateway_last_error, "status_code", None),
+        "error": getattr(_gateway_last_error, "error", ""),
+        "error_code": getattr(_gateway_last_error, "error_code", ""),
+    }
+
+
+def _set_last_cloud_gateway_error(status_code: Optional[int], error: str, error_code: str) -> None:
+    _gateway_last_error.status_code = status_code
+    _gateway_last_error.error = error
+    _gateway_last_error.error_code = error_code
+
+
 def call_cloud_gateway(
     messages: List[Dict],
     system_prompt: str = "",
@@ -490,9 +511,12 @@ def call_cloud_gateway(
     timeout: int = 25,
 ) -> str | None:
     """Call Nova's hosted Vercel AI proxy without storing provider secrets in Electron."""
+    _set_last_cloud_gateway_error(None, "", "")
     url = get_cloud_gateway_url()
     if not url.startswith("https://"):
+        _set_last_cloud_gateway_error(None, "Cloud gateway URL missing or non-HTTPS", "INVALID_KEY")
         return None
+    effective_timeout = max(int(timeout or 25), 60) if str(task_type) in ("coding", "fix", "generate") else int(timeout or 25)
     try:
         payload = {
             "messages": [
@@ -507,20 +531,49 @@ def call_cloud_gateway(
         }
         if not payload["messages"]:
             return None
-        res = _post_gateway(url, payload, timeout)
-        if res.status_code == 200:
-            data = res.json()
-            reply = (data.get("reply") or "").strip() if isinstance(data, dict) else ""
-            if reply:
-                return reply
-        elif res.status_code in (401, 403):
-            logger.warning(f"Cloud gateway auth/protection blocked request (HTTP {res.status_code})")
-        elif res.status_code == 503:
-            logger.warning("Cloud gateway returned HTTP 503 (server-side AI keys not configured yet)")
-        else:
-            logger.warning(f"Cloud gateway HTTP {res.status_code}")
+        max_attempts = 2 if str(task_type) in ("coding", "fix", "generate") else 1
+        for attempt in range(max_attempts):
+            res = _post_gateway(url, payload, effective_timeout)
+            if res.status_code == 200:
+                data = res.json()
+                reply = (data.get("reply") or "").strip() if isinstance(data, dict) else ""
+                if reply:
+                    return reply
+                _set_last_cloud_gateway_error(200, "Gateway returned HTTP 200 with empty reply", "BAD_RESPONSE")
+                break
+            elif res.status_code in (401, 403):
+                logger.warning(f"Cloud gateway auth/protection blocked request (HTTP {res.status_code})")
+                _set_last_cloud_gateway_error(res.status_code, f"Cloud gateway HTTP {res.status_code}", "AUTH_FAILURE")
+                break
+            elif res.status_code == 429:
+                logger.warning("Cloud gateway rate-limited request (HTTP 429)")
+                _set_last_cloud_gateway_error(429, "Cloud gateway rate limited (HTTP 429)", "RATE_LIMIT")
+                if attempt + 1 < max_attempts:
+                    hdrs = getattr(res, "headers", None) or {}
+                    raw_ra = hdrs.get("Retry-After") if hasattr(hdrs, "get") else None
+                    try:
+                        ra = float(raw_ra) if isinstance(raw_ra, (int, float, str)) else 4.0
+                    except (TypeError, ValueError):
+                        ra = 4.0
+                    time.sleep(min(max(ra, 3.5), 10.0))
+                    continue
+                break
+            elif res.status_code == 503:
+                logger.warning("Cloud gateway returned HTTP 503 (server-side AI keys not configured yet)")
+                _set_last_cloud_gateway_error(503, "Cloud gateway HTTP 503 (keys unavailable)", "PROVIDER_FAILURE")
+                break
+            else:
+                logger.warning(f"Cloud gateway HTTP {res.status_code}")
+                _set_last_cloud_gateway_error(res.status_code, f"Cloud gateway HTTP {res.status_code}", "PROVIDER_FAILURE")
+                if res.status_code in (502, 504) and attempt + 1 < max_attempts:
+                    time.sleep(2.5)
+                    continue
+                break
     except Exception as exc:
-        logger.warning("Cloud gateway call failed (%s)", type(exc).__name__)
+        ename = type(exc).__name__
+        code = "TIMEOUT" if "Timeout" in ename else ("NETWORK_FAILURE" if "Connection" in ename or "Request" in ename else "PROVIDER_FAILURE")
+        _set_last_cloud_gateway_error(None, f"Cloud gateway {ename}", code)
+        logger.warning("Cloud gateway call failed (%s)", ename)
     return None
 
 
@@ -695,14 +748,15 @@ class HybridBrain(BrainProvider):
                 if endpoint.health()["ok"]:
                     self._providers[name] = endpoint
 
-        # === 7. Ollama (local fallback) ===
-        try:
-            ollama = OllamaBrain()
-            if ollama.health().get("ok"):
-                self._providers["ollama"] = ollama
-                logger.info(f"  Hybrid: ollama ✓")
-        except Exception:
-            pass
+        # === 7. Ollama (local fallback, skipped in managed desktop mode) ===
+        if not managed:
+            try:
+                ollama = OllamaBrain()
+                if ollama.health().get("ok"):
+                    self._providers["ollama"] = ollama
+                    logger.info(f"  Hybrid: ollama ✓")
+            except Exception:
+                pass
 
         # === 8. Nova Cloud Gateway (hosted proxy fallback for key-free clients) ===
         if is_cloud_gateway_configured():
@@ -716,8 +770,8 @@ class HybridBrain(BrainProvider):
 
         # Pick primary: local keys first, then ollama, then hosted cloud gateway
         priority = ["groq", "deepseek", "agentsource", "gemini_native", "conversation", "nvidia", "openrouter", "cloudflare", "ollama", "cloud"]
-        if os.getenv("NOVA_MANAGED_AI") == "1":
-            priority = ["cloud", "ollama"]
+        if managed:
+            priority = ["cloud"]
         for pref in priority:
             if pref in self._providers:
                 self._primary = self._providers[pref]
@@ -962,7 +1016,7 @@ class NvidiaBrain(BrainProvider):
     NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
     def __init__(self, model: str = None):
-        self.model = model or "meta/llama-3.2-11b-vision-instruct"
+        self.model = model or "qwen/qwen4-35b-a3b"
         self.api_key = os.environ.get("NVIDIA_API_KEY")
 
     def chat(self, messages: List[Dict], system_prompt: str = "") -> str:

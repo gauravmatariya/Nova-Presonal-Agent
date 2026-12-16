@@ -63,6 +63,25 @@ test('NSIS preprocessing binds version, URL, byte count and SHA-512 before a sin
   assert.match(script,/StrCmp \$2 "123456" 0 unlockRejected/);
   assert.ok(script.includes('StrCmp $4 "'+'AC'.repeat(64)+'" verified'));
   assert.equal(script.match(/ExecWait/g).length,1);
+  assert.equal(script.match(/INetC::get/g).length,1);
+  assert.match(script,/\/CONNECTTIMEOUT 30 \/RECEIVETIMEOUT 60[^]+\/POPUP[^]+\/RESUME[^]+\/END/);
+  assert.match(script,/StrCmp \$0 "Cancelled" cancelled[^]+cancelled:[^]+Delete "\$5"[^]+SetErrorLevel 1/);
+  assert.match(script,/ExecWait[^]+IfErrors launchFailed[^]+CloseHandle[^]+Delete "\$5"[^]+SetErrorLevel \$6/);
+  assert.match(script,/launchFailed:[^]+CloseHandle[^]+IDRETRY verify/);
+  assert.doesNotMatch(script,/\/TIMEOUT=|\/WEAKSECURITY|\/NOCANCEL|\/SILENT/);
   assert.match(script,/INetC::get[^]+Goto cancelled[^]+StdUtils::HashFile[^]+rejected:[^]+Goto cancelled[^]+verified:[^]+ExecWait/);
   assert.doesNotMatch(script,/WriteReg|CreateShortCut|--package-file|RequestExecutionLevel admin/);
+});
+
+test('starter rejects other hosts, version mismatches and noncanonical output paths before preprocessing',
+    {skip:process.platform !== 'win32'},async t=>{
+  const {config}=fixture(t);
+  const options=await config();
+  for (const change of [
+    {name:'../another'}, {url:'https://example.net/Nova.exe'},
+    {url:options.url.replace('/v'+options.version+'/', '/v999.9.9/')},
+    {installer:{...options.installer,path:'../another.exe'}},
+  ]) {
+    await assert.rejects(online.compile({...options,...change},'.',true),/Invalid starter|Untrusted online/);
+  }
 });

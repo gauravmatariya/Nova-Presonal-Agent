@@ -14,7 +14,7 @@ const getMode = () => {
  */
 export default function GlobalWindowBar() {
   const mode = getMode();
-  const isSecondary = mode === 'hologram' || mode === 'wake-overlay';
+  const isSecondary = mode === 'wake-overlay';
   const [floating, setFloating] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const desktop = typeof window !== 'undefined' ? window.novaDesktop : null;

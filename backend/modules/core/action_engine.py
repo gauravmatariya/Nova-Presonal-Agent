@@ -1382,47 +1382,43 @@ class ActionEngine:
     # ── Media & Screen Controls (Spec 6.0 Section 22 & 56) ────────
 
     def _fullscreen(self, target: str, params: Dict) -> Dict:
-        """Toggles or sets fullscreen on active window / video."""
+        """Toggles or sets fullscreen on active window / video with explicit verification."""
         try:
             from modules.browser_agent import get_browser_agent
             ba = get_browser_agent()
             res = ba.execute_browser_action("fullscreen", params)
-            if not res.get("success"):
-                auto = self._get_automation()
-                if auto:
-                    auto.typer.press_key("f")
-                    res = {"success": True, "action": "fullscreen", "method": "sendkeys"}
         except Exception as e:
-            res = {"success": False, "action": "fullscreen", "message": str(e)}
+            res = {"success": False, "verified": False, "action": "fullscreen", "error": str(e)}
 
         try:
             from modules.nova_context_engine import get_active_context
-            actx = get_active_context()
-            actx.current_media.fullscreen = True
-            actx.record_semantic_action("fullscreen", target or "active_media", "Entered fullscreen mode", verified=True)
+            actx = get_active_context(params.get("session_id", "default"))
+            if res.get("success") and res.get("verified", True):
+                actx.current_media.fullscreen = True
+                actx.record_semantic_action("fullscreen", target or "active_media", "Entered fullscreen mode", verified=True)
+            else:
+                actx.record_semantic_action("fullscreen", target or "active_media", f"Fullscreen unverified: {res.get('error', '')}", verified=False)
         except Exception:
             pass
         return res
 
     def _media_play(self, target: str, params: Dict) -> Dict:
-        """Plays current media."""
+        """Plays current media and updates context only on verified playback."""
         try:
             from modules.browser_agent import get_browser_agent
             res = get_browser_agent().execute_browser_action("play", params)
-            if not res.get("success"):
-                auto = self._get_automation()
-                if auto:
-                    auto.typer.press_key("space")
-                    res = {"success": True, "action": "media_play", "method": "sendkeys"}
         except Exception as e:
-            res = {"success": False, "action": "media_play", "message": str(e)}
+            res = {"success": False, "verified": False, "action": "media_play", "error": str(e)}
 
         try:
             from modules.nova_context_engine import get_active_context
-            actx = get_active_context()
-            actx.current_media.playing = True
-            actx.current_media.paused = False
-            actx.record_semantic_action("media_play", target or "active_media", "Started playing active media", verified=True)
+            actx = get_active_context(params.get("session_id", "default"))
+            if res.get("success") and res.get("verified", True):
+                actx.current_media.playing = True
+                actx.current_media.paused = False
+                actx.record_semantic_action("media_play", target or "active_media", "Started playing active media", verified=True)
+            else:
+                actx.record_semantic_action("media_play", target or "active_media", f"Playback unverified: {res.get('error', '')}", verified=False)
         except Exception:
             pass
         return res

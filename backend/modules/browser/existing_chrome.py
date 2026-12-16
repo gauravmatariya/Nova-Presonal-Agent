@@ -10,6 +10,8 @@ _lock = threading.RLock()
 _com_state = threading.local()
 _CONFIG_PATH = Path(os.environ.get("NOVA_CONFIG_PATH", Path(__file__).resolve().parents[3] / 'nova.config.json'))
 _LAST_HWND = None
+_LAST_URL_BY_HWND = {}
+_PAGE_REV_BY_HWND = {}
 
 
 class NoChromeWindow(RuntimeError):
@@ -103,13 +105,56 @@ class ExistingChrome:
         _LAST_HWND = getattr(chosen, 'handle', _LAST_HWND)
         return chosen
 
+    def _chrome_fullscreen_state(self, win) -> tuple[bool, bool]:
+        """Return (has_exit_button, omnibox_hidden_full_bounds)."""
+        buttons = []
+        try:
+            buttons = win.descendants(control_type='Button')
+        except Exception:
+            buttons = []
+        has_exit = any('exit full screen' in (b.window_text() or '').lower() for b in buttons)
+        if has_exit:
+            return True, True
+        try:
+            import ctypes
+            rect = win.rectangle()
+            sw = ctypes.windll.user32.GetSystemMetrics(0)
+            sh = ctypes.windll.user32.GetSystemMetrics(1)
+            fills_monitor = (rect.right - rect.left) >= max(800, sw - 4) and (rect.bottom - rect.top) >= max(600, sh - 4)
+            return False, fills_monitor
+        except Exception:
+            return False, False
+
     def observe(self, win=None):
         win = win or self.window()
         for edit in win.descendants(control_type='Edit'):
             name = edit.window_text().lower()
             if any(word in name for word in ('address and search', 'address bar', 'omnibox', 'पता और खोज')):
                 url = edit.get_value()
-                return {'url': url, 'title': win.window_text(), 'hwnd': win.handle, 'method': 'existing_chrome_uia'}
+                prev = _LAST_URL_BY_HWND.get(win.handle)
+                if url != prev:
+                    _LAST_URL_BY_HWND[win.handle] = url
+                    _PAGE_REV_BY_HWND[win.handle] = _PAGE_REV_BY_HWND.get(win.handle, 0) + 1
+                rev = _PAGE_REV_BY_HWND.setdefault(win.handle, 1)
+                return {
+                    'url': url,
+                    'title': win.window_text(),
+                    'hwnd': win.handle,
+                    'page_revision': rev,
+                    'fullscreen': False,
+                    'method': 'existing_chrome_uia',
+                }
+        has_exit, fills_monitor = self._chrome_fullscreen_state(win)
+        cached_url = _LAST_URL_BY_HWND.get(win.handle, '')
+        if (has_exit or fills_monitor) and cached_url:
+            return {
+                'url': cached_url,
+                'title': win.window_text(),
+                'hwnd': win.handle,
+                'page_revision': _PAGE_REV_BY_HWND.get(win.handle, 1),
+                'fullscreen': True,
+                'method': 'existing_chrome_uia_fullscreen',
+            }
         raise RuntimeError('Chrome address bar unavailable through accessibility')
 
     def verify(self, expected):
@@ -145,35 +190,58 @@ class ExistingChrome:
                         'no_browser': isinstance(exc, NoChromeWindow)}
 
     def results(self):
-        """Read actual accessible video links; never invent result URLs or indexes."""
+        """Read actual accessible regular video links after readiness wait; exclude ads, shorts and channels."""
         with _lock:
             win = self.window()
+            deadline = time.monotonic() + 4.5
+            items = []
             observed = self.observe(win)
-            host = urllib.parse.urlsplit('https://' + observed['url'] if '://' not in observed['url'] else observed['url']).hostname or ''
-            if host.removeprefix('www.') != 'youtube.com':
-                return []
-            items, seen = [], set()
-            for link in win.descendants(control_type='Hyperlink'):
-                self.check_active()
-                try:
-                    title = link.window_text().strip()
-                    url = link.legacy_properties().get('Value', '')
-                    parsed = urllib.parse.urlsplit(url)
-                    if (parsed.hostname or '').removeprefix('www.') != 'youtube.com':
-                        continue
-                    video = ''
-                    if parsed.path == '/watch':
+            while True:
+                observed = self.observe(win)
+                host = urllib.parse.urlsplit(
+                    'https://' + observed['url'] if '://' not in observed['url'] else observed['url']
+                ).hostname or ''
+                if host.removeprefix('www.') != 'youtube.com':
+                    return []
+                items, seen = [], set()
+                for link in win.descendants(control_type='Hyperlink'):
+                    self.check_active()
+                    try:
+                        title = link.window_text().strip()
+                        url = link.legacy_properties().get('Value', '')
+                        low_title = title.lower()
+                        low_url = url.lower()
+                        if (not title or not url
+                                or 'googleadservices' in low_url
+                                or '/aclk' in low_url
+                                or low_title.startswith(('sponsored', 'ad ·', 'ad •'))):
+                            continue
+                        parsed = urllib.parse.urlsplit(url)
+                        if (parsed.hostname or '').removeprefix('www.') != 'youtube.com':
+                            continue
+                        if parsed.path != '/watch':
+                            continue
                         video = urllib.parse.parse_qs(parsed.query).get('v', [''])[0]
-                    elif parsed.path.startswith('/shorts/'):
-                        video = parsed.path.split('/shorts/', 1)[1].split('/', 1)[0]
-                    if not video or video in seen or not title:
+                        if not video or video in seen:
+                            continue
+                        seen.add(video)
+                        items.append({
+                            'index': len(items) + 1,
+                            'title': title,
+                            'url': url,
+                            'video_id': video,
+                            'snippet': '',
+                            'author_or_channel': '',
+                            'hwnd': observed.get('hwnd'),
+                            'page_revision': observed.get('page_revision', 1),
+                        })
+                        if len(items) >= 10:
+                            break
+                    except Exception:
                         continue
-                    seen.add(video)
-                    items.append({'index': len(items)+1, 'title': title, 'url': url, 'snippet': '', 'author_or_channel': ''})
-                    if len(items) >= 10:
-                        break
-                except Exception:
-                    continue
+                if items or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.35)
             return items
 
     def action(self, action, params):
@@ -218,25 +286,99 @@ class ExistingChrome:
                             return {'success': verified, 'verified': verified, 'action': action, **observed}
                     return {'success': False, 'verified': False, 'error': 'Video volume slider unavailable'}
                 if action in ('play', 'pause', 'resume'):
+                    expected_vid = str(params.get('expected_video_id') or '').strip()
+                    if expected_vid and 'v=' in observed.get('url', ''):
+                        obs_vid = urllib.parse.parse_qs(urllib.parse.urlsplit(observed['url']).query).get('v', [''])[0]
+                        if obs_vid and obs_vid != expected_vid:
+                            return {
+                                'success': False,
+                                'verified': False,
+                                'error': f"Opened video '{obs_vid}' does not match expected video '{expected_vid}'",
+                                **observed,
+                            }
                     want_pause = action == 'pause'
                     wanted = 'Pause' if want_pause else 'Play'
                     opposite = 'Play' if want_pause else 'Pause'
                     verified = False
-                    for _ in range(6):
+                    consent_blocked = False
+                    for _ in range(8):
                         buttons = win.descendants(control_type='Button')
-                        if any(b.window_text().startswith(opposite + ' (') for b in buttons):
+                        btn_texts = [(b.window_text() or '') for b in buttons]
+                        if any(t.startswith(opposite + ' (') for t in btn_texts):
                             verified = True
                             break
-                        target = next((b for b in buttons if b.window_text().startswith(wanted + ' (')), None)
+                        target = next((b for b in buttons if (b.window_text() or '').startswith(wanted + ' (')), None)
                         if target:
                             self.check_active()
                             target.invoke()
-                            time.sleep(.2)
-                            verified = any(b.window_text().startswith(opposite + ' (') for b in win.descendants(control_type='Button'))
+                            time.sleep(.25)
+                            verified = any((b.window_text() or '').startswith(opposite + ' (') for b in win.descendants(control_type='Button'))
                             if verified:
                                 break
+                        elif any(k in ' '.join(btn_texts).lower() for k in ('accept all', 'reject all', 'i agree', 'sign in')):
+                            consent_blocked = True
                         time.sleep(.25)
+                    if not verified and consent_blocked:
+                        return {
+                            'success': False,
+                            'verified': False,
+                            'requires_user': True,
+                            'status': 'NEEDS_USER',
+                            'error': 'YouTube consent or login prompt requires confirmation in Chrome before playback.',
+                            'action': action,
+                            **observed,
+                        }
                     return {'success': verified, 'verified': verified, 'action': action, **observed}
+                if action in ('fullscreen', 'toggle_fullscreen', 'full_screen'):
+                    has_exit, fills_monitor = self._chrome_fullscreen_state(win)
+                    if has_exit or (observed.get('fullscreen') and fills_monitor):
+                        return {'success': True, 'verified': True, 'fullscreen': True, 'action': 'fullscreen', **observed}
+                    buttons = win.descendants(control_type='Button')
+                    fs_btn = next((b for b in buttons if (b.window_text() or '').lower().startswith('full screen (')), None)
+                    invoked = False
+                    if fs_btn:
+                        try:
+                            self.check_active()
+                            fs_btn.invoke()
+                            invoked = True
+                        except Exception:
+                            invoked = False
+                    if not invoked:
+                        try:
+                            doc = next(iter(documents), None)
+                            if doc is not None:
+                                doc.set_focus()
+                            from modules.automation import ReliableTyper
+                            self.check_active()
+                            ReliableTyper().press_key('f')
+                        except Exception:
+                            pass
+                    verified = False
+                    for _ in range(8):
+                        time.sleep(0.25)
+                        self.check_active()
+                        has_exit, fills_monitor = self._chrome_fullscreen_state(win)
+                        if has_exit:
+                            verified = True
+                            break
+                        if fills_monitor and not any(
+                            any(w in (e.window_text() or '').lower() for w in ('address and search', 'address bar', 'omnibox', 'पता और खोज'))
+                            for e in win.descendants(control_type='Edit')
+                        ):
+                            verified = True
+                            break
+                    if verified:
+                        return {'success': True, 'verified': True, 'fullscreen': True, 'action': 'fullscreen', **self.observe(win)}
+                    return {
+                        'success': False,
+                        'verified': False,
+                        'fullscreen': False,
+                        'requires_user': True,
+                        'status': 'NEEDS_USER',
+                        'action': 'fullscreen',
+                        'error': "Fullscreen mode did not verify in Chrome (browser gesture may be required — click Full screen or press 'f').",
+                        **observed,
+                    }
                 return {'success': False, 'verified': False, 'unsupported': True,
                         'error': 'This control is not yet supported in the existing Chrome connection'}
             except Exception as exc:

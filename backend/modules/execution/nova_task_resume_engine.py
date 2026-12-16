@@ -355,10 +355,10 @@ class EpisodicTaskStore:
 
 # Resume trigger keywords
 _RESUME_PATTERNS = re.compile(
-    r'\b(continue|resume|jari\s+rakh|jari\s+rakho|aage\s+badh|aage\s+barhao|'
+    r'\b(continue|resume|retry|try\s+again|jari\s+rakh|jari\s+rakho|aage\s+badh|aage\s+barhao|'
     r'wahi\s+wala|woh\s+wala|kal\s+wala|pehle\s+wala|purana\s+wala|'
-    r'dobara\s+shuru|phir\s+se\s+shuru|wapas\s+karo|back\s+to|'
-    r'continue\s+karo|resume\s+karo|jari\s+karo|aage\s+karo|'
+    r'dobara\s+shuru|phir\s+se\s+shuru|phir\s+se\s+try|fir\s+se\s+try|dobara\s+try|wapas\s+karo|back\s+to|'
+    r'continue\s+karo|resume\s+karo|retry\s+karo|jari\s+karo|aage\s+karo|'
     r'continue\s+kar|wahi\s+project|usi\s+project|same\s+project|'
     r'finish\s+karo|poora\s+karo|complete\s+karo|baki\s+kaam)\b',
     re.IGNORECASE,

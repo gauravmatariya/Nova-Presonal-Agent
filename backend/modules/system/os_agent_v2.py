@@ -974,6 +974,12 @@ class OSAgentV2:
         tool = str(contract.context.get("tool") or "").lower()
         target = contract.context.get("path") or contract.context.get("target") or contract.context.get("folder")
         direct_folder = tool in ("create_directory", "create_folder") and bool(target)
+        direct_plan = _fallback_plan(contract.goal, contract.context) if (
+            direct_folder
+            or contract.context.get("command")
+            or contract.context.get("cmd")
+            or tool in ("write_file", "create_file", "cmd", "run_command", "system_diagnostics")
+        ) else None
         if direct_folder:
             task.transition(OSTaskState.INSPECTING, "Checking folder target")
             task.update_step("Checking folder target", progress=10)
@@ -1003,8 +1009,8 @@ class OSAgentV2:
         # ── 4. PLAN ───────────────────────────────────────────────
         task.transition(OSTaskState.PLANNING, "Generating execution plan")
         task.update_step("Planning folder creation" if direct_folder else "Generating structured plan", progress=15)
-        if direct_folder:
-            plan = _fallback_plan(contract.goal, contract.context)
+        if direct_plan and direct_plan.steps:
+            plan = direct_plan
         else:
             plan = _generate_plan(contract.subgoal or contract.goal, contract.context,
                                   snapshot_summary, task_id=contract.task_id)
